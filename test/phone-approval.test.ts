@@ -4,7 +4,7 @@ import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
 import { androidOriginOfFingerprint } from "../convex/model/androidApps";
 import { registerAccount } from "./support/accounts";
-import { TIMEOUT, generateGithubActionsJwks, initLocalDeployment, startDevServer, type DevServer } from "./support/localBackend";
+import { TEST_CONNECTION_KEY, TIMEOUT, generateGithubActionsJwks, initLocalDeployment, startDevServer, type DevServer } from "./support/localBackend";
 import { createSoftwarePasskey, type SoftwarePasskey } from "./support/softwareAuthenticator";
 
 /**
@@ -72,6 +72,7 @@ beforeAll(async () => {
   await initLocalDeployment({
     GITHUB_ACTIONS_JWKS: (await generateGithubActionsJwks()).jwks,
     WEBSITE_DOMAIN: "jive.sh",
+    CONNECTION_KEY: TEST_CONNECTION_KEY,
     ASSET_LINKS_URL: `${fakeOrigin}/.well-known/assetlinks.json`,
     EXPO_PUSH_URL: `${fakeOrigin}/--/api/v2/push/send`,
   });

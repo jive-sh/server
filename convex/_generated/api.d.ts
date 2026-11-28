@@ -69,7 +69,12 @@ export declare const api: {
     register: FunctionReference<
       "action",
       "public",
-      { challenge: string; response: any; signInRequestId?: string },
+      {
+        challenge: string;
+        response: any;
+        signInRequestId?: string;
+        trustedMachineName?: string;
+      },
       { expiresAt: number; sessionToken: string; username: string }
     >;
     registrationOptions: FunctionReference<
@@ -81,7 +86,12 @@ export declare const api: {
     signIn: FunctionReference<
       "action",
       "public",
-      { challenge: string; response: any; signInRequestId?: string },
+      {
+        challenge: string;
+        response: any;
+        signInRequestId?: string;
+        trustedMachineName?: string;
+      },
       { expiresAt: number; sessionToken: string; username: string }
     >;
     signInOptions: FunctionReference<"action", "public", {}, { options: any }>;
@@ -183,10 +193,20 @@ export declare const api: {
     >;
   };
   signInRequests: {
+    addCaller: FunctionReference<
+      "action",
+      "public",
+      {
+        caller: { programs: Array<string> };
+        claimSecret: string;
+        requestId: string;
+      },
+      "added" | "gone"
+    >;
     claim: FunctionReference<
       "action",
       "public",
-      { claimSecret: string; requestId: string },
+      { claimSecret: string; requestId: string; signature?: string },
       | { status: "pending" }
       | { expiresAt: number; sessionToken: string; status: "approved" }
       | { status: "gone" }
@@ -195,7 +215,17 @@ export declare const api: {
       "query",
       "public",
       { requestId: string },
-      null | { status: "pending" | "approved" }
+      null | {
+        callers: Array<{ programs: Array<string> }>;
+        ipAddress?: string;
+        machine?: {
+          keyStorage: string;
+          name: string;
+          osName: string;
+          trusted: boolean;
+        };
+        status: "pending" | "approved";
+      }
     >;
     open: FunctionReference<
       "action",
@@ -245,14 +275,18 @@ export declare const internal: {
     pushSignInRequest: FunctionReference<
       "action",
       "internal",
-      { accountId: Id<"accounts">; expiresAt: number; requestId: string },
+      {
+        accountId: Id<"accounts">;
+        expiresAt: number;
+        requestId: Id<"signInRequests">;
+      },
       null
     >;
     pushTargets: FunctionReference<
       "query",
       "internal",
-      { accountId: Id<"accounts"> },
-      { expoPushTokens: Array<string>; username: string }
+      { accountId: Id<"accounts">; requestId: Id<"signInRequests"> },
+      { body: string; expoPushTokens: Array<string> }
     >;
   };
   auth: {
@@ -281,6 +315,7 @@ export declare const internal: {
         publicKey: string;
         signInRequestId?: string;
         tokenHash: string;
+        trustedMachineName?: string;
         username: string;
         webAuthnUserId: string;
       },
@@ -299,6 +334,7 @@ export declare const internal: {
         accountId: Id<"accounts">;
         signInRequestId?: string;
         tokenHash: string;
+        trustedMachineName?: string;
       },
       { expiresAt: number; username: string }
     >;
@@ -456,6 +492,16 @@ export declare const internal: {
     >;
   };
   signInRequests: {
+    appendCaller: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        caller: { programs: Array<string> };
+        claimSecretHash: string;
+        requestId: string;
+      },
+      "added" | "gone"
+    >;
     claimWithToken: FunctionReference<
       "mutation",
       "internal",
@@ -470,10 +516,45 @@ export declare const internal: {
       { id: Id<"signInRequests"> },
       null
     >;
+    machineKeyOf: FunctionReference<
+      "query",
+      "internal",
+      { requestId: string },
+      null | string
+    >;
+    openForMachine: FunctionReference<
+      "action",
+      "internal",
+      {
+        callers: Array<{ programs: Array<string> }>;
+        ipAddress?: string;
+        machine: { keyStorage: string; osName: string; publicKey: string };
+        previousSessionToken?: string;
+        signature: string;
+        signedAt: number;
+      },
+      | {
+          request: {
+            approvalDevices: number;
+            claimSecret: string;
+            expiresAt: number;
+            loginUrl: string;
+            requestId: string;
+          };
+          status: "opened";
+        }
+      | { reason: string; status: "refused" }
+    >;
     store: FunctionReference<
       "mutation",
       "internal",
-      { claimSecretHash: string; previousSessionTokenHash?: string },
+      {
+        callers?: Array<{ programs: Array<string> }>;
+        claimSecretHash: string;
+        ipAddress?: string;
+        machine?: { keyStorage: string; osName: string; publicKey: string };
+        previousSessionTokenHash?: string;
+      },
       { approvalDevices: number; expiresAt: number; requestId: string }
     >;
   };

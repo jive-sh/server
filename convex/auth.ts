@@ -70,9 +70,15 @@ export const registrationOptions = action({
 
 /** Creates the account and its passkey from the browser's registration response, and opens its first session. */
 export const register = action({
-  args: { challenge: v.string(), response: v.any(), signInRequestId: v.optional(v.string()) },
+  args: {
+    challenge: v.string(),
+    response: v.any(),
+    signInRequestId: v.optional(v.string()),
+    /** Ticking "Trust this machine" on the request's page: the name the machine is trusted under. */
+    trustedMachineName: v.optional(v.string()),
+  },
   returns: sessionOpened,
-  handler: async (ctx, { challenge, response, signInRequestId }) => {
+  handler: async (ctx, { challenge, response, signInRequestId, trustedMachineName }) => {
     const party = await relyingParty();
     const spent = await ctx.runMutation(internal.auth.spendChallenge, { challengeHash: await sha256Hex(challenge), purpose: "registration" });
     if (spent === null || spent.registration === undefined) throw new ConvexError("This passkey prompt expired. Try again.");
@@ -84,6 +90,7 @@ export const register = action({
       ...passkey,
       tokenHash: await sha256Hex(sessionToken),
       signInRequestId,
+      trustedMachineName,
     });
     // Every account has its SSH key from sign-up; nobody creates one later (Alex, 2026-11-01).
     await ensureAccountKey(ctx, { accountId, username: spent.registration.username });
@@ -104,9 +111,15 @@ export const signInOptions = action({
 
 /** Verifies the browser's assertion against the passkey it names and opens a session for that passkey's account. */
 export const signIn = action({
-  args: { challenge: v.string(), response: v.any(), signInRequestId: v.optional(v.string()) },
+  args: {
+    challenge: v.string(),
+    response: v.any(),
+    signInRequestId: v.optional(v.string()),
+    /** Ticking "Trust this machine" on the request's page: the name the machine is trusted under. */
+    trustedMachineName: v.optional(v.string()),
+  },
   returns: sessionOpened,
-  handler: async (ctx, { challenge, response, signInRequestId }) => {
+  handler: async (ctx, { challenge, response, signInRequestId, trustedMachineName }) => {
     const party = await relyingParty();
     const spent = await ctx.runMutation(internal.auth.spendChallenge, { challengeHash: await sha256Hex(challenge), purpose: "signIn" });
     if (spent === null) throw new ConvexError("This passkey prompt expired. Try again.");
@@ -121,6 +134,7 @@ export const signIn = action({
       accountId: passkey.accountId,
       tokenHash: await sha256Hex(sessionToken),
       signInRequestId,
+      trustedMachineName,
     });
     return { sessionToken, ...opened };
   },
@@ -267,8 +281,11 @@ async function insertSession(ctx: MutationCtx, input: {
   readonly accountId: Id<"accounts">;
   readonly tokenHash: string;
   readonly signInRequestId: string | undefined;
+  readonly trustedMachineName: string | undefined;
 }): Promise<{ readonly expiresAt: number }> {
-  if (input.signInRequestId !== undefined) await approveSignInRequest(ctx, { requestId: input.signInRequestId, accountId: input.accountId });
+  if (input.signInRequestId !== undefined) {
+    await approveSignInRequest(ctx, { requestId: input.signInRequestId, accountId: input.accountId, maybeTrustedMachineName: input.trustedMachineName });
+  }
   return await insertAccountSession(ctx.db, { accountId: input.accountId, tokenHash: input.tokenHash, origin: "browser" });
 }
 
@@ -281,9 +298,10 @@ export const createAccount = internalMutation({
     publicKey: v.string(),
     tokenHash: v.string(),
     signInRequestId: v.optional(v.string()),
+    trustedMachineName: v.optional(v.string()),
   },
   returns: v.object({ expiresAt: v.number(), accountId: v.id("accounts") }),
-  handler: async (ctx, { webAuthnUserId, username, credentialId, publicKey, tokenHash, signInRequestId }) => {
+  handler: async (ctx, { webAuthnUserId, username, credentialId, publicKey, tokenHash, signInRequestId, trustedMachineName }) => {
     if (await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", username)).first() !== null) {
       throw new ConvexError(`The handle ${username} was taken meanwhile. Try again.`);
     }
@@ -293,18 +311,18 @@ export const createAccount = internalMutation({
     const now = Date.now();
     const accountId = await ctx.db.insert("accounts", { username, webAuthnUserId, createdAt: now });
     await ctx.db.insert("passkeys", { accountId, credentialId, publicKey, createdAt: now });
-    const { expiresAt } = await insertSession(ctx, { accountId, tokenHash, signInRequestId });
+    const { expiresAt } = await insertSession(ctx, { accountId, tokenHash, signInRequestId, trustedMachineName });
     return { expiresAt, accountId };
   },
 });
 
 export const openSession = internalMutation({
-  args: { accountId: v.id("accounts"), tokenHash: v.string(), signInRequestId: v.optional(v.string()) },
+  args: { accountId: v.id("accounts"), tokenHash: v.string(), signInRequestId: v.optional(v.string()), trustedMachineName: v.optional(v.string()) },
   returns: v.object({ expiresAt: v.number(), username: v.string() }),
-  handler: async (ctx, { accountId, tokenHash, signInRequestId }) => {
+  handler: async (ctx, { accountId, tokenHash, signInRequestId, trustedMachineName }) => {
     const account = await ctx.db.get(accountId);
     if (account === null) throw new ConvexError("That passkey is not registered with Jive.");
-    const { expiresAt } = await insertSession(ctx, { accountId, tokenHash, signInRequestId });
+    const { expiresAt } = await insertSession(ctx, { accountId, tokenHash, signInRequestId, trustedMachineName });
     return { expiresAt, username: account.username };
   },
 });

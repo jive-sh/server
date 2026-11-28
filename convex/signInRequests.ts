@@ -2,9 +2,10 @@ import { v } from "convex/values";
 import { Effect } from "effect";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { action, internalMutation, query, type DatabaseReader } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery, query, type DatabaseReader } from "./_generated/server";
+import { OPEN_SIGNATURE_WINDOW_MS, claimMessage, openMessage, verifyMachineSignature } from "./model/machineKeys";
 import { insertAccountSession } from "./model/sessions";
-import { SIGN_IN_REQUEST_MS } from "./model/signInRequests";
+import { SIGN_IN_REQUEST_MS, describeMachine } from "./model/signInRequests";
 import { CLAIM_SECRET_PREFIX, SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
 import { relyingPartyOf } from "./model/webAuthn";
 
@@ -18,6 +19,11 @@ import { relyingPartyOf } from "./model/webAuthn";
  *    signs in with the passkey. none of this code bullshit").
  * 3. The program calls `claim` with the claim secret until it answers `approved`, with a session token of the
  *    program's own; a request is claimed once.
+ *
+ * A program on a person's machine opens its request through `jive-daemon`, which signs it with the machine's key and
+ * names the programs asking (`openForMachine`, reached at `POST /sign-in-requests` in `http.ts` so the server sees the
+ * address it came from); the approval page and the phone show that machine, its trust label and those programs, and
+ * only that machine can claim the session. `open` without a machine stays for the Jive app and for jive 0.12 and older.
  *
  * Nothing passes through the page to the program, and the browser's session and the program's are separate.
  * Every call is plain Convex, so a program reaches them with `ConvexHttpClient` or `POST /api/action`.
@@ -51,15 +57,31 @@ export const open = action({
   },
 });
 
+const machine = v.object({ publicKey: v.string(), osName: v.string(), keyStorage: v.string() });
+const caller = v.object({ programs: v.array(v.string()) });
+
 export const store = internalMutation({
-  args: { claimSecretHash: v.string(), previousSessionTokenHash: v.optional(v.string()) },
+  args: {
+    claimSecretHash: v.string(),
+    previousSessionTokenHash: v.optional(v.string()),
+    machine: v.optional(machine),
+    callers: v.optional(v.array(caller)),
+    ipAddress: v.optional(v.string()),
+  },
   returns: v.object({ requestId: v.string(), expiresAt: v.number(), approvalDevices: v.number() }),
-  handler: async (ctx, { claimSecretHash, previousSessionTokenHash }) => {
+  handler: async (ctx, { claimSecretHash, previousSessionTokenHash, machine, callers, ipAddress }) => {
     const expiresAt = Date.now() + SIGN_IN_REQUEST_MS;
-    const id = await ctx.db.insert("signInRequests", { claimSecretHash, expiresAt });
+    const maybeAccountId = previousSessionTokenHash === undefined ? undefined : await accountOfPreviousSession(ctx.db, previousSessionTokenHash);
+    const id = await ctx.db.insert("signInRequests", {
+      claimSecretHash,
+      expiresAt,
+      ...(machine === undefined ? {} : { machine }),
+      ...(callers === undefined ? {} : { callers }),
+      ...(ipAddress === undefined ? {} : { ipAddress }),
+      ...(maybeAccountId === undefined ? {} : { forAccountId: maybeAccountId }),
+    });
     // Anyone may open a request, so each is deleted when it expires. An unclaimed one granted nothing.
     await ctx.scheduler.runAt(expiresAt, internal.signInRequests.deleteRequest, { id });
-    const maybeAccountId = previousSessionTokenHash === undefined ? undefined : await accountOfPreviousSession(ctx.db, previousSessionTokenHash);
     if (maybeAccountId === undefined) return { requestId: id, expiresAt, approvalDevices: 0 };
     const devices = await ctx.db.query("approvalDevices").withIndex("by_account", (q) => q.eq("accountId", maybeAccountId)).collect();
     if (devices.length > 0) {
@@ -84,15 +106,95 @@ export const deleteRequest = internalMutation({
   },
 });
 
+const opened = v.object({ requestId: v.string(), claimSecret: v.string(), loginUrl: v.string(), expiresAt: v.number(), approvalDevices: v.number() });
+
+/**
+ * Opens a request for `jive-daemon` on behalf of the programs in `callers`, after checking the machine signed
+ * `openMessage` with its key within `OPEN_SIGNATURE_WINDOW_MS`. `http.ts` calls it with the address the request came
+ * from. Refuses with a reason the daemon logs.
+ */
+export const openForMachine = internalAction({
+  args: {
+    previousSessionToken: v.optional(v.string()),
+    machine,
+    signedAt: v.number(),
+    signature: v.string(),
+    callers: v.array(caller),
+    ipAddress: v.optional(v.string()),
+  },
+  returns: v.union(v.object({ status: v.literal("opened"), request: opened }), v.object({ status: v.literal("refused"), reason: v.string() })),
+  handler: async (ctx, { previousSessionToken, machine: opener, signedAt, signature, callers, ipAddress }) => {
+    if (Math.abs(Date.now() - signedAt) > OPEN_SIGNATURE_WINDOW_MS) {
+      return { status: "refused", reason: "the machine's clock is more than 5 minutes from Jive's; set the clock right and try again" } as const;
+    }
+    if (!await verifyMachineSignature({ publicKey: opener.publicKey, message: openMessage({ publicKey: opener.publicKey, signedAt }), signature })) {
+      return { status: "refused", reason: "the request was not signed by the machine key it names" } as const;
+    }
+    const relyingParty = await Effect.runPromise(relyingPartyOf(process.env.WEBSITE_DOMAIN));
+    const claimSecret = mintSecret(CLAIM_SECRET_PREFIX);
+    const { requestId, expiresAt, approvalDevices } = await ctx.runMutation(internal.signInRequests.store, {
+      claimSecretHash: await sha256Hex(claimSecret),
+      ...(previousSessionToken === undefined ? {} : { previousSessionTokenHash: await sha256Hex(previousSessionToken) }),
+      machine: { publicKey: opener.publicKey, osName: opener.osName.trim().slice(0, 80), keyStorage: opener.keyStorage },
+      callers: callers.slice(0, MAX_CALLERS).map(trimCaller),
+      ...(ipAddress === undefined ? {} : { ipAddress }),
+    });
+    return { status: "opened", request: { requestId, claimSecret, loginUrl: `${relyingParty.origin}/login?request=${requestId}`, expiresAt, approvalDevices } } as const;
+  },
+});
+
+/** At most this many callers are kept on one request, and this many program names per caller. */
+const MAX_CALLERS = 10;
+const MAX_PROGRAMS = 8;
+const trimCaller = ({ programs }: { readonly programs: ReadonlyArray<string> }) => ({
+  programs: programs.slice(-MAX_PROGRAMS).map((program) => program.slice(0, 80)),
+});
+
+/**
+ * Another program asked `jive-daemon` to sign in while this request waited: it joins the request instead of opening
+ * its own, so the person sees one prompt naming both. The claim secret proves the daemon opened the request.
+ */
+export const addCaller = action({
+  args: { requestId: v.string(), claimSecret: v.string(), caller },
+  returns: v.union(v.literal("added"), v.literal("gone")),
+  handler: async (ctx, { requestId, claimSecret, caller: joining }) =>
+    await ctx.runMutation(internal.signInRequests.appendCaller, { requestId, claimSecretHash: await sha256Hex(claimSecret), caller: trimCaller(joining) }),
+});
+
+export const appendCaller = internalMutation({
+  args: { requestId: v.string(), claimSecretHash: v.string(), caller },
+  returns: v.union(v.literal("added"), v.literal("gone")),
+  handler: async (ctx, { requestId, claimSecretHash, caller: joining }) => {
+    const id = ctx.db.normalizeId("signInRequests", requestId);
+    const request = id === null ? null : await ctx.db.get(id);
+    if (request === null || request.claimSecretHash !== claimSecretHash || request.claimedAt !== undefined || request.expiresAt <= Date.now()) return "gone";
+    const callers = request.callers ?? [];
+    if (callers.length < MAX_CALLERS) await ctx.db.patch(request._id, { callers: [...callers, joining] });
+    return "added";
+  },
+});
+
 /** Whether the request the login page names is still pending; null when it is unknown, expired or claimed. */
 export const describe = query({
   args: { requestId: v.string() },
-  returns: v.union(v.null(), v.object({ status: v.union(v.literal("pending"), v.literal("approved")) })),
+  returns: v.union(v.null(), v.object({
+    status: v.union(v.literal("pending"), v.literal("approved")),
+    /** Absent for a request with no machine key (the Jive app, jive 0.12 and older). */
+    machine: v.optional(v.object({ name: v.string(), osName: v.string(), trusted: v.boolean(), keyStorage: v.string() })),
+    callers: v.array(caller),
+    ipAddress: v.optional(v.string()),
+  })),
   handler: async (ctx, { requestId }) => {
     const id = ctx.db.normalizeId("signInRequests", requestId);
     const request = id === null ? null : await ctx.db.get(id);
     if (request === null || request.claimedAt !== undefined || request.expiresAt <= Date.now()) return null;
-    return { status: request.approvedAccountId === undefined ? "pending" : "approved" } as const;
+    const machineShown = request.machine === undefined ? undefined : await describeMachine(ctx.db, { accountId: request.forAccountId, machine: request.machine });
+    return {
+      status: request.approvedAccountId === undefined ? "pending" : "approved",
+      ...(machineShown === undefined ? {} : { machine: machineShown }),
+      callers: request.callers ?? [],
+      ...(request.ipAddress === undefined ? {} : { ipAddress: request.ipAddress }),
+    } as const;
   },
 });
 
@@ -101,13 +203,23 @@ export const describe = query({
  * claim secret alike, so a guesser learns nothing.
  */
 export const claim = action({
-  args: { requestId: v.string(), claimSecret: v.string() },
+  args: {
+    requestId: v.string(),
+    claimSecret: v.string(),
+    /** The machine key's signature of `claimMessage(requestId)`; required for a request opened with a machine key. */
+    signature: v.optional(v.string()),
+  },
   returns: v.union(
     v.object({ status: v.literal("pending") }),
     v.object({ status: v.literal("approved"), sessionToken: v.string(), expiresAt: v.number() }),
     v.object({ status: v.literal("gone") }),
   ),
-  handler: async (ctx, { requestId, claimSecret }) => {
+  handler: async (ctx, { requestId, claimSecret, signature }) => {
+    const maybeMachineKey = await ctx.runQuery(internal.signInRequests.machineKeyOf, { requestId });
+    if (maybeMachineKey !== null) {
+      const proven = signature !== undefined && await verifyMachineSignature({ publicKey: maybeMachineKey, message: claimMessage(requestId), signature });
+      if (!proven) return { status: "gone" } as const;
+    }
     const sessionToken = mintSecret(SESSION_TOKEN_PREFIX);
     const outcome = await ctx.runMutation(internal.signInRequests.claimWithToken, {
       requestId,
@@ -139,5 +251,16 @@ export const claimWithToken = internalMutation({
     await ctx.db.patch(request._id, { claimedAt: now });
     const { expiresAt } = await insertAccountSession(ctx.db, { accountId: request.approvedAccountId, tokenHash, origin: "signInRequest" });
     return { status: "approved", expiresAt } as const;
+  },
+});
+
+/** The public key a request was opened with; null for one with no machine key or no such request. */
+export const machineKeyOf = internalQuery({
+  args: { requestId: v.string() },
+  returns: v.union(v.null(), v.string()),
+  handler: async (ctx, { requestId }) => {
+    const id = ctx.db.normalizeId("signInRequests", requestId);
+    const request = id === null ? null : await ctx.db.get(id);
+    return request?.machine?.publicKey ?? null;
   },
 });

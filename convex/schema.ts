@@ -78,15 +78,47 @@ export default defineSchema({
    */
   signInRequests: defineTable({
     claimSecretHash: v.string(),
-    /**
-     * Only requests opened before 0.8.0 carry it; nothing writes or reads it. Each such request is deleted when it
-     * expires (10 minutes), so the field goes in the release after this one.
-     */
-    confirmationCode: v.optional(v.string()),
     approvedAccountId: v.optional(v.id("accounts")),
     claimedAt: v.optional(v.number()),
     expiresAt: v.number(),
+    /**
+     * The machine that opened the request, which proved it holds the private half of `publicKey` (`model/machineKeys.ts`)
+     * and must prove it again to claim. Absent only for a request opened by jive 0.12 or older, which has no machine key.
+     */
+    machine: v.optional(v.object({
+      /** Base64url of the raw uncompressed P-256 point (65 bytes). */
+      publicKey: v.string(),
+      /** What the machine's operating system calls it (`Alex's MacBook Pro`). */
+      osName: v.string(),
+      /** Where the private key lives: `secure-enclave`, `tpm` or `file`. */
+      keyStorage: v.string(),
+    })),
+    /**
+     * One entry per program that asked the machine's `jive-daemon` to sign in while this request waited, each its
+     * process chain as program names, the direct caller last (`["agenticloud-connect", "jive login"]`). Only names,
+     * never command lines, which can hold secrets.
+     */
+    callers: v.optional(v.array(v.object({ programs: v.array(v.string()) }))),
+    /** The address the request was opened from, as Convex's edge reported it; absent when it reported none. */
+    ipAddress: v.optional(v.string()),
+    /** The account whose phones the request was pushed to, named by the program's last session; it decides which machine name and trust label the request shows. */
+    forAccountId: v.optional(v.id("accounts")),
   }),
+
+  /**
+   * A machine an account has approved a sign-in from, keyed by the machine's public key. `name` starts as the name its
+   * operating system gives and the person can change it when trusting the machine. `trusted` is a label only: every
+   * sign-in still needs the person's approval (Alex decides what more it does).
+   */
+  machines: defineTable({
+    accountId: v.id("accounts"),
+    publicKey: v.string(),
+    name: v.string(),
+    trusted: v.boolean(),
+    keyStorage: v.string(),
+    firstApprovedAt: v.number(),
+    lastApprovedAt: v.number(),
+  }).index("by_account_and_public_key", ["accountId", "publicKey"]).index("by_account", ["accountId"]),
 
   /**
    * A phone that approves the account's program sign-ins: the Jive app on it, signed in, turned on phone approval

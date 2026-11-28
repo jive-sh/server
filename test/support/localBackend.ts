@@ -49,6 +49,15 @@ export function localDeploymentUrl(): string {
   return url;
 }
 
+/** The local deployment's HTTP actions origin (`CONVEX_SITE_URL`), on this machine only, as `localDeploymentUrl` checks. */
+export function localSiteUrl(): string {
+  localDeploymentUrl();
+  const envLocal = readFileSync(resolve(SERVER_DIR, ".env.local"), "utf8");
+  const url = envLocal.match(/^CONVEX_SITE_URL=(.*)$/m)?.[1]?.trim() ?? "(none)";
+  if (!url.startsWith("http://127.0.0.1:")) throw new Error(`refusing HTTP actions at ${url}: not on this machine`);
+  return url;
+}
+
 /**
  * Creates (or reuses) the anonymous deployment and sets the given environment variables on it. Every test file
  * passes `GITHUB_ACTIONS_JWKS`, because `auth.config.ts` reads it and Convex refuses to push while it is unset, and

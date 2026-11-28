@@ -1,0 +1,190 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { ConvexHttpClient } from "convex/browser";
+import { api } from "../convex/_generated/api";
+import { claimMessage, openMessage } from "../convex/model/machineKeys";
+import { toBase64Url } from "../convex/model/tokens";
+import { registerAccount } from "./support/accounts";
+import { TEST_CONNECTION_KEY, TIMEOUT, generateGithubActionsJwks, initLocalDeployment, localSiteUrl, startDevServer, type DevServer } from "./support/localBackend";
+import { createSoftwarePasskey, type SoftwarePasskey } from "./support/softwareAuthenticator";
+
+/**
+ * A machine's sign-in, inside Convex's runtime: `jive-daemon` opens a request at `POST /sign-in-requests` signed with
+ * the machine's P-256 key, the push to the account's phone names the programs asking, the machine and whether the
+ * account trusts it, a second program joins the same request, only a claim signed by that key gets the session, and
+ * approving with "Trust this machine" names and trusts it for the next request. Pushes go to a fake Expo service.
+ */
+
+interface PushMessage {
+  readonly to: string;
+  readonly body: string;
+  readonly data: { readonly kind: string; readonly requestId: string };
+}
+
+let fakes: ReturnType<typeof Bun.serve>;
+let pushed: Array<PushMessage> = [];
+let devServer: DevServer | undefined;
+let client: ConvexHttpClient;
+
+beforeAll(async () => {
+  fakes = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === "/--/api/v2/push/send" && request.method === "POST") {
+        const messages = await request.json() as Array<PushMessage>;
+        pushed.push(...messages);
+        return Response.json({ data: messages.map(() => ({ status: "ok", id: crypto.randomUUID() })) });
+      }
+      return new Response("not found", { status: 404 });
+    },
+  });
+  await initLocalDeployment({
+    GITHUB_ACTIONS_JWKS: (await generateGithubActionsJwks()).jwks,
+    WEBSITE_DOMAIN: "jive.sh",
+    CONNECTION_KEY: TEST_CONNECTION_KEY,
+    EXPO_PUSH_URL: `http://127.0.0.1:${fakes.port}/--/api/v2/push/send`,
+  });
+  devServer = await startDevServer();
+  client = new ConvexHttpClient(devServer.url);
+}, TIMEOUT);
+
+afterAll(async () => {
+  await devServer?.stop();
+  fakes?.stop(true);
+});
+
+interface MachineKey {
+  readonly publicKey: string;
+  sign(message: string): Promise<string>;
+}
+
+async function createMachineKey(): Promise<MachineKey> {
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
+  const publicKey = toBase64Url(new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)));
+  return {
+    publicKey,
+    sign: async (message) => toBase64Url(new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(message)))),
+  };
+}
+
+interface Opened {
+  readonly requestId: string;
+  readonly claimSecret: string;
+  readonly approvalDevices: number;
+}
+
+async function openForMachine(input: {
+  readonly key: MachineKey;
+  readonly previousSessionToken: string;
+  readonly programs: ReadonlyArray<string>;
+  readonly signedAt?: number;
+  readonly signWith?: MachineKey;
+}): Promise<{ readonly status: number; readonly body: { readonly status: string; readonly request?: Opened; readonly reason?: string } }> {
+  const signedAt = input.signedAt ?? Date.now();
+  const signer = input.signWith ?? input.key;
+  const response = await fetch(`${localSiteUrl()}/sign-in-requests`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-forwarded-for": "203.0.113.7, 10.0.0.1" },
+    body: JSON.stringify({
+      previousSessionToken: input.previousSessionToken,
+      machine: { publicKey: input.key.publicKey, osName: "Alex's MacBook Pro", keyStorage: "file" },
+      signedAt,
+      signature: await signer.sign(openMessage({ publicKey: input.key.publicKey, signedAt })),
+      callers: [{ programs: input.programs }],
+    }),
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+async function signIn(passkey: SoftwarePasskey, input: { readonly signInRequestId: string; readonly trustedMachineName?: string }) {
+  const { options } = await client.action(api.auth.signInOptions, {});
+  const response = await passkey.signIn(options);
+  return await client.action(api.auth.signIn, {
+    challenge: options.challenge,
+    response,
+    signInRequestId: input.signInRequestId,
+    ...(input.trustedMachineName === undefined ? {} : { trustedMachineName: input.trustedMachineName }),
+  });
+}
+
+async function pushesOf(requestId: string): Promise<PushMessage> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const found = pushed.find((message) => message.data.requestId === requestId);
+    if (found !== undefined) return found;
+    await Bun.sleep(100);
+  }
+  throw new Error(`push of ${requestId} never arrived; pushed: ${JSON.stringify(pushed)}`);
+}
+
+async function accountWithPhone() {
+  const passkey = await createSoftwarePasskey("jive.sh");
+  const account = await registerAccount(client, passkey);
+  await client.mutation(api.approvalDevices.enable, {
+    sessionToken: account.sessionToken,
+    expoPushToken: `ExponentPushToken[${crypto.randomUUID().replaceAll("-", "")}]`,
+    label: "Pixel 10 Pro",
+  });
+  return { passkey, account };
+}
+
+describe("a machine's sign-in request", () => {
+  test("names the programs, the machine and its address; a joining program shares it; only the machine's signature claims it", async () => {
+    pushed = [];
+    const { passkey, account } = await accountWithPhone();
+    const key = await createMachineKey();
+    const opened = await openForMachine({ key, previousSessionToken: account.sessionToken, programs: ["launchd", "agenticloud-connect", "jive login"] });
+    expect(opened.status).toBe(200);
+    const request = opened.body.request!;
+    expect(request.approvalDevices).toBe(1);
+
+    const push = await pushesOf(request.requestId);
+    expect(push.body).toBe(`agenticloud-connect › jive login on Alex's MacBook Pro (untrusted machine, 203.0.113.7) asks to sign in as ${account.username}. Tap to approve with your passkey.`);
+
+    expect(await client.action(api.signInRequests.addCaller, { requestId: request.requestId, claimSecret: request.claimSecret, caller: { programs: ["zsh", "jive init"] } })).toBe("added");
+    expect(await client.action(api.signInRequests.addCaller, { requestId: request.requestId, claimSecret: "jive_claim_wrong", caller: { programs: ["intruder"] } })).toBe("gone");
+    expect(await client.query(api.signInRequests.describe, { requestId: request.requestId })).toEqual({
+      status: "pending",
+      machine: { name: "Alex's MacBook Pro", osName: "Alex's MacBook Pro", trusted: false, keyStorage: "file" },
+      callers: [{ programs: ["launchd", "agenticloud-connect", "jive login"] }, { programs: ["zsh", "jive init"] }],
+      ipAddress: "203.0.113.7",
+    });
+
+    await signIn(passkey, { signInRequestId: request.requestId });
+    // Someone holding the claim secret but not the machine's key gets nothing.
+    expect(await client.action(api.signInRequests.claim, { requestId: request.requestId, claimSecret: request.claimSecret })).toEqual({ status: "gone" });
+    const other = await createMachineKey();
+    expect(await client.action(api.signInRequests.claim, { requestId: request.requestId, claimSecret: request.claimSecret, signature: await other.sign(claimMessage(request.requestId)) }))
+      .toEqual({ status: "gone" });
+    const claimed = await client.action(api.signInRequests.claim, { requestId: request.requestId, claimSecret: request.claimSecret, signature: await key.sign(claimMessage(request.requestId)) });
+    expect(claimed.status).toBe("approved");
+    if (claimed.status !== "approved") throw new Error("unreachable");
+    expect(await client.query(api.accounts.me, { sessionToken: claimed.sessionToken })).toMatchObject({ username: account.username });
+  }, TIMEOUT);
+
+  test("a request signed by another key, or signed too long ago, is refused", async () => {
+    const { account } = await accountWithPhone();
+    const key = await createMachineKey();
+    const forged = await openForMachine({ key, previousSessionToken: account.sessionToken, programs: ["jive login"], signWith: await createMachineKey() });
+    expect(forged).toEqual({ status: 403, body: { status: "refused", reason: "the request was not signed by the machine key it names" } });
+    const stale = await openForMachine({ key, previousSessionToken: account.sessionToken, programs: ["jive login"], signedAt: Date.now() - 10 * 60 * 1000 });
+    expect(stale.status).toBe(403);
+    expect(stale.body.reason).toContain("clock");
+  }, TIMEOUT);
+
+  test("approving with Trust this machine names and trusts it on the next request; approving without it keeps the trust", async () => {
+    pushed = [];
+    const { passkey, account } = await accountWithPhone();
+    const key = await createMachineKey();
+    const first = (await openForMachine({ key, previousSessionToken: account.sessionToken, programs: ["jive login"] })).body.request!;
+    await signIn(passkey, { signInRequestId: first.requestId, trustedMachineName: "Work laptop" });
+
+    const second = (await openForMachine({ key, previousSessionToken: account.sessionToken, programs: ["jive login"] })).body.request!;
+    expect((await pushesOf(second.requestId)).body).toBe(`jive login on Work laptop (trusted machine, 203.0.113.7) asks to sign in as ${account.username}. Tap to approve with your passkey.`);
+    await signIn(passkey, { signInRequestId: second.requestId });
+
+    const third = (await openForMachine({ key, previousSessionToken: account.sessionToken, programs: ["jive login"] })).body.request!;
+    expect(await client.query(api.signInRequests.describe, { requestId: third.requestId }))
+      .toMatchObject({ machine: { name: "Work laptop", osName: "Alex's MacBook Pro", trusted: true } });
+  }, TIMEOUT);
+});

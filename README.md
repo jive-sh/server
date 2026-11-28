@@ -58,7 +58,8 @@ its account and passkey.
 | `auth:addPasskeyOptions`, `auth:addPasskey` | actions | Add a passkey to the signed-in account, with its own WebAuthn user handle, its existing passkeys excluded (a phone whose platform does not sync the account's passkey) |
 | `accounts:me` | query | The session's account and passkeys, and when the session ends (`sessionExpiresAt`), or null |
 | `sessions:signOut` | mutation | Revokes the presented session |
-| `signInRequests:open`, `:describe`, `:claim` | action, query, action | Sign a program in (below) |
+| `signInRequests:open`, `:describe`, `:claim`, `:addCaller` | action, query, action, action | Sign a program in (below) |
+| `POST <site>/sign-in-requests` | HTTP action | Open a sign-in request for a machine, signed with the machine's key (below) |
 | `approvalDevices:enable`, `:disable`, `:list` | mutation, mutation, query | Turn phone approval on or off for a phone's Expo push token, and list the account's phones (below) |
 
 **A program signs in through a sign-in request**, since it holds no passkey: it calls `signInRequests:open` and keeps
@@ -69,13 +70,33 @@ signs in with the passkey. none of this code bullshit"). A request lasts 10 minu
 is claimed once. All of it is plain Convex, so a program calls it with `ConvexHttpClient` or
 `POST <deployment>/api/action`.
 
+**A machine's sign-in request names the machine and the programs asking.** `jive-daemon` is the only program on a
+machine that signs in (jive 0.13 and later). It holds the machine's key, an ECDSA P-256 pair whose private half never
+leaves the machine, and opens its request at `POST <site>/sign-in-requests` (`convex/http.ts`). The request carries:
+- the key's public half, the operating system's name for the machine and where the key is kept;
+- the programs that asked, as process names, never command lines;
+- a signature of `jive-sign-in-open\n<public key>\n<signedAt>` within 5 minutes of the server's clock
+  (`convex/model/machineKeys.ts`).
+
+It is an HTTP route only so the server records the address the request came from (`x-forwarded-for`); an action sees
+no address. A program that asks while the request waits joins it (`signInRequests:addCaller`, proven by the claim
+secret), so one prompt names every program. `claim` on such a request needs the key's signature of
+`jive-sign-in-claim\n<requestId>`, so only that machine gets the session.
+
+The account's `machines` are the machines it approved sign-ins from, keyed by public key. Approving with "Trust this
+machine" (`trustedMachineName` on `auth:signIn` or `auth:register`) trusts the machine under that name. Trust is a
+label only: every sign-in still needs a passkey. `describe`, the page and the phone notification show the machine by
+the account's name for it, or by the operating system's name until it is trusted, together with "trusted" or
+"untrusted", the programs and the address. `open` without a machine stays for the Jive app and for jive 0.12 and older.
+
 **Phone approval.** Alex (2026-11-01): "once an account is registered someone can enable phone approval such that
 authn requests from cli will come to a signed in phone and if i approve on my phone then the session token will be
 granted to the requestor". The Jive app on a phone, signed in with the account's passkey, calls
 `approvalDevices:enable` with its Expo push token. A program names the account by passing its last session token,
 expired or not, as `signInRequests:open({ previousSessionToken })`; a revoked or unknown token names nobody. `open`
 then pushes the request to that account's phones through Expo's push service (`approvalDevices:pushSignInRequest`,
-scheduled from the same transaction) and answers `approvalDevices`, how many phones it pushes to. Tapping the
+scheduled from the same transaction), with a sentence naming the programs, the machine, its trust label and its address
+(`signInRequestSentence`), and answers `approvalDevices`, how many phones it pushes to. Tapping the
 notification opens the request in the app, whose passkey ceremony approves it through `auth:signIn`, exactly as the
 web page does, and the program's `claim` gets its session. The website keeps working for the same request. A handle
 (`jive login --account <handle>`) was rejected as the way to name the account: anyone knowing it could send that
@@ -201,7 +222,7 @@ answers `ready`.
 ## Records
 
 `convex/schema.ts`: `accounts`, `passkeys`, `webAuthnChallenges`, `sessions`, `pipelineSessions`,
-`signInRequests`, `organizations`, `connectionRequests`, `codeRepositories`, `resourceImplementations`. Other
+`signInRequests`, `machines`, `organizations`, `connectionRequests`, `codeRepositories`, `resourceImplementations`. Other
 components hold the rest:
 - `accountKeys` holds SSH keys, npm connections and signing passkeys.
 - The npm connector holds each provisioned package and its claims.
@@ -256,6 +277,10 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   local backend through `ConvexHttpClient`, with a software passkey (`test/support/softwareAuthenticator.ts`) whose
   real WebAuthn responses `@simplewebauthn/server` verifies; a wrong origin, a reused challenge and an unknown
   passkey are refused.
+- `test/machine-sign-in.test.ts`: a machine's signed request through `POST /sign-in-requests`: the phone's sentence names
+  the programs, the machine and the address, a joining program shares the request, a claim without the machine's
+  signature (or with another key's) gets nothing, a forged or stale opening signature is refused, and approving with
+  "Trust this machine" names and trusts it for the next request.
 - `test/ssh.test.ts`: a signed-in account's key is created once, read by `ssh-keygen -l` as ED25519, and stored
   sealed; a git commit signature assembled from `ssh:sign` the way `ssh-keygen -Y sign` assembles one over an
   agent passes the real `ssh-keygen -Y verify` (and fails for another commit); an SSH authentication blob's

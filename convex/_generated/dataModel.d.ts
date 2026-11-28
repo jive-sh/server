@@ -120,6 +120,37 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
+  machines: {
+    document: {
+      accountId: Id<"accounts">;
+      firstApprovedAt: number;
+      keyStorage: string;
+      lastApprovedAt: number;
+      name: string;
+      publicKey: string;
+      trusted: boolean;
+      _id: Id<"machines">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "accountId"
+      | "firstApprovedAt"
+      | "keyStorage"
+      | "lastApprovedAt"
+      | "name"
+      | "publicKey"
+      | "trusted";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_account: ["accountId", "_creationTime"];
+      by_account_and_public_key: ["accountId", "publicKey", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
   organizations: {
     document: { name: string; _id: Id<"organizations">; _creationTime: number };
     fieldPaths: "_creationTime" | "_id" | "name";
@@ -238,10 +269,13 @@ export type DataModel = {
   signInRequests: {
     document: {
       approvedAccountId?: Id<"accounts">;
+      callers?: Array<{ programs: Array<string> }>;
       claimSecretHash: string;
       claimedAt?: number;
-      confirmationCode?: string;
       expiresAt: number;
+      forAccountId?: Id<"accounts">;
+      ipAddress?: string;
+      machine?: { keyStorage: string; osName: string; publicKey: string };
       _id: Id<"signInRequests">;
       _creationTime: number;
     };
@@ -249,10 +283,16 @@ export type DataModel = {
       | "_creationTime"
       | "_id"
       | "approvedAccountId"
+      | "callers"
       | "claimedAt"
       | "claimSecretHash"
-      | "confirmationCode"
-      | "expiresAt";
+      | "expiresAt"
+      | "forAccountId"
+      | "ipAddress"
+      | "machine"
+      | "machine.keyStorage"
+      | "machine.osName"
+      | "machine.publicKey";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
