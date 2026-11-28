@@ -111,6 +111,11 @@ export default defineSchema({
       latitude: v.number(),
       longitude: v.number(),
     })),
+    /**
+     * When the session the program named was opened: the one clue to which machine an old jive's request (no machine
+     * key, no address) comes from, since that is when the machine last signed in.
+     */
+    previousSignInAt: v.optional(v.number()),
     /** The account whose phones the request was pushed to, named by the program's last session; it decides which machine name and trust label the request shows. */
     forAccountId: v.optional(v.id("accounts")),
   }),

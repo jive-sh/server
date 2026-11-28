@@ -102,6 +102,13 @@ private, loopback and carrier-grade NAT addresses, waits at most 2 seconds, and 
 code and coordinates rounded to a tenth of a degree (about 11 km); the ISP and postal code it is also given are dropped.
 A failed or slow lookup leaves the location out. `IP_LOCATION_URL` points tests at a fake. `open` without a machine stays for the Jive app and for jive 0.12 and older.
 
+**A request from jive 0.12 or older names no machine and no address**: it comes through `signInRequests:open`, a
+plain action, which Convex gives no client address. So the phone is told plainly: "⚠ Sign in from an unknown machine?",
+"An old version of jive, on a machine Jive can't identify, asks to sign in as <handle>. It last signed in on <when>.
+Upgrade jive on that machine (jive upgrade) to see its name and where it is." `<when>` is when the session that
+program named was opened (`previousSignInAt`), the one clue the server has to which machine it is; `describe` returns
+it as `unidentifiedMachine`. The Jive app's own requests name no session and get no such warning.
+
 **Phone approval.** Alex (2026-11-01): "once an account is registered someone can enable phone approval such that
 authn requests from cli will come to a signed in phone and if i approve on my phone then the session token will be
 granted to the requestor". The Jive app on a phone, signed in with the account's passkey, calls

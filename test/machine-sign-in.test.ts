@@ -208,6 +208,27 @@ describe("a machine's sign-in request", () => {
   }, TIMEOUT);
 });
 
+describe("a request from jive 0.12 or older, which names no machine", () => {
+  test("is pushed as a sign-in from an unknown machine, with when that machine last signed in, and described as one", async () => {
+    pushed = [];
+    const { account } = await accountWithPhone();
+    const opened = await client.action(api.signInRequests.open, { previousSessionToken: account.sessionToken });
+    const push = await pushesOf(opened.requestId);
+    expect(push.title).toBe("⚠ Sign in from an unknown machine?");
+    const opening = "An old version of jive, on a machine Jive can't identify, asks to sign in as " + account.username + ". It last signed in on ";
+    expect(push.body.startsWith(opening)).toBe(true);
+    expect(push.body.endsWith(" UTC. Upgrade jive on that machine (jive upgrade) to see its name and where it is.")).toBe(true);
+    const described = await client.query(api.signInRequests.describe, { requestId: opened.requestId });
+    expect(described?.unidentifiedMachine?.previousSignInAt).toBeGreaterThan(Date.now() - 5 * 60_000);
+    expect(described?.machine).toBeUndefined();
+  }, TIMEOUT);
+
+  test("the Jive app's own request, which names no session, is not described as an unknown machine", async () => {
+    const opened = await client.action(api.signInRequests.open, {});
+    expect(await client.query(api.signInRequests.describe, { requestId: opened.requestId })).toEqual({ status: "pending", callers: [] });
+  }, TIMEOUT);
+});
+
 describe("where a request came from", () => {
   test("a private or loopback address is never looked up", async () => {
     const { coarseLocationOf } = await import("../convex/model/ipLocation");

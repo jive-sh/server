@@ -233,6 +233,7 @@ export declare const api: {
           trusted: boolean;
         };
         status: "pending" | "approved";
+        unidentifiedMachine?: { previousSignInAt?: number };
       }
     >;
     open: FunctionReference<

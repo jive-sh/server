@@ -70,11 +70,23 @@ async function recordApprovedMachine(ctx: MutationCtx, input: {
  */
 export function signInRequestNotification(input: {
   readonly username: string;
+  /**
+   * A program's request naming no machine (jive 0.12 or older), with when that machine last signed in when known.
+   * Absent for a request that names its machine.
+   */
+  readonly maybeUnidentified: { readonly previousSignInAt?: number } | undefined;
   readonly callers: ReadonlyArray<{ readonly programs: ReadonlyArray<string> }>;
   readonly maybeMachine: { readonly name: string; readonly trusted: boolean; readonly keyName?: string } | undefined;
   readonly maybeIpAddress: string | undefined;
   readonly maybeLocation: CoarseLocation | undefined;
 }): { readonly title: string; readonly body: string } {
+  if (input.maybeUnidentified !== undefined) {
+    const lastSignedIn = input.maybeUnidentified.previousSignInAt === undefined ? "" : ` It last signed in on ${dayOf(input.maybeUnidentified.previousSignInAt)}.`;
+    return {
+      title: "⚠ Sign in from an unknown machine?",
+      body: `An old version of jive, on a machine Jive can't identify, asks to sign in as ${input.username}.${lastSignedIn} Upgrade jive on that machine (jive upgrade) to see its name and where it is.`,
+    };
+  }
   const askers = input.callers.map(({ programs }) => programs.slice(-2).join(" › ")).filter((asker) => asker !== "");
   const who = askers.length === 0 ? "A program" : askers.join(" and ");
   const machine = input.maybeMachine;
@@ -108,3 +120,14 @@ export async function describeMachine(db: DatabaseReader, input: {
     ...(input.machine.keyName === undefined ? {} : { keyName: input.machine.keyName }),
   };
 }
+
+/** `26 Nov 2026, 14:02 UTC`: a day a person can match against when they last signed a machine in. */
+const dayOf = (epochMs: number): string =>
+  `${new Date(epochMs).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "UTC" })} UTC`;
+
+/**
+ * A program's request that names no machine: opened through `signInRequests:open` with the program's last session, as
+ * jive 0.12 and older do. The Jive app's own requests name no session, so they are not this.
+ */
+export const isUnidentifiedMachine = (request: { readonly machine?: unknown; readonly forAccountId?: unknown }): boolean =>
+  request.machine === undefined && request.forAccountId !== undefined;

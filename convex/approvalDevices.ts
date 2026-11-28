@@ -5,7 +5,7 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, mutation, query, type DatabaseWriter } from "./_generated/server";
 import { resolveAndExtendSession, resolveSession } from "./model/sessions";
-import { describeMachine, signInRequestNotification } from "./model/signInRequests";
+import { describeMachine, isUnidentifiedMachine, signInRequestNotification } from "./model/signInRequests";
 
 /**
  * Phone approval (Alex, 2026-11-01: "once an account is registered someone can enable phone approval such that
@@ -90,6 +90,9 @@ export const pushTargets = internalQuery({
       maybeMachine,
       maybeIpAddress: request?.ipAddress,
       maybeLocation: request?.location,
+      maybeUnidentified: request !== null && isUnidentifiedMachine(request)
+        ? (request.previousSignInAt === undefined ? {} : { previousSignInAt: request.previousSignInAt })
+        : undefined,
     });
     return { title, body, expoPushTokens: devices.map((row) => row.expoPushToken) };
   },

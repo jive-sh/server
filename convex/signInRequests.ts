@@ -7,7 +7,7 @@ import { coarseLocationOf } from "./model/ipLocation";
 import { OPEN_SIGNATURE_WINDOW_MS, claimMessage, openMessage, verifyMachineSignature } from "./model/machineKeys";
 import { machineKeyNameOf } from "./model/naming";
 import { insertAccountSession } from "./model/sessions";
-import { SIGN_IN_REQUEST_MS, describeMachine } from "./model/signInRequests";
+import { SIGN_IN_REQUEST_MS, describeMachine, isUnidentifiedMachine } from "./model/signInRequests";
 import { CLAIM_SECRET_PREFIX, SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
 import { relyingPartyOf } from "./model/webAuthn";
 
@@ -82,7 +82,8 @@ export const store = internalMutation({
   returns: v.object({ requestId: v.string(), expiresAt: v.number(), approvalDevices: v.number() }),
   handler: async (ctx, { claimSecretHash, previousSessionTokenHash, machine, callers, ipAddress, location: where }) => {
     const expiresAt = Date.now() + SIGN_IN_REQUEST_MS;
-    const maybeAccountId = previousSessionTokenHash === undefined ? undefined : await accountOfPreviousSession(ctx.db, previousSessionTokenHash);
+    const maybePrevious = previousSessionTokenHash === undefined ? undefined : await previousSessionOf(ctx.db, previousSessionTokenHash);
+    const maybeAccountId = maybePrevious?.accountId;
     const id = await ctx.db.insert("signInRequests", {
       claimSecretHash,
       expiresAt,
@@ -90,7 +91,7 @@ export const store = internalMutation({
       ...(callers === undefined ? {} : { callers }),
       ...(ipAddress === undefined ? {} : { ipAddress }),
       ...(where === undefined ? {} : { location: where }),
-      ...(maybeAccountId === undefined ? {} : { forAccountId: maybeAccountId }),
+      ...(maybePrevious === undefined ? {} : { forAccountId: maybePrevious.accountId, previousSignInAt: maybePrevious.createdAt }),
     });
     // Anyone may open a request, so each is deleted when it expires. An unclaimed one granted nothing.
     await ctx.scheduler.runAt(expiresAt, internal.signInRequests.deleteRequest, { id });
@@ -103,10 +104,10 @@ export const store = internalMutation({
   },
 });
 
-/** The account a session token was issued to, expired or not; undefined when it is unknown or was revoked. */
-async function accountOfPreviousSession(db: DatabaseReader, tokenHash: string): Promise<Id<"accounts"> | undefined> {
+/** The account a session token was issued to and when, expired or not; undefined when it is unknown or was revoked. */
+async function previousSessionOf(db: DatabaseReader, tokenHash: string): Promise<{ readonly accountId: Id<"accounts">; readonly createdAt: number } | undefined> {
   const session = await db.query("sessions").withIndex("by_token_hash", (q) => q.eq("tokenHash", tokenHash)).unique();
-  return session === null || session.revokedAt !== undefined ? undefined : session.accountId;
+  return session === null || session.revokedAt !== undefined ? undefined : { accountId: session.accountId, createdAt: session.createdAt };
 }
 
 export const deleteRequest = internalMutation({
@@ -203,6 +204,11 @@ export const describe = query({
     callers: v.array(caller),
     ipAddress: v.optional(v.string()),
     location: v.optional(location),
+    /**
+     * Present for a program's request that names no machine (jive 0.12 or older): a machine Jive can't identify, shown
+     * as a warning. `previousSignInAt` is when that machine last signed in. Absent for the Jive app's own requests.
+     */
+    unidentifiedMachine: v.optional(v.object({ previousSignInAt: v.optional(v.number()) })),
   })),
   handler: async (ctx, { requestId }) => {
     const id = ctx.db.normalizeId("signInRequests", requestId);
@@ -215,6 +221,7 @@ export const describe = query({
       callers: request.callers ?? [],
       ...(request.ipAddress === undefined ? {} : { ipAddress: request.ipAddress }),
       ...(request.location === undefined ? {} : { location: request.location }),
+      ...(isUnidentifiedMachine(request) ? { unidentifiedMachine: request.previousSignInAt === undefined ? {} : { previousSignInAt: request.previousSignInAt } } : {}),
     } as const;
   },
 });

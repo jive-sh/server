@@ -288,6 +288,7 @@ export type DataModel = {
         osName: string;
         publicKey: string;
       };
+      previousSignInAt?: number;
       _id: Id<"signInRequests">;
       _creationTime: number;
     };
@@ -311,7 +312,8 @@ export type DataModel = {
       | "machine.keyName"
       | "machine.keyStorage"
       | "machine.osName"
-      | "machine.publicKey";
+      | "machine.publicKey"
+      | "previousSignInAt";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
