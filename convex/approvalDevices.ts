@@ -5,7 +5,7 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, mutation, query, type DatabaseWriter } from "./_generated/server";
 import { resolveAndExtendSession, resolveSession } from "./model/sessions";
-import { describeMachine, signInRequestSentence } from "./model/signInRequests";
+import { describeMachine, signInRequestNotification } from "./model/signInRequests";
 
 /**
  * Phone approval (Alex, 2026-11-01: "once an account is registered someone can enable phone approval such that
@@ -78,19 +78,20 @@ export const list = query({
 
 export const pushTargets = internalQuery({
   args: { accountId: v.id("accounts"), requestId: v.id("signInRequests") },
-  returns: v.object({ body: v.string(), expoPushTokens: v.array(v.string()) }),
+  returns: v.object({ title: v.string(), body: v.string(), expoPushTokens: v.array(v.string()) }),
   handler: async (ctx, { accountId, requestId }) => {
     const account = await ctx.db.get(accountId);
     const request = await ctx.db.get(requestId);
     const devices = await ctx.db.query("approvalDevices").withIndex("by_account", (q) => q.eq("accountId", accountId)).collect();
     const maybeMachine = request?.machine === undefined ? undefined : await describeMachine(ctx.db, { accountId, machine: request.machine });
-    const body = signInRequestSentence({
+    const { title, body } = signInRequestNotification({
       username: account?.username ?? "",
       callers: request?.callers ?? [],
       maybeMachine,
       maybeIpAddress: request?.ipAddress,
+      maybeLocation: request?.location,
     });
-    return { body, expoPushTokens: devices.map((row) => row.expoPushToken) };
+    return { title, body, expoPushTokens: devices.map((row) => row.expoPushToken) };
   },
 });
 
@@ -122,13 +123,13 @@ export const pushSignInRequest = internalAction({
   args: { accountId: v.id("accounts"), requestId: v.id("signInRequests"), expiresAt: v.number() },
   returns: v.null(),
   handler: async (ctx, { accountId, requestId, expiresAt }) => {
-    const { body, expoPushTokens } = await ctx.runQuery(internal.approvalDevices.pushTargets, { accountId, requestId });
+    const { title, body, expoPushTokens } = await ctx.runQuery(internal.approvalDevices.pushTargets, { accountId, requestId });
     const targets = expoPushTokens.slice(0, 100);
     if (targets.length === 0) return null;
     const ttl = Math.max(1, Math.floor((expiresAt - Date.now()) / 1000));
     const messages = targets.map((to) => ({
       to,
-      title: "Sign in to Jive?",
+      title,
       body,
       data: { kind: "signInRequest", requestId },
       priority: "high",

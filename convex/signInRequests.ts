@@ -3,7 +3,9 @@ import { Effect } from "effect";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, internalAction, internalMutation, internalQuery, query, type DatabaseReader } from "./_generated/server";
+import { coarseLocationOf } from "./model/ipLocation";
 import { OPEN_SIGNATURE_WINDOW_MS, claimMessage, openMessage, verifyMachineSignature } from "./model/machineKeys";
+import { machineKeyNameOf } from "./model/naming";
 import { insertAccountSession } from "./model/sessions";
 import { SIGN_IN_REQUEST_MS, describeMachine } from "./model/signInRequests";
 import { CLAIM_SECRET_PREFIX, SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
@@ -58,18 +60,27 @@ export const open = action({
 });
 
 const machine = v.object({ publicKey: v.string(), osName: v.string(), keyStorage: v.string() });
+const storedMachine = v.object({ publicKey: v.string(), osName: v.string(), keyStorage: v.string(), keyName: v.optional(v.string()) });
+const location = v.object({
+      city: v.optional(v.string()),
+      region: v.optional(v.string()),
+      countryCode: v.optional(v.string()),
+      latitude: v.number(),
+      longitude: v.number(),
+    });
 const caller = v.object({ programs: v.array(v.string()) });
 
 export const store = internalMutation({
   args: {
     claimSecretHash: v.string(),
     previousSessionTokenHash: v.optional(v.string()),
-    machine: v.optional(machine),
+    machine: v.optional(storedMachine),
     callers: v.optional(v.array(caller)),
     ipAddress: v.optional(v.string()),
+    location: v.optional(location),
   },
   returns: v.object({ requestId: v.string(), expiresAt: v.number(), approvalDevices: v.number() }),
-  handler: async (ctx, { claimSecretHash, previousSessionTokenHash, machine, callers, ipAddress }) => {
+  handler: async (ctx, { claimSecretHash, previousSessionTokenHash, machine, callers, ipAddress, location: where }) => {
     const expiresAt = Date.now() + SIGN_IN_REQUEST_MS;
     const maybeAccountId = previousSessionTokenHash === undefined ? undefined : await accountOfPreviousSession(ctx.db, previousSessionTokenHash);
     const id = await ctx.db.insert("signInRequests", {
@@ -78,6 +89,7 @@ export const store = internalMutation({
       ...(machine === undefined ? {} : { machine }),
       ...(callers === undefined ? {} : { callers }),
       ...(ipAddress === undefined ? {} : { ipAddress }),
+      ...(where === undefined ? {} : { location: where }),
       ...(maybeAccountId === undefined ? {} : { forAccountId: maybeAccountId }),
     });
     // Anyone may open a request, so each is deleted when it expires. An unclaimed one granted nothing.
@@ -132,12 +144,19 @@ export const openForMachine = internalAction({
     }
     const relyingParty = await Effect.runPromise(relyingPartyOf(process.env.WEBSITE_DOMAIN));
     const claimSecret = mintSecret(CLAIM_SECRET_PREFIX);
+    const where = ipAddress === undefined ? undefined : await coarseLocationOf(ipAddress);
     const { requestId, expiresAt, approvalDevices } = await ctx.runMutation(internal.signInRequests.store, {
       claimSecretHash: await sha256Hex(claimSecret),
       ...(previousSessionToken === undefined ? {} : { previousSessionTokenHash: await sha256Hex(previousSessionToken) }),
-      machine: { publicKey: opener.publicKey, osName: opener.osName.trim().slice(0, 80), keyStorage: opener.keyStorage },
+      machine: {
+        publicKey: opener.publicKey,
+        osName: opener.osName.trim().slice(0, 80),
+        keyStorage: opener.keyStorage,
+        keyName: await machineKeyNameOf(opener.publicKey),
+      },
       callers: callers.slice(0, MAX_CALLERS).map(trimCaller),
       ...(ipAddress === undefined ? {} : { ipAddress }),
+      ...(where === undefined ? {} : { location: where }),
     });
     return { status: "opened", request: { requestId, claimSecret, loginUrl: `${relyingParty.origin}/login?request=${requestId}`, expiresAt, approvalDevices } } as const;
   },
@@ -180,9 +199,10 @@ export const describe = query({
   returns: v.union(v.null(), v.object({
     status: v.union(v.literal("pending"), v.literal("approved")),
     /** Absent for a request with no machine key (the Jive app, jive 0.12 and older). */
-    machine: v.optional(v.object({ name: v.string(), osName: v.string(), trusted: v.boolean(), keyStorage: v.string() })),
+    machine: v.optional(v.object({ name: v.string(), osName: v.string(), trusted: v.boolean(), keyStorage: v.string(), keyName: v.optional(v.string()) })),
     callers: v.array(caller),
     ipAddress: v.optional(v.string()),
+    location: v.optional(location),
   })),
   handler: async (ctx, { requestId }) => {
     const id = ctx.db.normalizeId("signInRequests", requestId);
@@ -194,6 +214,7 @@ export const describe = query({
       ...(machineShown === undefined ? {} : { machine: machineShown }),
       callers: request.callers ?? [],
       ...(request.ipAddress === undefined ? {} : { ipAddress: request.ipAddress }),
+      ...(request.location === undefined ? {} : { location: request.location }),
     } as const;
   },
 });

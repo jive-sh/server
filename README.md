@@ -84,10 +84,23 @@ secret), so one prompt names every program. `claim` on such a request needs the 
 `jive-sign-in-claim\n<requestId>`, so only that machine gets the session.
 
 The account's `machines` are the machines it approved sign-ins from, keyed by public key. Approving with "Trust this
-machine" (`trustedMachineName` on `auth:signIn` or `auth:register`) trusts the machine under that name. Trust is a
-label only: every sign-in still needs a passkey. `describe`, the page and the phone notification show the machine by
-the account's name for it, or by the operating system's name until it is trusted, together with "trusted" or
-"untrusted", the programs and the address. `open` without a machine stays for the Jive app and for jive 0.12 and older.
+machine" (`trustedMachineName` on `auth:signIn` or `auth:register`) trusts the machine under that nickname, which
+starts as the operating system's name. Trust is a label only: every sign-in still needs a passkey. Its job is to make a
+fake machine stand out (Alex, 2026-11-28: "if it shows up as not trusted then it'll immediately be sus"), so
+`describe`, the page and the phone show:
+- the machine's nickname, or its OS name until it is trusted;
+- ✓ trusted or ⚠ untrusted, never a color alone; an untrusted machine's notification is titled "⚠ Sign in from an
+  untrusted machine?";
+- the key's name: three words from the SHA-256 of its public key (`machineKeyNameOf` in `convex/model/naming.ts`), so a
+  machine that copies a trusted machine's nickname still shows another key name. Trust follows the whole key, so a key
+  made to match a name still shows as untrusted;
+- the programs, the address, and roughly where it is.
+
+**Where a request came from.** The server alone looks the address up at ipinfo.is (`convex/model/ipLocation.ts`), whose
+privacy policy on https://ipinfo.is/ says "Lookup queries are not stored or logged". It sends only the address, skips
+private, loopback and carrier-grade NAT addresses, waits at most 2 seconds, and keeps only the city, region, country
+code and coordinates rounded to a tenth of a degree (about 11 km); the ISP and postal code it is also given are dropped.
+A failed or slow lookup leaves the location out. `IP_LOCATION_URL` points tests at a fake. `open` without a machine stays for the Jive app and for jive 0.12 and older.
 
 **Phone approval.** Alex (2026-11-01): "once an account is registered someone can enable phone approval such that
 authn requests from cli will come to a signed in phone and if i approve on my phone then the session token will be
@@ -277,8 +290,9 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   local backend through `ConvexHttpClient`, with a software passkey (`test/support/softwareAuthenticator.ts`) whose
   real WebAuthn responses `@simplewebauthn/server` verifies; a wrong origin, a reused challenge and an unknown
   passkey are refused.
-- `test/machine-sign-in.test.ts`: a machine's signed request through `POST /sign-in-requests`: the phone's sentence names
-  the programs, the machine and the address, a joining program shares the request, a claim without the machine's
+- `test/machine-sign-in.test.ts`: a machine's signed request through `POST /sign-in-requests`: the phone's title and
+  text name the programs, ✓ or ⚠, the nickname, the key's name, the place and the address, the location lookup gets
+  only the address and private addresses are never looked up, a joining program shares the request, a claim without the machine's
   signature (or with another key's) gets nothing, a forged or stale opening signature is refused, and approving with
   "Trust this machine" names and trusts it for the next request.
 - `test/ssh.test.ts`: a signed-in account's key is created once, read by `ssh-keygen -l` as ED25519, and stored

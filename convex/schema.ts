@@ -92,6 +92,8 @@ export default defineSchema({
       osName: v.string(),
       /** Where the private key lives: `secure-enclave`, `tpm` or `file`. */
       keyStorage: v.string(),
+      /** Three words from the key's SHA-256 (`model/naming.ts`), shown beside the nickname. Absent on requests opened before 0.14. */
+      keyName: v.optional(v.string()),
     })),
     /**
      * One entry per program that asked the machine's `jive-daemon` to sign in while this request waited, each its
@@ -101,6 +103,14 @@ export default defineSchema({
     callers: v.optional(v.array(v.object({ programs: v.array(v.string()) }))),
     /** The address the request was opened from, as Convex's edge reported it; absent when it reported none. */
     ipAddress: v.optional(v.string()),
+    /** Roughly where `ipAddress` is (`model/ipLocation.ts`): city, region, country and coordinates to a tenth of a degree. */
+    location: v.optional(v.object({
+      city: v.optional(v.string()),
+      region: v.optional(v.string()),
+      countryCode: v.optional(v.string()),
+      latitude: v.number(),
+      longitude: v.number(),
+    })),
     /** The account whose phones the request was pushed to, named by the program's last session; it decides which machine name and trust label the request shows. */
     forAccountId: v.optional(v.id("accounts")),
   }),
@@ -113,6 +123,7 @@ export default defineSchema({
   machines: defineTable({
     accountId: v.id("accounts"),
     publicKey: v.string(),
+    /** The nickname the person gave the machine when trusting it, or its OS name until then. */
     name: v.string(),
     trusted: v.boolean(),
     keyStorage: v.string(),

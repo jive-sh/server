@@ -275,7 +275,19 @@ export type DataModel = {
       expiresAt: number;
       forAccountId?: Id<"accounts">;
       ipAddress?: string;
-      machine?: { keyStorage: string; osName: string; publicKey: string };
+      location?: {
+        city?: string;
+        countryCode?: string;
+        latitude: number;
+        longitude: number;
+        region?: string;
+      };
+      machine?: {
+        keyName?: string;
+        keyStorage: string;
+        osName: string;
+        publicKey: string;
+      };
       _id: Id<"signInRequests">;
       _creationTime: number;
     };
@@ -289,7 +301,14 @@ export type DataModel = {
       | "expiresAt"
       | "forAccountId"
       | "ipAddress"
+      | "location"
+      | "location.city"
+      | "location.countryCode"
+      | "location.latitude"
+      | "location.longitude"
+      | "location.region"
       | "machine"
+      | "machine.keyName"
       | "machine.keyStorage"
       | "machine.osName"
       | "machine.publicKey";

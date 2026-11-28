@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../convex/_generated/api";
 import { claimMessage, openMessage } from "../convex/model/machineKeys";
+import { machineKeyNameOf } from "../convex/model/naming";
 import { toBase64Url } from "../convex/model/tokens";
 import { registerAccount } from "./support/accounts";
 import { TEST_CONNECTION_KEY, TIMEOUT, generateGithubActionsJwks, initLocalDeployment, localSiteUrl, startDevServer, type DevServer } from "./support/localBackend";
@@ -16,12 +17,15 @@ import { createSoftwarePasskey, type SoftwarePasskey } from "./support/softwareA
 
 interface PushMessage {
   readonly to: string;
+  readonly title: string;
   readonly body: string;
   readonly data: { readonly kind: string; readonly requestId: string };
 }
 
 let fakes: ReturnType<typeof Bun.serve>;
 let pushed: Array<PushMessage> = [];
+/** Each request the fake location service got: its path, and whether it carried anything beyond the address. */
+const locationLookups: Array<{ readonly path: string; readonly hasBody: boolean; readonly authorization: string | null }> = [];
 let devServer: DevServer | undefined;
 let client: ConvexHttpClient;
 
@@ -31,6 +35,11 @@ beforeAll(async () => {
     port: 0,
     async fetch(request) {
       const url = new URL(request.url);
+      if (url.pathname.startsWith("/ip/")) {
+        locationLookups.push({ path: url.pathname + url.search, hasBody: (await request.text()) !== "", authorization: request.headers.get("authorization") });
+        // ipinfo.is's shape, with more fields than the server keeps.
+        return Response.json({ city: "Toronto", region: "Ontario", country: { short_name: "CA", long_name: "Canada" }, latitude: 43.70011, longitude: -79.4163, isp: "Example ISP", zip_code: "M5V" });
+      }
       if (url.pathname === "/--/api/v2/push/send" && request.method === "POST") {
         const messages = await request.json() as Array<PushMessage>;
         pushed.push(...messages);
@@ -44,6 +53,7 @@ beforeAll(async () => {
     WEBSITE_DOMAIN: "jive.sh",
     CONNECTION_KEY: TEST_CONNECTION_KEY,
     EXPO_PUSH_URL: `http://127.0.0.1:${fakes.port}/--/api/v2/push/send`,
+    IP_LOCATION_URL: `http://127.0.0.1:${fakes.port}/ip`,
   });
   devServer = await startDevServer();
   client = new ConvexHttpClient(devServer.url);
@@ -138,16 +148,23 @@ describe("a machine's sign-in request", () => {
     const request = opened.body.request!;
     expect(request.approvalDevices).toBe(1);
 
+    const keyName = await machineKeyNameOf(key.publicKey);
+    expect(keyName).toMatch(/^[a-z]+-[a-z]+-[a-z]+$/);
     const push = await pushesOf(request.requestId);
-    expect(push.body).toBe(`agenticloud-connect › jive login on Alex's MacBook Pro (untrusted machine, 203.0.113.7) asks to sign in as ${account.username}. Tap to approve with your passkey.`);
+    expect(push.title).toBe("⚠ Sign in from an untrusted machine?");
+    expect(push.body).toBe(`agenticloud-connect › jive login on ⚠ untrusted machine "Alex's MacBook Pro" (key ${keyName}) from Toronto, Ontario, CA (203.0.113.7) asks to sign in as ${account.username}. Tap to approve with your passkey.`);
+    // The lookup got the address and nothing else.
+    expect(locationLookups.at(-1)).toEqual({ path: "/ip/203.0.113.7", hasBody: false, authorization: null });
 
     expect(await client.action(api.signInRequests.addCaller, { requestId: request.requestId, claimSecret: request.claimSecret, caller: { programs: ["zsh", "jive init"] } })).toBe("added");
     expect(await client.action(api.signInRequests.addCaller, { requestId: request.requestId, claimSecret: "jive_claim_wrong", caller: { programs: ["intruder"] } })).toBe("gone");
     expect(await client.query(api.signInRequests.describe, { requestId: request.requestId })).toEqual({
       status: "pending",
-      machine: { name: "Alex's MacBook Pro", osName: "Alex's MacBook Pro", trusted: false, keyStorage: "file" },
+      machine: { name: "Alex's MacBook Pro", osName: "Alex's MacBook Pro", trusted: false, keyStorage: "file", keyName },
       callers: [{ programs: ["launchd", "agenticloud-connect", "jive login"] }, { programs: ["zsh", "jive init"] }],
       ipAddress: "203.0.113.7",
+      // Only the coarse part is kept: coordinates to a tenth of a degree, no ISP or postal code.
+      location: { city: "Toronto", region: "Ontario", countryCode: "CA", latitude: 43.7, longitude: -79.4 },
     });
 
     await signIn(passkey, { signInRequestId: request.requestId });
@@ -180,11 +197,30 @@ describe("a machine's sign-in request", () => {
     await signIn(passkey, { signInRequestId: first.requestId, trustedMachineName: "Work laptop" });
 
     const second = (await openForMachine({ key, previousSessionToken: account.sessionToken, programs: ["jive login"] })).body.request!;
-    expect((await pushesOf(second.requestId)).body).toBe(`jive login on Work laptop (trusted machine, 203.0.113.7) asks to sign in as ${account.username}. Tap to approve with your passkey.`);
+    const secondPush = await pushesOf(second.requestId);
+    expect(secondPush.title).toBe("Sign in to Jive?");
+    expect(secondPush.body).toBe(`jive login on ✓ trusted machine "Work laptop" (key ${await machineKeyNameOf(key.publicKey)}) from Toronto, Ontario, CA (203.0.113.7) asks to sign in as ${account.username}. Tap to approve with your passkey.`);
     await signIn(passkey, { signInRequestId: second.requestId });
 
     const third = (await openForMachine({ key, previousSessionToken: account.sessionToken, programs: ["jive login"] })).body.request!;
     expect(await client.query(api.signInRequests.describe, { requestId: third.requestId }))
       .toMatchObject({ machine: { name: "Work laptop", osName: "Alex's MacBook Pro", trusted: true } });
   }, TIMEOUT);
+});
+
+describe("where a request came from", () => {
+  test("a private or loopback address is never looked up", async () => {
+    const { coarseLocationOf } = await import("../convex/model/ipLocation");
+    // Pointed at the fake, so a lookup that did happen is counted rather than sent anywhere.
+    process.env.IP_LOCATION_URL = `http://127.0.0.1:${fakes.port}/ip`;
+    const before = locationLookups.length;
+    for (const address of ["10.0.0.5", "192.168.1.2", "172.20.0.1", "127.0.0.1", "100.71.184.93", "::1", "fd7a:115c::1"]) {
+      expect(await coarseLocationOf(address)).toBeUndefined();
+    }
+    expect(locationLookups.length).toBe(before);
+    // And a public one is, through the same function.
+    expect(await coarseLocationOf("203.0.113.9")).toEqual({ city: "Toronto", region: "Ontario", countryCode: "CA", latitude: 43.7, longitude: -79.4 });
+    expect(locationLookups.length).toBe(before + 1);
+    delete process.env.IP_LOCATION_URL;
+  });
 });

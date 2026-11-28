@@ -218,7 +218,15 @@ export declare const api: {
       null | {
         callers: Array<{ programs: Array<string> }>;
         ipAddress?: string;
+        location?: {
+          city?: string;
+          countryCode?: string;
+          latitude: number;
+          longitude: number;
+          region?: string;
+        };
         machine?: {
+          keyName?: string;
           keyStorage: string;
           name: string;
           osName: string;
@@ -286,7 +294,7 @@ export declare const internal: {
       "query",
       "internal",
       { accountId: Id<"accounts">; requestId: Id<"signInRequests"> },
-      { body: string; expoPushTokens: Array<string> }
+      { body: string; expoPushTokens: Array<string>; title: string }
     >;
   };
   auth: {
@@ -552,7 +560,19 @@ export declare const internal: {
         callers?: Array<{ programs: Array<string> }>;
         claimSecretHash: string;
         ipAddress?: string;
-        machine?: { keyStorage: string; osName: string; publicKey: string };
+        location?: {
+          city?: string;
+          countryCode?: string;
+          latitude: number;
+          longitude: number;
+          region?: string;
+        };
+        machine?: {
+          keyName?: string;
+          keyStorage: string;
+          osName: string;
+          publicKey: string;
+        };
         previousSessionTokenHash?: string;
       },
       { approvalDevices: number; expiresAt: number; requestId: string }

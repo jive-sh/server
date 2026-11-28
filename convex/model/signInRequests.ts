@@ -1,6 +1,7 @@
 import { ConvexError } from "convex/values";
 import type { Id } from "../_generated/dataModel";
 import type { DatabaseReader, MutationCtx } from "../_generated/server";
+import { placeNameOf, type CoarseLocation } from "./ipLocation";
 
 /** How long a program's sign-in request can be approved and claimed. */
 export const SIGN_IN_REQUEST_MS = 10 * 60 * 1000;
@@ -36,6 +37,7 @@ async function recordApprovedMachine(ctx: MutationCtx, input: {
   readonly maybeTrustedMachineName: string | undefined;
 }): Promise<void> {
   const now = Date.now();
+  // Trusting is naming: the nickname starts as the OS name and the person may change it (Alex, 2026-11-28).
   const trustedName = input.maybeTrustedMachineName === undefined ? undefined : (input.maybeTrustedMachineName.trim().slice(0, 80) || input.machine.osName);
   const known = await ctx.db.query("machines")
     .withIndex("by_account_and_public_key", (q) => q.eq("accountId", input.accountId).eq("publicKey", input.machine.publicKey))
@@ -60,22 +62,30 @@ async function recordApprovedMachine(ctx: MutationCtx, input: {
 }
 
 /**
- * The sentence a phone shows for a sign-in request: who asks, from which machine and whether the account trusts it,
- * and from where. `callers` are the request's callers, each its program names with the direct caller last; the two
- * nearest the request are named (`agenticloud-connect › jive login`).
+ * What a phone shows for a sign-in request: who asks, from which machine, whether the account trusts it, and from
+ * where. Trust is a label whose job is to make a fake machine stand out (Alex, 2026-11-28: "if it shows up as not
+ * trusted then it'll immediately be sus"), so an untrusted machine is named so in the title as well as the text, with
+ * ⚠ against a trusted machine's ✓, never a color alone. `callers` are the request's callers, each its program names
+ * with the direct caller last; the two nearest the request are named (`agenticloud-connect › jive login`).
  */
-export function signInRequestSentence(input: {
+export function signInRequestNotification(input: {
   readonly username: string;
   readonly callers: ReadonlyArray<{ readonly programs: ReadonlyArray<string> }>;
-  readonly maybeMachine: { readonly name: string; readonly trusted: boolean } | undefined;
+  readonly maybeMachine: { readonly name: string; readonly trusted: boolean; readonly keyName?: string } | undefined;
   readonly maybeIpAddress: string | undefined;
-}): string {
+  readonly maybeLocation: CoarseLocation | undefined;
+}): { readonly title: string; readonly body: string } {
   const askers = input.callers.map(({ programs }) => programs.slice(-2).join(" › ")).filter((asker) => asker !== "");
   const who = askers.length === 0 ? "A program" : askers.join(" and ");
-  const where = input.maybeMachine === undefined
-    ? ""
-    : ` on ${input.maybeMachine.name} (${input.maybeMachine.trusted ? "trusted" : "untrusted"} machine${input.maybeIpAddress === undefined ? "" : `, ${input.maybeIpAddress}`})`;
-  return `${who}${where} asks to sign in as ${input.username}. Tap to approve with your passkey.`;
+  const machine = input.maybeMachine;
+  const keyPart = machine?.keyName === undefined ? "" : ` (key ${machine.keyName})`;
+  const on = machine === undefined ? "" : ` on ${machine.trusted ? "✓ trusted" : "⚠ untrusted"} machine "${machine.name}"${keyPart}`;
+  const place = input.maybeLocation === undefined ? undefined : placeNameOf(input.maybeLocation);
+  const address = input.maybeIpAddress === undefined ? "" : place === undefined ? ` from ${input.maybeIpAddress}` : ` from ${place} (${input.maybeIpAddress})`;
+  return {
+    title: machine !== undefined && !machine.trusted ? "⚠ Sign in from an untrusted machine?" : "Sign in to Jive?",
+    body: `${who}${on}${address} asks to sign in as ${input.username}. Tap to approve with your passkey.`,
+  };
 }
 
 /**
@@ -84,8 +94,8 @@ export function signInRequestSentence(input: {
  */
 export async function describeMachine(db: DatabaseReader, input: {
   readonly accountId: Id<"accounts"> | undefined;
-  readonly machine: { readonly publicKey: string; readonly osName: string; readonly keyStorage: string };
-}): Promise<{ readonly name: string; readonly osName: string; readonly trusted: boolean; readonly keyStorage: string }> {
+  readonly machine: { readonly publicKey: string; readonly osName: string; readonly keyStorage: string; readonly keyName?: string };
+}): Promise<{ readonly name: string; readonly osName: string; readonly trusted: boolean; readonly keyStorage: string; readonly keyName?: string }> {
   const accountId = input.accountId;
   const known = accountId === undefined ? null : await db.query("machines")
     .withIndex("by_account_and_public_key", (q) => q.eq("accountId", accountId).eq("publicKey", input.machine.publicKey))
@@ -95,5 +105,6 @@ export async function describeMachine(db: DatabaseReader, input: {
     osName: input.machine.osName,
     trusted: known !== null && known.trusted,
     keyStorage: input.machine.keyStorage,
+    ...(input.machine.keyName === undefined ? {} : { keyName: input.machine.keyName }),
   };
 }
