@@ -366,33 +366,7 @@ January 2027, and from then on the stored token can no longer publish.
 jive-sh/server and deploying replaces the token every jive-sh pipeline is handed. An organization without that line
 connects npm with `connect-npm` (Scaffolding, below).
 
-**The GitHub connector** (`convex/model/githubConnector.ts`) mints tokens from Jive's GitHub App, Jive Connector
-([jive-connector](https://github.com/apps/jive-connector)), which the jive-sh GitHub organization owns and each GitHub
-organization installs once. Nobody copies a credential to create it: `GET /github-app` on the deployment's site
-(`https://adventurous-viper-740.convex.site/github-app`, `convex/http.ts`) posts the app's manifest to GitHub's
-"Create GitHub App" page for jive-sh, GitHub sends the person back to `GET /github-app/created` with a code, and
-`githubApp:createFromManifestCode` exchanges it for the app's id and private key
-([manifest flow](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest)). The key
-is converted to PKCS#8 and sealed under `CONNECTION_KEY` in the `githubApps` table. Only an app the jive-sh GitHub
-organization owns is stored, and only once, so a code for anyone else's app is refused and the stored app is never
-replaced. Once it exists, `GET /github-app` lists where it is installed and links the install page.
-
-The app asks for contents write, pages read, checks read and actions read, the union of what its two callers use
-(`GITHUB_APP_PERMISSIONS` in `convex/model/githubApp.ts`). Each token Jive mints is an installation token limited to
-one repository and the permissions one caller uses, and lasts an hour:
-- **`GH_PAGES_DEPLOY_TOKEN`**, through `connectorCredentials:issue`, for jive-abstract-app-github-pages' deploy:
-  contents write and pages read, on the deploy job's own repository, the one its ID token named at sign-in. The job
-  names no repository, so no repository can ask for another's. Who may hold it is npm's rule above.
-- **`githubTokens:forReading({ sessionToken, repository })`**, for a worker on a machine signed in to Jive, such as
-  open-empires' decomp workers reading a commit's check runs: checks read and actions read on that repository. The
-  session is a person's (each call extends it), and the account must be one `GITHUB_READERS` lets read the
-  repository's GitHub organization: scaffolding until Jive records which accounts belong to an organization. A
-  pipeline's session gets nothing.
-
-A repository the app isn't installed on is refused, naming the install link
-(`https://github.com/apps/jive-connector/installations/new`).
-
-**Adding a connector** (Cloudflare and Expo are next) is one module implementing `Connector`, listed in
+**Adding a connector** (Cloudflare, Expo and GitHub are next) is one module implementing `Connector`, listed in
 `CONNECTORS`:
 - its `variables`, the names packages already list in `requiredSecrets` (`CLOUDFLARE_API_TOKEN`);
 - its `authorize`, a rule from `connectorPermissions.ts` or a new one;
@@ -518,19 +492,11 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
     - a variable no connector provides is refused by name beside the ones issued, and a made-up token or a person's
       session gets nothing;
     - an organization that never connected npm (open-empires) is refused, naming it.
-  - **Jive's GitHub App** (`test/github-app.test.ts`, GitHub a fake that checks every app JWT against the key it handed
-    over, and `test/github-connector.test.ts`):
-    - `GET /github-app` posts a manifest asking for exactly contents write, pages read, checks read and actions read;
-    - a code for an app another GitHub account owns stores nothing; jive-sh's is stored once, sealed, never replaced;
-    - jive-sh/docs' deploy job gets a token for jive-sh/docs alone; another repository's job gets one for its own
-      repository only; a fork's pull request, another branch and the repository's own workflow get none;
-    - a repository the app isn't installed on, an account `GITHUB_READERS` doesn't name, and a pipeline's session
-      get no read token.
 
 ## Not built yet
 
-- The other resources' calls, and organization membership (so no organization names its members or anyone's role;
-  `GITHUB_READERS` stands in for the GitHub connector's read tokens) (design doc §3, §7).
+- The other resources' calls, organization membership (so no organization names its members or anyone's role), and a
+  GitHub connection (design doc §3, §7).
 - The third way to a session: one Jive mints for a compute provider running an agent workflow, which waits on the
   compute resource kind.
 - The local SSH agent that forwards sign requests to `ssh:sign` (the client side; ozy-cli's signing agent still

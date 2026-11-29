@@ -1,12 +1,11 @@
 import type { Effect } from "effect";
 import type { ActionCtx } from "../_generated/server";
 import type { ConnectorCredentialRefused } from "./connectorPermissions";
-import { githubConnector } from "./githubConnector";
 import { npmConnector } from "./npmConnector";
 import type { PipelineSession } from "./pipelineSessions";
 
 /**
- * A connector is an outside system an organization connected to Jive (npm and GitHub today; Cloudflare and Expo next),
+ * A connector is an outside system an organization connected to Jive (npm today; Cloudflare, Expo and GitHub next),
  * whose credential Jive holds and hands to a pipeline job that may use it, so no repository keeps a secret of its
  * own (Alex, 2026-11-29: "a jive api which vends the right connector tokens to the asking pipeline based on the
  * pipeline step permissions from the OIDC token"). `connectorCredentials:issue` finds the connector by the pipeline
@@ -39,7 +38,7 @@ export interface Connector {
   issue(ctx: ActionCtx, request: ConnectorCredentialRequest): Promise<ConnectorCredentialResult>;
 }
 
-export const CONNECTORS: ReadonlyArray<Connector> = [npmConnector, githubConnector];
+export const CONNECTORS: ReadonlyArray<Connector> = [npmConnector];
 
 /** The connector whose credential a pipeline variable carries, if any. */
 export function connectorForVariable(variable: string): Connector | undefined {

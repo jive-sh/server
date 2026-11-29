@@ -121,35 +121,6 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
-  githubApps: {
-    document: {
-      appId: number;
-      createdAt: number;
-      keyVersion: number;
-      owner: { id: string; login: string };
-      sealedPrivateKey: string;
-      slug: string;
-      _id: Id<"githubApps">;
-      _creationTime: number;
-    };
-    fieldPaths:
-      | "_creationTime"
-      | "_id"
-      | "appId"
-      | "createdAt"
-      | "keyVersion"
-      | "owner"
-      | "owner.id"
-      | "owner.login"
-      | "sealedPrivateKey"
-      | "slug";
-    indexes: {
-      by_id: ["_id"];
-      by_creation_time: ["_creationTime"];
-    };
-    searchIndexes: {};
-    vectorIndexes: {};
-  };
   machines: {
     document: {
       accountId: Id<"accounts">;
