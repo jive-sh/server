@@ -2,8 +2,8 @@ import { Effect, Result, Schema, SchemaIssue, pipe } from "effect";
 
 /**
  * The calls to Convex's Management API (https://docs.convex.dev/management-api, schema at
- * https://api.convex.dev/v1/openapi.json) that provisioning a `convex-deployment` makes, authenticated with Jive's
- * team access token. The same requests jive-abstract-backend-convex's deploy makes (its
+ * https://api.convex.dev/v1/openapi.json) that creating a managed organization's Convex server makes, authenticated
+ * with a team access token of the organization's own Convex team. The same requests jive-abstract-backend-convex's deploy makes (its
  * `src/internal/modules/convex-management-api/impl.ts`). No token or deploy key is ever put in an error or a log.
  */
 
@@ -29,6 +29,7 @@ export interface ConvexCloudDeployment {
 const Project = Schema.Struct({ id: Schema.Number, slug: Schema.String });
 const Deployment = Schema.Struct({ name: Schema.String, deploymentType: Schema.String, deploymentUrl: Schema.String, kind: Schema.String });
 const DeployKey = Schema.Struct({ deployKey: Schema.String });
+const TeamTokenDetails = Schema.Struct({ type: Schema.Literal("teamToken"), teamId: Schema.Number });
 
 /** What a minted deploy key may do: push code, and run functions after the push, internal ones included. */
 const DEPLOY_KEY_ACTIONS = [
@@ -37,9 +38,6 @@ const DEPLOY_KEY_ACTIONS = [
   "deployment:functions:runInternalMutations",
   "deployment:functions:runInternalActions",
 ] as const;
-
-/** How long a minted deploy key lives: long enough for the deploy job that asked to push, then it expires on its own. */
-export const DEPLOY_KEY_LIFETIME_MS = 60 * 60 * 1000;
 
 const formatIssue = SchemaIssue.makeFormatterDefault();
 
@@ -66,6 +64,13 @@ async function request(api: ManagementApi, input: {
     throw new Error(`Convex refused to ${input.purpose}: HTTP ${response.status} ${text.slice(0, 300)}`);
   }
   return { status: response.status, json: text === "" ? null : JSON.parse(text) };
+}
+
+/** The team a team access token belongs to (`GET /token_details`); fails for any other kind of token. */
+export async function teamOfToken(api: ManagementApi): Promise<number> {
+  const purpose = "read which team the token belongs to";
+  const answer = await request(api, { method: "GET", path: "/token_details", purpose });
+  return (await decode(TeamTokenDetails, answer.json, purpose)).teamId;
 }
 
 /** The team's project with this slug, if there is one. */
@@ -107,13 +112,13 @@ export async function ensureProductionDeployment(api: ManagementApi, input: {
   return { name: deployment.name, deploymentUrl: deployment.deploymentUrl };
 }
 
-/** A deploy key for one deployment, expiring on its own after `DEPLOY_KEY_LIFETIME_MS`. */
-export async function createDeployKey(api: ManagementApi, input: { readonly deployment: ConvexCloudDeployment; readonly name: string; readonly now: number }): Promise<string> {
+/** A deploy key for one deployment, with no expiry: the organization's deploy jobs push with it until it is replaced. */
+export async function createDeployKey(api: ManagementApi, input: { readonly deployment: ConvexCloudDeployment; readonly name: string }): Promise<string> {
   const purpose = `create deploy key "${input.name}" for ${input.deployment.name}`;
   const answer = await request(api, {
     method: "POST",
     path: `/deployments/${input.deployment.name}/create_deploy_key`,
-    body: { name: input.name, expiresAt: input.now + DEPLOY_KEY_LIFETIME_MS, allowedActions: DEPLOY_KEY_ACTIONS },
+    body: { name: input.name, allowedActions: DEPLOY_KEY_ACTIONS },
     purpose,
   });
   if (answer.status === 404) throw new Error(`Convex has no deployment ${input.deployment.name}`);

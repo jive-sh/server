@@ -1,5 +1,5 @@
 import type { ActionCtx } from "../_generated/server";
-import { convexDeploymentCloud } from "./convexDeploymentCloud";
+import { convexDeploymentOrganization } from "./convexDeploymentOrganization";
 import { packageRegistryNpm } from "./packageRegistryNpm";
 import type { PipelineSession } from "./pipelineSessions";
 
@@ -44,7 +44,7 @@ export interface ResourceKind {
 
 export const RESOURCE_KINDS: ReadonlyArray<ResourceKind> = [
   { kind: "connector-package-registry", implementations: [packageRegistryNpm] },
-  { kind: "convex-deployment", implementations: [convexDeploymentCloud] },
+  { kind: "convex-deployment", implementations: [convexDeploymentOrganization] },
 ];
 
 export function resourceKindNamed(kind: string): ResourceKind | undefined {

@@ -21,6 +21,20 @@ import { anyApi, componentsGeneric } from "convex/server";
  * ```
  */
 export const api: {
+  convexServer: {
+    credential: FunctionReference<
+      "action",
+      "public",
+      { organizationId: string },
+      null | { credential: string }
+    >;
+    save: FunctionReference<
+      "action",
+      "public",
+      { credential: string; organizationId: string },
+      null
+    >;
+  };
   npmConnection: {
     ensurePasskey: FunctionReference<
       "action",
@@ -120,6 +134,20 @@ export const api: {
  * ```
  */
 export const internal: {
+  convexServer: {
+    sealedCredential: FunctionReference<
+      "query",
+      "internal",
+      { organizationId: string },
+      null | { keyVersion: number; sealedCredential: string }
+    >;
+    store: FunctionReference<
+      "mutation",
+      "internal",
+      { keyVersion: number; organizationId: string; sealedCredential: string },
+      null
+    >;
+  };
   npmConnection: {
     passkeyPublic: FunctionReference<
       "query",

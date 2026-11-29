@@ -121,36 +121,6 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
-  convexDeployments: {
-    document: {
-      claimedUntil: number;
-      codeRepositoryId: Id<"codeRepositories">;
-      deploymentName: null | string;
-      name: string;
-      organizationId: Id<"organizations">;
-      projectCreationStarted: boolean;
-      projectId: null | number;
-      _id: Id<"convexDeployments">;
-      _creationTime: number;
-    };
-    fieldPaths:
-      | "_creationTime"
-      | "_id"
-      | "claimedUntil"
-      | "codeRepositoryId"
-      | "deploymentName"
-      | "name"
-      | "organizationId"
-      | "projectCreationStarted"
-      | "projectId";
-    indexes: {
-      by_id: ["_id"];
-      by_creation_time: ["_creationTime"];
-      by_organization_and_name: ["organizationId", "name", "_creationTime"];
-    };
-    searchIndexes: {};
-    vectorIndexes: {};
-  };
   machines: {
     document: {
       accountId: Id<"accounts">;
@@ -199,6 +169,9 @@ export type DataModel = {
   };
   organizations: {
     document: {
+      convexServer?:
+        | { hosting: "managed"; team: number; url: string }
+        | { hosting: "selfHosted"; url: string };
       githubOwner?: { id: string; login: string };
       name: string;
       _id: Id<"organizations">;
@@ -207,6 +180,10 @@ export type DataModel = {
     fieldPaths:
       | "_creationTime"
       | "_id"
+      | "convexServer"
+      | "convexServer.hosting"
+      | "convexServer.team"
+      | "convexServer.url"
       | "githubOwner"
       | "githubOwner.id"
       | "githubOwner.login"

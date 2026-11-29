@@ -19,6 +19,16 @@ export default defineSchema({
   }).index("by_account", ["accountId"]),
 
   /**
+   * The key that deploys to the organization's Convex server (`convexServer.ts`), sealed like a key: a managed
+   * server's deploy key or a self-hosted server's admin key. One per organization.
+   */
+  convexServerCredentials: defineTable({
+    organizationId: v.string(),
+    sealedCredential: v.string(),
+    keyVersion: v.number(),
+  }).index("by_organization", ["organizationId"]),
+
+  /**
    * The organization's npm connection: the connector's account, a token from one npm login, sealed like a key.
    * One per organization. `passkeyRegistered` is set once npm has accepted the signing passkey beside it.
    */

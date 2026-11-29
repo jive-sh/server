@@ -172,12 +172,38 @@ export declare const api: {
     >;
   };
   organizations: {
+    convexServerUrl: FunctionReference<
+      "query",
+      "public",
+      { name: string },
+      null | string
+    >;
+    create: FunctionReference<
+      "action",
+      "public",
+      {
+        convexServer:
+          | { hosting: "managed"; teamToken: string }
+          | { adminKey: string; hosting: "selfHosted"; url: string };
+        name: string;
+        sessionToken: string;
+      },
+      {
+        convexServer:
+          | { hosting: "managed"; team: number; url: string }
+          | { hosting: "selfHosted"; url: string };
+        name: string;
+      }
+    >;
     list: FunctionReference<
       "query",
       "public",
       { sessionToken: string },
       Array<{
         codeRepositories: Array<{ name: string; owner: string }>;
+        convexServer?:
+          | { hosting: "managed"; team: number; url: string }
+          | { hosting: "selfHosted"; url: string };
         name: string;
       }>
     >;
@@ -467,43 +493,6 @@ export declare const internal: {
       string
     >;
   };
-  convexDeployments: {
-    claim: FunctionReference<
-      "mutation",
-      "internal",
-      {
-        codeRepositoryId: Id<"codeRepositories">;
-        name: string;
-        organizationId: Id<"organizations">;
-      },
-      | {
-          projectCreationStarted: boolean;
-          projectId: null | number;
-          recordId: Id<"convexDeployments">;
-          status: "claimed";
-        }
-      | { retryAfterSeconds: number; status: "inProgress" }
-      | { reason: string; status: "refused" }
-    >;
-    recordProject: FunctionReference<
-      "mutation",
-      "internal",
-      { projectId: number; recordId: Id<"convexDeployments"> },
-      null
-    >;
-    release: FunctionReference<
-      "mutation",
-      "internal",
-      { deploymentName: null | string; recordId: Id<"convexDeployments"> },
-      null
-    >;
-    startProjectCreation: FunctionReference<
-      "mutation",
-      "internal",
-      { recordId: Id<"convexDeployments"> },
-      null
-    >;
-  };
   deploys: {
     afterDeploy: FunctionReference<
       "action",
@@ -511,6 +500,7 @@ export declare const internal: {
       { environment: string; sourceCommitSha: string },
       {
         accounts: number;
+        convexServers: number;
         created: number;
         npmConnections: number;
         repositories: number;
@@ -523,6 +513,53 @@ export declare const internal: {
       "internal",
       { repositoryName: string; repositoryOwner: string; sessionToken: string },
       null | { accountId: string; organizationId: string }
+    >;
+  };
+  organizations: {
+    convexServerOf: FunctionReference<
+      "query",
+      "internal",
+      { organizationId: Id<"organizations"> },
+      null | {
+        convexServer?:
+          | { hosting: "managed"; team: number; url: string }
+          | { hosting: "selfHosted"; url: string };
+        name: string;
+      }
+    >;
+    insert: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        convexServer:
+          | { hosting: "managed"; team: number; url: string }
+          | { hosting: "selfHosted"; url: string };
+        name: string;
+      },
+      Id<"organizations">
+    >;
+    isNameTaken: FunctionReference<
+      "query",
+      "internal",
+      { name: string },
+      boolean
+    >;
+    isSignedIn: FunctionReference<
+      "query",
+      "internal",
+      { sessionToken: string },
+      boolean
+    >;
+    recordConvexServer: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        convexServer:
+          | { hosting: "managed"; team: number; url: string }
+          | { hosting: "selfHosted"; url: string };
+        organizationId: Id<"organizations">;
+      },
+      null
     >;
   };
   pipelineSessions: {

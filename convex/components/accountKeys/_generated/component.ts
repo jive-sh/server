@@ -23,6 +23,22 @@ import type { FunctionReference } from "convex/server";
  */
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
+    convexServer: {
+      credential: FunctionReference<
+        "action",
+        "internal",
+        { organizationId: string },
+        null | { credential: string },
+        Name
+      >;
+      save: FunctionReference<
+        "action",
+        "internal",
+        { credential: string; organizationId: string },
+        null,
+        Name
+      >;
+    };
     npmConnection: {
       ensurePasskey: FunctionReference<
         "action",

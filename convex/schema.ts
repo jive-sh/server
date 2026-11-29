@@ -1,5 +1,6 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
+import { convexServer } from "./model/convexServers";
 
 /** Roughly where an address is (`model/ipLocation.ts`'s `CoarseLocation`). */
 export const coarseLocation = v.object({
@@ -169,11 +170,13 @@ export default defineSchema({
   /**
    * An organization. `githubOwner` is the GitHub organization or user it is bound to, by GitHub's immutable id: a
    * repository that account owns joins this organization on its pipeline's first sign-in (`model/pipelineSessions.ts`).
-   * Absent for an organization whose repositories are each registered by hand.
+   * Absent for an organization whose repositories are each registered by hand. `convexServer` is the organization's
+   * Convex server, managed or self-hosted (`model/convexServers.ts`); absent until it has one.
    */
   organizations: defineTable({
     name: v.string(),
     githubOwner: v.optional(v.object({ id: v.string(), login: v.string() })),
+    convexServer: v.optional(convexServer),
   }).index("by_name", ["name"]).index("by_github_owner_id", ["githubOwner.id"]),
 
   /**
@@ -212,20 +215,4 @@ export default defineSchema({
     kind: v.string(),
     implementation: v.string(),
   }).index("by_organization_and_kind", ["organizationId", "kind"]),
-
-  /**
-   * A Convex cloud deployment provisioned for kind `convex-deployment` (`convexDeployments.ts`): one per organization
-   * and name, in Jive's Convex team, bound to the code repository that first provisioned it. `projectCreationStarted`
-   * is set just before the project is created, so a retry adopts the project that call made; a project Jive never
-   * started creating is never adopted. `claimedUntil` is when the running provisioning's claim lapses (0 for none).
-   */
-  convexDeployments: defineTable({
-    organizationId: v.id("organizations"),
-    codeRepositoryId: v.id("codeRepositories"),
-    name: v.string(),
-    projectId: v.union(v.null(), v.number()),
-    projectCreationStarted: v.boolean(),
-    deploymentName: v.union(v.null(), v.string()),
-    claimedUntil: v.number(),
-  }).index("by_organization_and_name", ["organizationId", "name"]),
 });

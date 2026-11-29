@@ -27,6 +27,28 @@ import type { GenericId } from "convex/values";
  */
 
 export type DataModel = {
+  convexServerCredentials: {
+    document: {
+      keyVersion: number;
+      organizationId: string;
+      sealedCredential: string;
+      _id: Id<"convexServerCredentials">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "keyVersion"
+      | "organizationId"
+      | "sealedCredential";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_organization: ["organizationId", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
   npmConnections: {
     document: {
       connector: "npm";

@@ -103,8 +103,29 @@ that location. `machines:trust` trusts a machine under a nickname (a blank one k
 changes the nickname, and `machines:untrust` stops trusting it, keeping the nickname; each refuses a machine of
 another account. jive.sh's home page lists them under Machines.
 
-**Organizations.** `organizations:list` returns, to any signed-in account, every organization's name and the code
-repositories registered to it. Jive records no membership yet, so it names no members or roles.
+**Organizations.** An organization is a Convex server: the Convex app its organization package
+(`jive-abstract-organization`) deploys. `organizations:create({ sessionToken, name, convexServer })` creates one for a
+signed-in person, who chooses how its server is hosted (`convex/model/convexServers.ts`):
+
+- `{ hosting: "managed", teamToken }`: Jive creates the server in the Convex team the team access token belongs to (read
+  with Convex's `GET /token_details`), so each organization is billed on its own: a project whose slug is the
+  organization's name (one already there is used), its production deployment (region `aws-us-east-1`), and a deploy key
+  with no expiry. The token is used for those calls only and never stored. How Jive gets an organization's team token
+  is not built yet: Convex opens team creation (`POST /v1/teams/create_team`) only to integrations it approves, and the
+  other route is a Convex OAuth app the organization's owner signs in to.
+- `{ hosting: "selfHosted", url, adminKey }`: a Convex backend the person runs, at `url`, with its admin key.
+
+The organization records `convexServer`: `{ hosting: "managed", url, team }` (`team` is the Convex team's id, the only
+name Convex gives a team token) or `{ hosting: "selfHosted", url }`. The key that deploys to it (the deploy key or the
+admin key) is sealed in `accountKeys` (`convexServer.ts`), never on the record. A name already taken, a name that isn't
+3 to 64 lowercase letters, digits and inner hyphens, or a self-hosted address that isn't an http or https URL is
+refused before anything is created in Convex. A created organization is bound to no GitHub account, so no repository
+joins it yet.
+
+`organizations:list` returns, to any signed-in account, every organization's name, the code repositories registered to
+it and its `convexServer` when it has one. `organizations:convexServerUrl({ name })` returns an organization's server
+address, or null, with no session: an organization package's `deploy-plan` runs in the build job, which cannot sign
+in. Jive records no membership yet, so nothing names members or roles.
 
 **Where a request came from.** The server alone looks the address up at ipinfo.is (`convex/model/ipLocation.ts`), whose
 privacy policy on https://ipinfo.is/ says "Lookup queries are not stored or logged". It sends only the address, skips
@@ -221,7 +242,7 @@ it is `api.provision.default`. It takes `{ sessionToken, kind, instance }` and a
 
 | Answer | Meaning |
 | --- | --- |
-| `{ status: "ready", instanceId, instance, outputs? }` | The instance exists: publish now, by trusted publishing, or deploy to it. `outputs` is what the caller needs to use it, when the kind has any (a `convex-deployment`'s `url` and `deployKey`), possibly secret; `jive provision` prints it on stdout. |
+| `{ status: "ready", instanceId, instance, outputs? }` | The instance exists: publish now, by trusted publishing, or deploy to it. `outputs` is what the caller needs to use it, when the kind has any (a `convex-deployment`'s `hosting`, `url` and `deployKey` or `adminKey`), possibly secret; `jive provision` prints it on stdout. |
 | `{ status: "inProgress", retryAfterSeconds }` | Another deploy job is provisioning it; ask again after `retryAfterSeconds`. |
 | `{ status: "personNeeded", reason, url }` | npm wants a person's second factor on its page `url`. The connector's `resultUrl` stays inside the server. |
 | `{ status: "refused", reason }` | Don't publish; `reason` says what to change. |
@@ -241,7 +262,7 @@ calls. It is `provision` for kind `connector-package-registry`, in its older sha
    the jive org which should have one impl configured"). The session's organization configures one implementation
    per kind (`resourceImplementations`). `convex/model/resourceKinds.ts` lists the kinds and the implementations this
    server installed: `connector-package-registry`, with `jive-resource-connector-package-registry-npm`, and
-   `convex-deployment`, with `jive-resource-convex-deployment-cloud` (below). These are
+   `convex-deployment`, with `jive-resource-convex-deployment-organization` (below). These are
    refused, each with the organization and the kind named:
    - an unknown kind;
    - an organization with no implementation configured for the kind;
@@ -264,30 +285,19 @@ answers `ready`.
 
 ### The `convex-deployment` kind
 
-`jive provision convex-deployment <name>` gets the calling repository a Convex cloud production deployment in Jive's
-own Convex team, and a deploy key for it. An organization's Convex app (a package extending
-`jive-abstract-organization` with `jive.organization.convexDeployment: { kind: "cloud", name }`) deploys this way, so
-only this server holds a Convex credential. The instance is `{ name }`, a Convex project slug.
+`jive provision convex-deployment <organization>` hands an organization package's deploy job its organization's Convex
+server and the key that deploys to it. The instance is `{ name }`, the name of the organization the calling repository
+belongs to; any other name is refused, so a repository deploys only its own organization's server.
+`convex/model/convexDeploymentOrganization.ts`, the implementation `jive-resource-convex-deployment-organization`, reads
+the organization's `convexServer` and opens its sealed key, and answers `ready` with `outputs`
+`{ hosting: "managed", url, deployKey }` or `{ hosting: "selfHosted", url, adminKey }`. An organization with no server
+is refused, naming it. `organizations:create` configures this implementation for every organization it creates.
 
-`convex/model/convexDeploymentCloud.ts`, the implementation `jive-resource-convex-deployment-cloud`, is built into this
-server for now, under the package name it will have once it is its own resource component, so no organization's
-configuration changes when it moves. On each call it:
+The Management API calls are in `convex/model/convexManagementApi.ts`, the same requests jive-abstract-backend-convex's
+deploy makes. `CONVEX_MANAGEMENT_API_URL`, unset in production, points them at a fake in tests.
 
-1. claims the organization's record for the name (`convexDeployments`), refusing any code repository but the one that
-   first provisioned it, and answering `inProgress` while another call holds the claim;
-2. finds or creates the project whose slug is the name. A project already in the team that this server never started
-   creating is refused, never adopted, so a deploy can't overwrite another project's functions;
-3. finds the project's cloud production deployment, or creates one (reference `production`, region `aws-us-east-1`);
-4. mints a deploy key for it that can push code and run functions, internal ones included, and expires after an
-   hour, so nothing has to delete it; none is stored here;
-5. answers `ready` with `outputs: { url, deployKey }`, and releases the claim however the call ended. A failure of
-   Convex's Management API is answered as `refused`, naming the call and Convex's reply, since Convex hides a thrown
-   error's message from the caller; no reason holds a token or key.
-
-The calls are in `convex/model/convexManagementApi.ts`, the same requests jive-abstract-backend-convex's deploy makes.
-Jive's team comes from this deployment's variables, which its own deploy sets: `CONVEX_TEAM_ACCESS_TOKEN` from the
-pipeline's secret of that name (jive-abstract-backend-convex 0.7.0's `fromSecret`) and `CONVEX_TEAM_ID`.
-`CONVEX_MANAGEMENT_API_URL`, unset in production, points the calls at a fake in tests.
+Until 0.19.0 this kind created a deployment per name in Jive's own Convex team. That is replaced: each organization's
+server is created with the organization, in its own team.
 
 ## Handing a connector's credential to a pipeline
 
@@ -362,7 +372,7 @@ The pipeline needs no change.
 `convex/schema.ts`: `accounts`, `passkeys`, `webAuthnChallenges`, `sessions`, `pipelineSessions`,
 `signInRequests`, `machines`, `organizations`, `connectionRequests`, `codeRepositories`, `resourceImplementations`. Other
 components hold the rest:
-- `accountKeys` holds SSH keys, npm connections and signing passkeys.
+- `accountKeys` holds SSH keys, npm connections, signing passkeys and each organization's Convex server key.
 - The npm connector holds each provisioned package and its claims.
 
 Challenges, sign-in requests and pipeline sessions are deleted by a scheduled function when they expire.
@@ -377,11 +387,15 @@ Every deploy's after-deploy step, `deploys:afterDeploy`, registers the organizat
 implementations listed in `convex/model/registrations.ts`, idempotently, so a repository's pipeline can sign in without
 anyone running the commands below. Today it lists `open-empires`, with `open-empires/open-empires-organization` and
 `convex-deployment`, and `jive-sh`, bound to the GitHub organization jive-sh (id 214628231), with its npm connection
-stored from the deployment variable `NPM_TOKEN` on every deploy. The same step gives every account without an SSH key
+stored from the deployment variable `NPM_TOKEN` on every deploy. A registration may name a deployment variable holding
+a team token of the organization's own Convex team (`managedConvexServerFromDeploymentVariable`); the step then creates
+the organization's managed server when it has none, the same way `organizations:create` does. jive-sh names
+`CONVEX_TEAM_ACCESS_TOKEN`, Jive's own team: jive-sh is Jive, so its server is billed to Jive's team. open-empires
+names none, so it has no server until its team token exists. The same step gives every account without an SSH key
 one (`ssh:afterDeploy`).
 
-Until `organizations.create`, `codeRepositories.provision` and a CLI call that creates a connection exist, a
-deployment admin registers them by hand.
+Until `codeRepositories.provision` and a CLI call that creates a connection exist, a deployment admin registers
+repositories and connections by hand.
 
 The organization and its repository, by GitHub's ids (none of it secret):
 
