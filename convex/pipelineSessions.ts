@@ -6,12 +6,13 @@ import { JIVE_API_AUDIENCE } from "./model/githubActions";
 import { authorizePipelineCaller } from "./model/pipelineCaller";
 import { insertPipelineSession, resolvePipelineSession } from "./model/pipelineSessions";
 import { SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
+import { pipelineJob } from "./schema";
 
 /**
  * Signing in a code repository's pipeline: a deploy job exchanges its GitHub Actions ID token for a session token,
  * and every later call it makes takes that session token (design doc §4). Convex verifies the token's signature,
  * issuer and audience (`auth.config.ts`) before `signIn` runs; `signIn` checks the claims (§6) and that the
- * repository is registered by its immutable ids.
+ * repository is registered by its immutable ids, or owned by the GitHub account an organization is bound to.
  */
 
 const pipelineSession = v.object({
@@ -20,6 +21,7 @@ const pipelineSession = v.object({
   repository: v.object({ owner: v.string(), name: v.string() }),
   environment: v.string(),
   workflowFile: v.string(),
+  job: pipelineJob,
 });
 
 /**
@@ -42,13 +44,9 @@ export const signIn = action({
     const caller = authorized.success;
     const sessionToken = mintSecret(SESSION_TOKEN_PREFIX);
     const opened = await ctx.runMutation(internal.pipelineSessions.open, { caller, tokenHash: await sha256Hex(sessionToken) });
-    if (opened === null) {
-      return {
-        status: "refused",
-        reason: `${caller.repository.owner}/${caller.repository.name} (id ${caller.repositoryId}) is not a code repository registered with Jive`,
-      } as const;
-    }
-    console.log(`signed in the ${caller.environment} deploy job of ${caller.repository.owner}/${caller.repository.name}`);
+    if (opened.status === "unregistered") return { status: "refused", reason: opened.reason } as const;
+    const joined = opened.joinedOrganization ? ", which joined its owner's organization" : "";
+    console.log(`signed in the ${caller.environment} deploy job of ${caller.repository.owner}/${caller.repository.name}${joined}, at ${caller.job.ref} running ${caller.job.jobWorkflowRef}`);
     return { status: "signedIn", sessionToken, expiresAt: opened.expiresAt } as const;
   },
 });
@@ -61,15 +59,19 @@ export const open = internalMutation({
       repository: v.object({ owner: v.string(), name: v.string() }),
       environment: v.string(),
       workflowFile: v.string(),
+      job: pipelineJob,
     }),
     tokenHash: v.string(),
   },
-  returns: v.union(v.null(), v.object({ expiresAt: v.number() })),
+  returns: v.union(
+    v.object({ status: v.literal("opened"), expiresAt: v.number(), joinedOrganization: v.boolean() }),
+    v.object({ status: v.literal("unregistered"), reason: v.string() }),
+  ),
   handler: async (ctx, args) => {
     const opened = await insertPipelineSession(ctx.db, args);
-    if (opened === null) return null;
+    if (opened.status === "unregistered") return opened;
     await ctx.scheduler.runAt(opened.expiresAt, internal.pipelineSessions.deleteSession, { id: opened.sessionId });
-    return { expiresAt: opened.expiresAt };
+    return { status: "opened" as const, expiresAt: opened.expiresAt, joinedOrganization: opened.joinedOrganization };
   },
 });
 

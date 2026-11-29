@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
 import { registerAccount } from "./support/accounts";
@@ -160,7 +161,11 @@ describe("the organization's npm connection", () => {
     return { organizationId: seeded.organizationId, repositoryOwner: repository.owner, repositoryName: repository.name };
   };
 
-  test("saves the token on the repository's organization, and the component returns it", async () => {
+  /** Stores the organization's token the way the server does, through the component; no person's session can. */
+  const saveToken = (organizationId: string) =>
+    convex(["run", "npmConnection:save", JSON.stringify({ organizationId, token: "npm-token-value" }), "--component", "accountKeys"]);
+
+  test("the component stores the token on the organization and returns it, and a person's session sees only whether there is one", async () => {
     const seeded = await seed("account-keys-token");
     const sessionToken = await signedIn();
     const args = { sessionToken, repositoryOwner: seeded.repositoryOwner, repositoryName: seeded.repositoryName };
@@ -169,10 +174,21 @@ describe("the organization's npm connection", () => {
     const before = await convex(["run", "npmConnection:token", JSON.stringify({ organizationId }), "--component", "accountKeys"]);
     expect(before.trim()).toBe("");
     expect(await client.query(api.npmSessions.status, args)).toEqual({ hasToken: false, passkeyRegistered: false });
-    await client.action(api.npmSessions.save, { ...args, token: "npm-token-value" });
-    expect(await client.action(api.npmSessions.token, args)).toEqual({ token: "npm-token-value" });
+    await saveToken(organizationId);
     expect(await client.query(api.npmSessions.status, args)).toEqual({ hasToken: true, passkeyRegistered: false });
     const fromComponent = JSON.parse(await convex(["run", "npmConnection:token", JSON.stringify({ organizationId }), "--component", "accountKeys"]));
+    expect(fromComponent).toEqual({ token: "npm-token-value" });
+  }, TIMEOUT);
+
+  test("no person's session reads or replaces the token: npmSessions has no token or save", async () => {
+    const seeded = await seed("account-keys-no-read");
+    const args = { sessionToken: await signedIn(), repositoryOwner: seeded.repositoryOwner, repositoryName: seeded.repositoryName };
+    await saveToken(seeded.organizationId);
+    for (const { path, extra } of [{ path: "npmSessions:token", extra: {} }, { path: "npmSessions:save", extra: { token: "attacker-token" } }]) {
+      const failed = await client.action(makeFunctionReference<"action">(path), { ...args, ...extra }).then(() => undefined, (cause: unknown) => String(cause));
+      expect(failed).toContain("Could not find public function");
+    }
+    const fromComponent = JSON.parse(await convex(["run", "npmConnection:token", JSON.stringify({ organizationId: seeded.organizationId }), "--component", "accountKeys"]));
     expect(fromComponent).toEqual({ token: "npm-token-value" });
   }, TIMEOUT);
 
@@ -181,7 +197,7 @@ describe("the organization's npm connection", () => {
     const sessionToken = await signedIn();
     const args = { sessionToken, repositoryOwner: seeded.repositoryOwner, repositoryName: seeded.repositoryName };
     const organizationId = seeded.organizationId;
-    await client.action(api.npmSessions.save, { ...args, token: "npm-token-value" });
+    await saveToken(organizationId);
     const challenge = btoa("ceremony");
     expect(await refusal(client.action(api.signingPasskey.sign, { ...args, challenge }))).toContain("no signing passkey");
 
@@ -208,17 +224,16 @@ describe("the organization's npm connection", () => {
     expect(await client.query(api.npmSessions.status, args)).toEqual({ hasToken: true, passkeyRegistered: true });
 
     await client.mutation(api.sessions.signOut, { sessionToken });
-    expect(await refusal(client.action(api.npmSessions.token, args))).toContain("no live session");
+    expect(await refusal(client.query(api.npmSessions.status, args))).toContain("no live session");
     expect(await refusal(client.action(api.signingPasskey.sign, { ...args, challenge }))).toContain("no live session");
   }, TIMEOUT);
 
   test("an unregistered repository is not a dead session", async () => {
     const sessionToken = await signedIn();
-    const reason = await refusal(client.action(api.npmSessions.save, {
+    const reason = await refusal(client.query(api.npmSessions.status, {
       sessionToken,
       repositoryOwner: "nobody",
       repositoryName: "missing",
-      token: "npm-token-value",
     }));
     expect(reason).not.toContain("no live session");
     expect(reason).toContain("not registered");

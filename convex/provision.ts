@@ -28,7 +28,7 @@ const refused = (reason: string): ProvisionResult => ({ status: "refused", reaso
 
 /**
  * Resolves the pipeline session, then the organization's implementation of `kind`, and calls its component's
- * standard call. Only a deploy job's pipeline session may provision.
+ * standard call. Only a deploy job's pipeline session on a protected branch or tag may provision.
  */
 export async function provisionInstance(ctx: ActionCtx, input: {
   readonly sessionToken: string;
@@ -40,6 +40,9 @@ export async function provisionInstance(ctx: ActionCtx, input: {
     return await ctx.runQuery(internal.provision.isPersonSession, { sessionToken: input.sessionToken })
       ? refused("a person's session cannot provision; a deploy job signs in with `jive login --cicd`")
       : refused("the session token opens no live session; sign the deploy job in with `jive login --cicd`");
+  }
+  if (!pipeline.job.refProtected) {
+    return refused(`the job runs on ${pipeline.job.ref}, an unprotected branch or tag; protect it on GitHub to let it provision`);
   }
   const resourceKind = resourceKindNamed(input.kind);
   if (resourceKind === undefined) {

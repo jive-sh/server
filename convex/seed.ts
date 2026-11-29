@@ -36,6 +36,26 @@ export const organizationWithRepository = internalMutation({
 });
 
 /**
+ * Scaffolding like `organizationWithRepository`: an organization by name, bound to `githubOwner` when given, so every
+ * repository that GitHub account owns joins it on its pipeline's first sign-in. Idempotent: an existing organization of
+ * that name is reused and rebound. Refuses a GitHub account already bound to another organization.
+ */
+export const organization = internalMutation({
+  args: { organizationName: v.string(), githubOwner: v.optional(v.object({ id: v.string(), login: v.string() })) },
+  returns: v.id("organizations"),
+  handler: async (ctx, { organizationName, githubOwner }) => {
+    const existing = await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", organizationName)).unique();
+    const organizationId = existing?._id ?? await ctx.db.insert("organizations", { name: organizationName });
+    if (githubOwner !== undefined) {
+      const bound = await ctx.db.query("organizations").withIndex("by_github_owner_id", (q) => q.eq("githubOwner.id", githubOwner.id)).unique();
+      if (bound !== null && bound._id !== organizationId) throw new Error(`the GitHub account ${githubOwner.login} is already bound to the organization ${bound.name}`);
+      await ctx.db.patch(organizationId, { githubOwner });
+    }
+    return organizationId;
+  },
+});
+
+/**
  * One-off bootstrap, run once on production with `convex run seed:accountWithPasskey` (2026-11-01): the account for
  * a passkey that already exists with relying party `jive.sh`, copied from skill-sync-service's `credentials` table
  * (its credential id and COSE public key, neither secret), so its owner signs in to Jive with the passkey they

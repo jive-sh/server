@@ -104,6 +104,17 @@ export declare const api: {
       null
     >;
   };
+  connectorCredentials: {
+    issue: FunctionReference<
+      "action",
+      "public",
+      { sessionToken: string; variables: Array<string> },
+      {
+        issued: Record<string, string>;
+        refused: Array<{ reason: string; variable: string }>;
+      }
+    >;
+  };
   machines: {
     list: FunctionReference<
       "query",
@@ -153,28 +164,11 @@ export declare const api: {
       { repositoryName: string; repositoryOwner: string; sessionToken: string },
       null
     >;
-    save: FunctionReference<
-      "action",
-      "public",
-      {
-        repositoryName: string;
-        repositoryOwner: string;
-        sessionToken: string;
-        token: string;
-      },
-      null
-    >;
     status: FunctionReference<
       "query",
       "public",
       { repositoryName: string; repositoryOwner: string; sessionToken: string },
       { hasToken: boolean; passkeyRegistered: boolean }
-    >;
-    token: FunctionReference<
-      "action",
-      "public",
-      { repositoryName: string; repositoryOwner: string; sessionToken: string },
-      { token: string }
     >;
   };
   organizations: {
@@ -465,6 +459,14 @@ export declare const internal: {
       null
     >;
   };
+  connectorCredentials: {
+    organizationName: FunctionReference<
+      "query",
+      "internal",
+      { organizationId: Id<"organizations"> },
+      string
+    >;
+  };
   convexDeployments: {
     claim: FunctionReference<
       "mutation",
@@ -507,7 +509,12 @@ export declare const internal: {
       "action",
       "internal",
       { environment: string; sourceCommitSha: string },
-      { accounts: number; created: number; repositories: number }
+      {
+        accounts: number;
+        created: number;
+        npmConnections: number;
+        repositories: number;
+      }
     >;
   };
   npmSessions: {
@@ -531,6 +538,12 @@ export declare const internal: {
       {
         caller: {
           environment: string;
+          job: {
+            eventName: "push" | "workflow_dispatch";
+            jobWorkflowRef: string;
+            ref: string;
+            refProtected: boolean;
+          };
           repository: { name: string; owner: string };
           repositoryId: string;
           repositoryOwnerId: string;
@@ -538,7 +551,8 @@ export declare const internal: {
         };
         tokenHash: string;
       },
-      null | { expiresAt: number }
+      | { expiresAt: number; joinedOrganization: boolean; status: "opened" }
+      | { reason: string; status: "unregistered" }
     >;
     pipeline: FunctionReference<
       "query",
@@ -547,6 +561,12 @@ export declare const internal: {
       null | {
         codeRepositoryId: Id<"codeRepositories">;
         environment: string;
+        job: {
+          eventName: "push" | "workflow_dispatch";
+          jobWorkflowRef: string;
+          ref: string;
+          refProtected: boolean;
+        };
         organizationId: Id<"organizations">;
         repository: { name: string; owner: string };
         workflowFile: string;
@@ -578,6 +598,12 @@ export declare const internal: {
         webAuthnUserId: string;
       },
       { created: boolean; username: string }
+    >;
+    organization: FunctionReference<
+      "mutation",
+      "internal",
+      { githubOwner?: { id: string; login: string }; organizationName: string },
+      Id<"organizations">
     >;
     organizationWithRepository: FunctionReference<
       "mutation",

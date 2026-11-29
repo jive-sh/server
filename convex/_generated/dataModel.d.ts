@@ -198,11 +198,23 @@ export type DataModel = {
     vectorIndexes: {};
   };
   organizations: {
-    document: { name: string; _id: Id<"organizations">; _creationTime: number };
-    fieldPaths: "_creationTime" | "_id" | "name";
+    document: {
+      githubOwner?: { id: string; login: string };
+      name: string;
+      _id: Id<"organizations">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "githubOwner"
+      | "githubOwner.id"
+      | "githubOwner.login"
+      | "name";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
+      by_github_owner_id: ["githubOwner.id", "_creationTime"];
       by_name: ["name", "_creationTime"];
     };
     searchIndexes: {};
@@ -239,6 +251,12 @@ export type DataModel = {
       createdAt: number;
       environment: string;
       expiresAt: number;
+      job?: {
+        eventName: "push" | "workflow_dispatch";
+        jobWorkflowRef: string;
+        ref: string;
+        refProtected: boolean;
+      };
       repository: { name: string; owner: string };
       tokenHash: string;
       workflowFile: string;
@@ -252,6 +270,11 @@ export type DataModel = {
       | "createdAt"
       | "environment"
       | "expiresAt"
+      | "job"
+      | "job.eventName"
+      | "job.jobWorkflowRef"
+      | "job.ref"
+      | "job.refProtected"
       | "repository"
       | "repository.name"
       | "repository.owner"

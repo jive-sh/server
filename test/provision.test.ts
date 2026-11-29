@@ -19,6 +19,8 @@ const ISSUER = "https://token.actions.githubusercontent.com";
 const AUDIENCE = "https://api.jive.sh";
 const PACKAGE = "@chaine.dance/jive-test-package";
 const NPM_TOKEN = "npm-test-token";
+/** What the deployment holds as NPM_TOKEN, the token jive-sh's pipelines are handed (`model/registrations.ts`). */
+const JIVE_SH_NPM_TOKEN = "jive-sh-npm-test-token";
 const REPOSITORY = { repositoryId: "900001", repositoryOwnerId: "900002", owner: "chaine-dance", name: "jive-test-package" };
 
 function base64Url(bytes: Uint8Array | string): string {
@@ -208,7 +210,7 @@ beforeAll(async () => {
   });
 
   await initLocalDeployment({ GITHUB_ACTIONS_JWKS: trusted.jwks, WEBSITE_DOMAIN: "jive.sh", CONNECTION_KEY: TEST_CONNECTION_KEY, NPM_REGISTRY_URL: `http://127.0.0.1:${registry.port}`,
-    CONVEX_MANAGEMENT_API_URL: `http://127.0.0.1:${managementApi.port}`, CONVEX_TEAM_ACCESS_TOKEN: CONVEX_TEAM_TOKEN, CONVEX_TEAM_ID: String(CONVEX_TEAM) });
+    CONVEX_MANAGEMENT_API_URL: `http://127.0.0.1:${managementApi.port}`, CONVEX_TEAM_ACCESS_TOKEN: CONVEX_TEAM_TOKEN, CONVEX_TEAM_ID: String(CONVEX_TEAM), NPM_TOKEN: JIVE_SH_NPM_TOKEN });
 
   devServer = await startDevServer();
   convexUrl = devServer.url;
@@ -352,6 +354,11 @@ describe("provisioning", () => {
       .toEqual({ status: "refused", reason: `${PACKAGE} is provisioned for another code repository` });
   }, TIMEOUT);
 
+  test("a job on an unprotected branch signs in but may not provision", async () => {
+    expect((await provision(await signedIn({ ref_protected: "false" }))).body.value)
+      .toEqual({ status: "refused", reason: "the job runs on refs/heads/main, an unprotected branch or tag; protect it on GitHub to let it provision" });
+  }, TIMEOUT);
+
   test("an unknown kind, or an instance that isn't { packageName }, is refused", async () => {
     const sessionToken = await signedIn({});
     expect((await provision(sessionToken, { kind: "connector-chat" })).body.value)
@@ -471,5 +478,90 @@ describe("provisioning a convex-deployment", () => {
     const registered = await convex(["run", "--inline-query", `return await ctx.db.query("codeRepositories").filter((q) => q.eq(q.field("name"), "open-empires-organization")).collect()`]);
     expect(registered).toContain("1475377365");
     expect(registered.match(/1475377365/g)).toHaveLength(1);
+    expect(first.npmConnections).toBe(1);
+    const jiveSh = await convex(["run", "--inline-query", `return await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "jive-sh")).collect()`]);
+    expect(jiveSh).toContain("214628231");
+    expect(jiveSh.match(/214628231/g)).toHaveLength(1);
+  }, TIMEOUT);
+});
+
+describe("handing a connector's credential to a deploy job", () => {
+  /** jive-sh/jive-abstract-organization, which nobody registered with Jive: its owner, jive-sh, is bound to the organization jive-sh. */
+  const JIVE_SH_REPOSITORY = { repositoryId: "1475063017", repositoryOwnerId: "214628231", owner: "jive-sh", name: "jive-abstract-organization" };
+  const jiveShClaims = (claims: Record<string, unknown> = {}) => ({
+    repository_id: JIVE_SH_REPOSITORY.repositoryId,
+    repository_owner_id: JIVE_SH_REPOSITORY.repositoryOwnerId,
+    repository: `${JIVE_SH_REPOSITORY.owner}/${JIVE_SH_REPOSITORY.name}`,
+    sub: `repo:${JIVE_SH_REPOSITORY.owner}/${JIVE_SH_REPOSITORY.name}:environment:latest`,
+    workflow_ref: `${JIVE_SH_REPOSITORY.owner}/${JIVE_SH_REPOSITORY.name}/.github/workflows/pipeline.yml@refs/heads/main`,
+    ref_protected: "false",
+    ...claims,
+  });
+  const issue = (sessionToken: string, variables: ReadonlyArray<string>) => callAction("connectorCredentials:issue", { sessionToken, variables });
+
+  beforeAll(async () => {
+    // The deploy's after-deploy step binds jive-sh and stores its npm connection from the deployment's NPM_TOKEN.
+    await convex(["run", "deploys:afterDeploy", JSON.stringify({ sourceCommitSha: "a1b2c3d", environment: "latest" })]);
+  }, TIMEOUT);
+
+  test("a repository of jive-sh nobody registered joins jive-sh on its first sign-in, once, and its deploy job gets the npm token the deploy stored", async () => {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const { body } = await issue(await signedIn(jiveShClaims()), ["NPM_TOKEN"]);
+      expect(body.status).toBe("success");
+      expect(body.value).toEqual({ issued: { NPM_TOKEN: JIVE_SH_NPM_TOKEN }, refused: [] });
+      // Convex returns the function's log lines with its answer: they name the job, never the token.
+      expect(JSON.stringify(body.logLines)).not.toContain(JIVE_SH_NPM_TOKEN);
+    }
+    const joined = await convex(["run", "--inline-query", `return await ctx.db.query("codeRepositories").withIndex("by_github_ids", (q) => q.eq("repositoryId", "${JIVE_SH_REPOSITORY.repositoryId}")).collect()`]);
+    expect(joined.match(/jive-abstract-organization/g)).toHaveLength(1);
+  }, TIMEOUT);
+
+  test("a deploy job on another branch, or running a workflow other than the shared pipeline's main, signs in but gets no npm token", async () => {
+    for (const { claims, reason } of [
+      { claims: { ref: "refs/heads/feature" }, reason: "only a job on the default branch, refs/heads/main, may hold it; this job runs on refs/heads/feature" },
+      { claims: { job_workflow_ref: "jive-sh/jive-abstract-organization/.github/workflows/pipeline.yml@refs/heads/main" }, reason: "only a job of Jive's shared pipeline" },
+      { claims: { job_workflow_ref: "jive-sh/jive/.github/workflows/reusable-pipeline.yml@refs/heads/try-something" }, reason: "only a job of Jive's shared pipeline" },
+    ]) {
+      const { body } = await issue(await signedIn(jiveShClaims(claims)), ["NPM_TOKEN"]);
+      expect(body.value.issued).toEqual({});
+      expect(body.value.refused).toHaveLength(1);
+      expect(body.value.refused[0].variable).toBe("NPM_TOKEN");
+      expect(body.value.refused[0].reason).toStartWith("Jive refuses npm's credential: ");
+      expect(body.value.refused[0].reason).toContain(reason);
+      expect(JSON.stringify(body)).not.toContain(JIVE_SH_NPM_TOKEN);
+    }
+  }, TIMEOUT);
+
+  test("a fork's pull request, or a repository of a GitHub account no organization is bound to, gets no session to ask with", async () => {
+    expect((await signIn(await idToken(jiveShClaims({ event_name: "pull_request", ref: "refs/pull/7/merge" })))).body.value)
+      .toMatchObject({ status: "refused", reason: expect.stringContaining("a pull_request run may not sign in") });
+    expect((await signIn(await idToken(jiveShClaims({ repository_owner_id: "424242", repository_id: "424243" })))).body.value)
+      .toMatchObject({ status: "refused", reason: expect.stringContaining("is not a GitHub account an organization registered with Jive") });
+  }, TIMEOUT);
+
+  test("a variable no connector provides is refused by name beside the ones issued, and a made-up token or a person's session gets nothing", async () => {
+    const { body } = await issue(await signedIn(jiveShClaims()), ["NPM_TOKEN", "CLOUDFLARE_API_TOKEN", "NPM_TOKEN"]);
+    expect(body.value).toEqual({
+      issued: { NPM_TOKEN: JIVE_SH_NPM_TOKEN },
+      refused: [{ variable: "CLOUDFLARE_API_TOKEN", reason: "no connector Jive holds provides CLOUDFLARE_API_TOKEN; set it as a secret of the repository" }],
+    });
+    const person = await registerAccount(new ConvexHttpClient(convexUrl), await createSoftwarePasskey("jive.sh"));
+    for (const sessionToken of ["jive_not-a-token", person.sessionToken]) {
+      expect((await issue(sessionToken, ["NPM_TOKEN"])).body.value).toEqual({
+        issued: {},
+        refused: [{ variable: "NPM_TOKEN", reason: "the session token opens no live pipeline session; the deploy job signs in with its GitHub Actions ID token (pipelineSessions:signIn)" }],
+      });
+    }
+  }, TIMEOUT);
+
+  test("an organization that never connected npm is refused, naming it", async () => {
+    const sessionToken = await signedIn({
+      repository_id: "1475377365", repository_owner_id: "262308468", repository: "open-empires/open-empires-organization",
+      workflow_ref: "open-empires/open-empires-organization/.github/workflows/pipeline.yml@refs/heads/main",
+    });
+    expect((await issue(sessionToken, ["NPM_TOKEN"])).body.value).toEqual({
+      issued: {},
+      refused: [{ variable: "NPM_TOKEN", reason: "the organization open-empires has not connected an npm account to Jive" }],
+    });
   }, TIMEOUT);
 });

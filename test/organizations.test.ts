@@ -26,10 +26,12 @@ afterAll(async () => {
 
 describe("the organizations on Jive", () => {
   test("a signed-in account reads each organization with its code repositories; a dead session is refused", async () => {
-    const organizationName = `jive-test-organizations-${crypto.randomUUID().slice(0, 8)}`;
+    // Unique per run, ids included: the local deployment keeps what earlier runs registered.
+    const run = crypto.randomUUID().slice(0, 8);
+    const organizationName = `jive-test-organizations-${run}`;
     for (const repository of [
-      { repositoryId: "910001", repositoryOwnerId: "910000", owner: "jive-test-owner", name: "first-repository" },
-      { repositoryId: "910002", repositoryOwnerId: "910000", owner: "jive-test-owner", name: "second-repository" },
+      { repositoryId: `${run}-1`, repositoryOwnerId: `${run}-0`, owner: "jive-test-owner", name: "first-repository" },
+      { repositoryId: `${run}-2`, repositoryOwnerId: `${run}-0`, owner: "jive-test-owner", name: "second-repository" },
     ]) {
       await convex(["run", "seed:organizationWithRepository", JSON.stringify({ organizationName, repository })]);
     }

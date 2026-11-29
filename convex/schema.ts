@@ -10,6 +10,14 @@ export const coarseLocation = v.object({
   longitude: v.number(),
 });
 
+/** A pipeline job's claims, kept on its session (`model/pipelineCaller.ts`'s `PipelineJob`). */
+export const pipelineJob = v.object({
+  ref: v.string(),
+  refProtected: v.boolean(),
+  eventName: v.union(v.literal("push"), v.literal("workflow_dispatch")),
+  jobWorkflowRef: v.string(),
+});
+
 /**
  * Jive's core resources (design doc §3): organizations own code repositories and configure one implementation per
  * resource kind; people sign in to accounts with passkeys and act through sessions. Each resource's instances (an
@@ -76,6 +84,8 @@ export default defineSchema({
     repository: v.object({ owner: v.string(), name: v.string() }),
     environment: v.string(),
     workflowFile: v.string(),
+    /** The job's claims each capability decides from (`model/pipelineCaller.ts`'s `PipelineJob`). Absent only on sessions opened before 0.18.0, which open nothing and lapse within the hour. */
+    job: v.optional(pipelineJob),
     createdAt: v.number(),
     expiresAt: v.number(),
   }).index("by_token_hash", ["tokenHash"]),
@@ -156,9 +166,15 @@ export default defineSchema({
     createdAt: v.number(),
   }).index("by_account", ["accountId"]).index("by_expo_push_token", ["expoPushToken"]),
 
+  /**
+   * An organization. `githubOwner` is the GitHub organization or user it is bound to, by GitHub's immutable id: a
+   * repository that account owns joins this organization on its pipeline's first sign-in (`model/pipelineSessions.ts`).
+   * Absent for an organization whose repositories are each registered by hand.
+   */
   organizations: defineTable({
     name: v.string(),
-  }).index("by_name", ["name"]),
+    githubOwner: v.optional(v.object({ id: v.string(), login: v.string() })),
+  }).index("by_name", ["name"]).index("by_github_owner_id", ["githubOwner.id"]),
 
   /**
    * A person's single-use permission to store an organization's npm connection, issued by an internal action (so

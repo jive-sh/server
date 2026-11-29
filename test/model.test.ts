@@ -29,24 +29,31 @@ function refusal(identity: unknown): Promise<string> {
 }
 
 describe("authorizePipelineCaller", () => {
-  test("reads a deploy job of pipeline.yml on a protected branch", async () => {
+  test("reads a deploy job of pipeline.yml, with the claims each capability decides from", async () => {
     expect(await Effect.runPromise(authorizePipelineCaller(deployJobIdentity))).toEqual({
       repositoryId: "111",
       repositoryOwnerId: "222",
       repository: { owner: "chaine-dance", name: "jive-test-package" },
       environment: "latest",
       workflowFile: "pipeline.yml",
+      job: {
+        ref: "refs/heads/main",
+        refProtected: true,
+        eventName: "push",
+        jobWorkflowRef: "jive-sh/jive/.github/workflows/reusable-pipeline.yml@refs/heads/main",
+      },
     });
-    expect(await Effect.runPromise(authorizePipelineCaller({ ...deployJobIdentity, ref_protected: true }))).toMatchObject({ environment: "latest" });
+    expect(await Effect.runPromise(authorizePipelineCaller({ ...deployJobIdentity, ref_protected: true }))).toMatchObject({ job: { refProtected: true } });
+  });
+
+  test("signs in a job on an unprotected ref, recording that it is unprotected", async () => {
+    expect(await Effect.runPromise(authorizePipelineCaller({ ...deployJobIdentity, ref_protected: "false" }))).toMatchObject({ job: { refProtected: false } });
+    expect(await Effect.runPromise(authorizePipelineCaller({ ...deployJobIdentity, ref_protected: false }))).toMatchObject({ job: { refProtected: false } });
   });
 
   test("refuses a job with no environment", async () => {
     const { environment: _environment, ...identity } = deployJobIdentity;
     expect(await refusal(identity)).toContain("runs in no GitHub Actions environment");
-  });
-
-  test("refuses an unprotected ref", async () => {
-    expect(await refusal({ ...deployJobIdentity, ref_protected: "false" })).toContain("unprotected branch");
   });
 
   test("refuses a pull request", async () => {
@@ -87,7 +94,8 @@ describe("sealing", () => {
     const sealed = await Effect.runPromise(seal(key, "the credential"));
     expect(Exit.isFailure(await Effect.runPromiseExit(open(otherKey, sealed)))).toBe(true);
     const [nonce, ciphertext] = sealed.split(".");
-    const tampered = `${nonce}.${ciphertext!.slice(0, -2)}${ciphertext!.endsWith("A") ? "B" : "A"}${ciphertext!.slice(-1)}`;
+    // Replaces the second-to-last character with a different one, so the ciphertext always changes.
+    const tampered = `${nonce}.${ciphertext!.slice(0, -2)}${ciphertext!.at(-2) === "A" ? "B" : "A"}${ciphertext!.slice(-1)}`;
     expect(Exit.isFailure(await Effect.runPromiseExit(open(key, tampered)))).toBe(true);
   });
 

@@ -1,6 +1,7 @@
+import { Option } from "effect";
 import type { Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
-import type { PipelineCaller } from "./pipelineCaller";
+import type { PipelineCaller, PipelineJob } from "./pipelineCaller";
 import { sha256Hex } from "./tokens";
 
 /**
@@ -26,44 +27,93 @@ export interface PipelineSession {
   readonly environment: string;
   /** The calling workflow's file name, `pipeline.yml`. */
   readonly workflowFile: string;
+  readonly job: PipelineJob;
 }
 
 /**
- * Opens a session for the job's code repository, found by GitHub's immutable ids, never names. Null when no code
- * repository is registered by those ids. Callers reach it only with claims `authorizePipelineCaller` accepted.
+ * Which code repository a signing-in job acts as. A repository is registered to an organization by GitHub's ids; a
+ * repository nobody registered, whose owner is the GitHub account an organization is bound to, joins that
+ * organization on its first sign-in, so a new repository of a registered GitHub organization needs no registering.
+ */
+export type RepositoryRegistration =
+  | { readonly _tag: "Registered"; readonly codeRepositoryId: Id<"codeRepositories"> }
+  | { readonly _tag: "JoinsOwnerOrganization"; readonly organizationId: Id<"organizations"> }
+  | { readonly _tag: "Unregistered"; readonly reason: string };
+
+export function repositoryRegistrationOf(input: {
+  readonly caller: PipelineCaller;
+  readonly maybeRegisteredRepositoryId: Option.Option<Id<"codeRepositories">>;
+  readonly maybeOwnerOrganizationId: Option.Option<Id<"organizations">>;
+}): RepositoryRegistration {
+  if (Option.isSome(input.maybeRegisteredRepositoryId)) return { _tag: "Registered", codeRepositoryId: input.maybeRegisteredRepositoryId.value };
+  if (Option.isSome(input.maybeOwnerOrganizationId)) return { _tag: "JoinsOwnerOrganization", organizationId: input.maybeOwnerOrganizationId.value };
+  const { owner, name } = input.caller.repository;
+  return {
+    _tag: "Unregistered",
+    reason: `${owner}/${name} (id ${input.caller.repositoryId}) is not a code repository registered with Jive, and its owner ${owner} (id ${input.caller.repositoryOwnerId}) is not a GitHub account an organization registered with Jive`,
+  };
+}
+
+/**
+ * Opens a session for the job's code repository, found by GitHub's immutable ids, never names, registering it to its
+ * owner's organization first when `repositoryRegistrationOf` says so. Answers why when there is none. Callers reach it
+ * only with claims `authorizePipelineCaller` accepted.
  */
 export async function insertPipelineSession(db: DatabaseWriter, input: {
   readonly caller: PipelineCaller;
   readonly tokenHash: string;
-}): Promise<{ readonly sessionId: Id<"pipelineSessions">; readonly expiresAt: number } | null> {
+}): Promise<
+  | { readonly status: "opened"; readonly sessionId: Id<"pipelineSessions">; readonly expiresAt: number; readonly joinedOrganization: boolean }
+  | { readonly status: "unregistered"; readonly reason: string }
+> {
   const { caller } = input;
-  const repository = await db
+  const registered = await db
     .query("codeRepositories")
     .withIndex("by_github_ids", (q) => q.eq("repositoryId", caller.repositoryId).eq("repositoryOwnerId", caller.repositoryOwnerId))
     .unique();
-  if (repository === null) return null;
+  const ownerOrganization = registered !== null ? null : await db
+    .query("organizations")
+    .withIndex("by_github_owner_id", (q) => q.eq("githubOwner.id", caller.repositoryOwnerId))
+    .unique();
+  const registration = repositoryRegistrationOf({
+    caller,
+    maybeRegisteredRepositoryId: Option.fromNullishOr(registered?._id),
+    maybeOwnerOrganizationId: Option.fromNullishOr(ownerOrganization?._id),
+  });
+  if (registration._tag === "Unregistered") return { status: "unregistered", reason: registration.reason };
+  const codeRepositoryId = registration._tag === "Registered"
+    ? registration.codeRepositoryId
+    : await db.insert("codeRepositories", {
+      organizationId: registration.organizationId,
+      repositoryId: caller.repositoryId,
+      repositoryOwnerId: caller.repositoryOwnerId,
+      owner: caller.repository.owner,
+      name: caller.repository.name,
+    });
   const now = Date.now();
   const expiresAt = now + PIPELINE_SESSION_MS;
   const sessionId = await db.insert("pipelineSessions", {
-    codeRepositoryId: repository._id,
+    codeRepositoryId,
     tokenHash: input.tokenHash,
     repository: caller.repository,
     environment: caller.environment,
     workflowFile: caller.workflowFile,
+    job: caller.job,
     createdAt: now,
     expiresAt,
   });
-  return { sessionId, expiresAt };
+  return { status: "opened", sessionId, expiresAt, joinedOrganization: registration._tag === "JoinsOwnerOrganization" };
 }
 
 /**
  * The live pipeline session a presented token opens, or null when it is unknown or expired, or its code repository
- * was removed since. A person's token opens no pipeline session.
+ * was removed since. A person's token opens no pipeline session. A session opened before sessions kept the job's
+ * claims (`job`, server 0.18.0) opens nothing: it lapses within the hour, and its job signs in again.
  */
 export async function resolvePipelineSession(db: DatabaseReader, sessionToken: string): Promise<PipelineSession | null> {
   const tokenHash = await sha256Hex(sessionToken);
   const session = await db.query("pipelineSessions").withIndex("by_token_hash", (q) => q.eq("tokenHash", tokenHash)).unique();
-  if (session === null || session.expiresAt <= Date.now()) return null;
+  if (session === null || session.expiresAt <= Date.now() || session.job === undefined) return null;
   const repository = await db.get(session.codeRepositoryId);
   if (repository === null) return null;
   return {
@@ -72,5 +122,6 @@ export async function resolvePipelineSession(db: DatabaseReader, sessionToken: s
     repository: session.repository,
     environment: session.environment,
     workflowFile: session.workflowFile,
+    job: session.job,
   };
 }
