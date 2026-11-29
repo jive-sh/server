@@ -1,6 +1,15 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
+/** Roughly where an address is (`model/ipLocation.ts`'s `CoarseLocation`). */
+export const coarseLocation = v.object({
+  city: v.optional(v.string()),
+  region: v.optional(v.string()),
+  countryCode: v.optional(v.string()),
+  latitude: v.number(),
+  longitude: v.number(),
+});
+
 /**
  * Jive's core resources (design doc §3): organizations own code repositories and configure one implementation per
  * resource kind; people sign in to accounts with passkeys and act through sessions. Each resource's instances (an
@@ -104,13 +113,7 @@ export default defineSchema({
     /** The address the request was opened from, as Convex's edge reported it; absent when it reported none. */
     ipAddress: v.optional(v.string()),
     /** Roughly where `ipAddress` is (`model/ipLocation.ts`): city, region, country and coordinates to a tenth of a degree. */
-    location: v.optional(v.object({
-      city: v.optional(v.string()),
-      region: v.optional(v.string()),
-      countryCode: v.optional(v.string()),
-      latitude: v.number(),
-      longitude: v.number(),
-    })),
+    location: v.optional(coarseLocation),
     /**
      * When the session the program named was opened: the one clue to which machine an old jive's request (no machine
      * key, no address) comes from, since that is when the machine last signed in.
@@ -128,10 +131,14 @@ export default defineSchema({
   machines: defineTable({
     accountId: v.id("accounts"),
     publicKey: v.string(),
-    /** The nickname the person gave the machine when trusting it, or its OS name until then. */
+    /** The nickname the person gave the machine when trusting or renaming it, or its OS name until then. */
     name: v.string(),
     trusted: v.boolean(),
     keyStorage: v.string(),
+    /** What the machine's operating system calls it, as its last approved request said; Trust starts the nickname from it. Absent on machines last approved before 0.17. */
+    osName: v.optional(v.string()),
+    /** Roughly where the machine's last approved request came from (`model/ipLocation.ts`); absent when that address could not be placed, or before 0.17. */
+    lastLocation: v.optional(coarseLocation),
     firstApprovedAt: v.number(),
     lastApprovedAt: v.number(),
   }).index("by_account_and_public_key", ["accountId", "publicKey"]).index("by_account", ["accountId"]),
@@ -176,7 +183,7 @@ export default defineSchema({
     repositoryOwnerId: v.string(),
     owner: v.string(),
     name: v.string(),
-  }).index("by_github_ids", ["repositoryId", "repositoryOwnerId"]),
+  }).index("by_github_ids", ["repositoryId", "repositoryOwnerId"]).index("by_organization", ["organizationId"]),
 
   /**
    * The one implementation an organization configured for a resource kind (Alex, 2026-11-01: "it should probably

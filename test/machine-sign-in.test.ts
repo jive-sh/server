@@ -245,3 +245,73 @@ describe("where a request came from", () => {
     delete process.env.IP_LOCATION_URL;
   });
 });
+
+describe("the account's machines", () => {
+  test("list every approved machine with its key name, trust, rough location and last sign-in; trust, rename and untrust change it", async () => {
+    const { passkey, account } = await accountWithPhone();
+    const sessionToken = account.sessionToken;
+    expect(await client.query(api.machines.list, { sessionToken })).toEqual([]);
+
+    const key = await createMachineKey();
+    const before = Date.now();
+    const first = (await openForMachine({ key, previousSessionToken: sessionToken, programs: ["jive login"] })).body.request!;
+    await signIn(passkey, { signInRequestId: first.requestId });
+    // A request opened but never approved adds no machine.
+    await openForMachine({ key: await createMachineKey(), previousSessionToken: sessionToken, programs: ["jive login"] });
+
+    const listed = await client.query(api.machines.list, { sessionToken });
+    expect(listed).toHaveLength(1);
+    const machine = listed[0]!;
+    expect(machine).toMatchObject({
+      name: "Alex's MacBook Pro",
+      osName: "Alex's MacBook Pro",
+      keyName: await machineKeyNameOf(key.publicKey),
+      trusted: false,
+      keyStorage: "file",
+      location: { city: "Toronto", region: "Ontario", countryCode: "CA", latitude: 43.7, longitude: -79.4 },
+    });
+    expect(machine.lastSignedInAt).toBeGreaterThanOrEqual(before);
+    expect(machine.firstSignedInAt).toBe(machine.lastSignedInAt);
+
+    // A blank nickname falls back to the OS name; trusting shows on the machine's next request.
+    await client.mutation(api.machines.trust, { sessionToken, machineId: machine.machineId, nickname: "  " });
+    expect((await client.query(api.machines.list, { sessionToken }))[0]).toMatchObject({ name: "Alex's MacBook Pro", trusted: true });
+    await client.mutation(api.machines.rename, { sessionToken, machineId: machine.machineId, nickname: " Studio Mac " });
+    expect((await client.query(api.machines.list, { sessionToken }))[0]).toMatchObject({ name: "Studio Mac", trusted: true });
+    const next = (await openForMachine({ key, previousSessionToken: sessionToken, programs: ["jive login"] })).body.request!;
+    expect(await client.query(api.signInRequests.describe, { requestId: next.requestId })).toMatchObject({ machine: { name: "Studio Mac", trusted: true } });
+
+    // Untrusting keeps the nickname.
+    await client.mutation(api.machines.untrust, { sessionToken, machineId: machine.machineId });
+    expect((await client.query(api.machines.list, { sessionToken }))[0]).toMatchObject({ name: "Studio Mac", trusted: false });
+    expect(await client.query(api.signInRequests.describe, { requestId: next.requestId })).toMatchObject({ machine: { name: "Studio Mac", trusted: false } });
+
+    // A second approval moves the last sign-in, and the list puts the machine that signed in last first.
+    const other = await createMachineKey();
+    const fromOther = (await openForMachine({ key: other, previousSessionToken: sessionToken, programs: ["jive login"] })).body.request!;
+    await signIn(passkey, { signInRequestId: fromOther.requestId, trustedMachineName: "Build box" });
+    const both = await client.query(api.machines.list, { sessionToken });
+    expect(both.map(({ name, trusted }) => ({ name, trusted }))).toEqual([{ name: "Build box", trusted: true }, { name: "Studio Mac", trusted: false }]);
+  }, TIMEOUT);
+
+  test("another account can neither see nor change a machine, and a dead session is refused", async () => {
+    const { passkey, account } = await accountWithPhone();
+    const key = await createMachineKey();
+    const request = (await openForMachine({ key, previousSessionToken: account.sessionToken, programs: ["jive login"] })).body.request!;
+    await signIn(passkey, { signInRequestId: request.requestId });
+    const [machine] = await client.query(api.machines.list, { sessionToken: account.sessionToken });
+
+    const { account: stranger } = await accountWithPhone();
+    expect(await client.query(api.machines.list, { sessionToken: stranger.sessionToken })).toEqual([]);
+    for (const change of [
+      () => client.mutation(api.machines.trust, { sessionToken: stranger.sessionToken, machineId: machine!.machineId, nickname: "Mine now" }),
+      () => client.mutation(api.machines.rename, { sessionToken: stranger.sessionToken, machineId: machine!.machineId, nickname: "Mine now" }),
+      () => client.mutation(api.machines.untrust, { sessionToken: stranger.sessionToken, machineId: machine!.machineId }),
+      () => client.mutation(api.machines.untrust, { sessionToken: stranger.sessionToken, machineId: "not-an-id" }),
+    ]) {
+      await expect(change()).rejects.toThrow("That machine is not one of this account's machines.");
+    }
+    expect((await client.query(api.machines.list, { sessionToken: account.sessionToken }))[0]).toMatchObject({ name: "Alex's MacBook Pro", trusted: false });
+    await expect(client.query(api.machines.list, { sessionToken: "jive_session_unknown" })).rejects.toThrow("The session token opens no live session. Sign in again.");
+  }, TIMEOUT);
+});

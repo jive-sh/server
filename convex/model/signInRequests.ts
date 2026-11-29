@@ -2,6 +2,7 @@ import { ConvexError } from "convex/values";
 import type { Id } from "../_generated/dataModel";
 import type { DatabaseReader, MutationCtx } from "../_generated/server";
 import { placeNameOf, type CoarseLocation } from "./ipLocation";
+import { nicknameOf } from "./machines";
 
 /** How long a program's sign-in request can be approved and claimed. */
 export const SIGN_IN_REQUEST_MS = 10 * 60 * 1000;
@@ -24,21 +25,25 @@ export async function approveSignInRequest(ctx: MutationCtx, input: {
     throw new ConvexError(UNUSABLE_SIGN_IN_REQUEST);
   }
   await ctx.db.patch(request._id, { approvedAccountId: input.accountId });
-  if (request.machine !== undefined) await recordApprovedMachine(ctx, { accountId: input.accountId, machine: request.machine, maybeTrustedMachineName: input.maybeTrustedMachineName });
+  if (request.machine !== undefined) {
+    await recordApprovedMachine(ctx, { accountId: input.accountId, machine: request.machine, maybeLocation: request.location, maybeTrustedMachineName: input.maybeTrustedMachineName });
+  }
 }
 
 /**
  * Adds the machine to the account's machines, or updates it: ticking "Trust this machine" trusts it under the name
- * given; leaving it unticked keeps whatever the account already set, so one approval never untrusts a machine.
+ * given; leaving it unticked keeps whatever the account already set, so one approval never untrusts a machine. Each
+ * approval also records the OS name and the rough location of this request, which the account's machine list shows
+ * (`machines:list`); a request whose address could not be placed clears the location, so it never shows a stale one.
  */
 async function recordApprovedMachine(ctx: MutationCtx, input: {
   readonly accountId: Id<"accounts">;
   readonly machine: { readonly publicKey: string; readonly osName: string; readonly keyStorage: string };
+  readonly maybeLocation: CoarseLocation | undefined;
   readonly maybeTrustedMachineName: string | undefined;
 }): Promise<void> {
   const now = Date.now();
-  // Trusting is naming: the nickname starts as the OS name and the person may change it (Alex, 2026-11-28).
-  const trustedName = input.maybeTrustedMachineName === undefined ? undefined : (input.maybeTrustedMachineName.trim().slice(0, 80) || input.machine.osName);
+  const trustedName = input.maybeTrustedMachineName === undefined ? undefined : nicknameOf({ typed: input.maybeTrustedMachineName, fallback: input.machine.osName });
   const known = await ctx.db.query("machines")
     .withIndex("by_account_and_public_key", (q) => q.eq("accountId", input.accountId).eq("publicKey", input.machine.publicKey))
     .unique();
@@ -49,6 +54,8 @@ async function recordApprovedMachine(ctx: MutationCtx, input: {
       name: trustedName ?? input.machine.osName,
       trusted: trustedName !== undefined,
       keyStorage: input.machine.keyStorage,
+      osName: input.machine.osName,
+      ...(input.maybeLocation === undefined ? {} : { lastLocation: input.maybeLocation }),
       firstApprovedAt: now,
       lastApprovedAt: now,
     });
@@ -57,6 +64,9 @@ async function recordApprovedMachine(ctx: MutationCtx, input: {
   await ctx.db.patch(known._id, {
     lastApprovedAt: now,
     keyStorage: input.machine.keyStorage,
+    osName: input.machine.osName,
+    // Patching a field to undefined removes it.
+    lastLocation: input.maybeLocation,
     ...(trustedName === undefined ? {} : { name: trustedName, trusted: true }),
   });
 }

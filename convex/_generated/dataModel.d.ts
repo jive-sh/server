@@ -92,6 +92,7 @@ export type DataModel = {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
       by_github_ids: ["repositoryId", "repositoryOwnerId", "_creationTime"];
+      by_organization: ["organizationId", "_creationTime"];
     };
     searchIndexes: {};
     vectorIndexes: {};
@@ -156,7 +157,15 @@ export type DataModel = {
       firstApprovedAt: number;
       keyStorage: string;
       lastApprovedAt: number;
+      lastLocation?: {
+        city?: string;
+        countryCode?: string;
+        latitude: number;
+        longitude: number;
+        region?: string;
+      };
       name: string;
+      osName?: string;
       publicKey: string;
       trusted: boolean;
       _id: Id<"machines">;
@@ -169,7 +178,14 @@ export type DataModel = {
       | "firstApprovedAt"
       | "keyStorage"
       | "lastApprovedAt"
+      | "lastLocation"
+      | "lastLocation.city"
+      | "lastLocation.countryCode"
+      | "lastLocation.latitude"
+      | "lastLocation.longitude"
+      | "lastLocation.region"
       | "name"
+      | "osName"
       | "publicKey"
       | "trusted";
     indexes: {

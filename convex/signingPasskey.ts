@@ -1,14 +1,13 @@
 import { ConvexError, v } from "convex/values";
 import { components, internal } from "./_generated/api";
 import { action } from "./_generated/server";
+import { NOT_SIGNED_IN } from "./model/sessions";
 
 /**
  * Signing with the organization's npm passkey. OpenSK sends the ceremony's challenge with the person's session
  * token and the code repository, and gets back the signature. The passkey is held by the accountKeys component,
  * one per organization, beside that organization's npm connection. Every call resolves the session first.
  */
-
-const NOT_SIGNED_IN = "The session token opens no live session. Sign in again.";
 
 const repositoryArgs = {
   sessionToken: v.string(),

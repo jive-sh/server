@@ -96,6 +96,16 @@ fake machine stand out (Alex, 2026-11-28: "if it shows up as not trusted then it
   made to match a name still shows as untrusted;
 - the programs, the address, and roughly where it is.
 
+**The account's machine list.** Each approval also records the machine's OS name and roughly where that request came
+from (cleared when its address could not be placed). `machines:list` returns the account's machines, the one that
+signed in last first: nickname, OS name, key name, trust, where the key is kept, when it first and last signed in, and
+that location. `machines:trust` trusts a machine under a nickname (a blank one keeps the OS name), `machines:rename`
+changes the nickname, and `machines:untrust` stops trusting it, keeping the nickname; each refuses a machine of
+another account. jive.sh's home page lists them under Machines.
+
+**Organizations.** `organizations:list` returns, to any signed-in account, every organization's name and the code
+repositories registered to it. Jive records no membership yet, so it names no members or roles.
+
 **Where a request came from.** The server alone looks the address up at ipinfo.is (`convex/model/ipLocation.ts`), whose
 privacy policy on https://ipinfo.is/ says "Lookup queries are not stored or logged". It sends only the address, skips
 private, loopback and carrier-grade NAT addresses, waits at most 2 seconds, and keeps only the city, region, country
@@ -334,7 +344,11 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   text name the programs, ✓ or ⚠, the nickname, the key's name, the place and the address, the location lookup gets
   only the address and private addresses are never looked up, a joining program shares the request, a claim without the machine's
   signature (or with another key's) gets nothing, a forged or stale opening signature is refused, and approving with
-  "Trust this machine" names and trusts it for the next request.
+  "Trust this machine" names and trusts it for the next request. `machines:list` shows every approved machine with its
+  key name, trust, location and last sign-in; trust, rename and untrust change it; another account can neither see nor
+  change it, and a dead session is refused.
+- `test/organizations.test.ts`: a signed-in account reads each organization with its code repositories; a dead
+  session is refused.
 - `test/ssh.test.ts`: a signed-in account's key is created once, read by `ssh-keygen -l` as ED25519, and stored
   sealed; a git commit signature assembled from `ssh:sign` the way `ssh-keygen -Y sign` assembles one over an
   agent passes the real `ssh-keygen -Y verify` (and fails for another commit); an SSH authentication blob's
@@ -362,7 +376,8 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
 
 ## Not built yet
 
-- The other resources' calls, organization membership, and a GitHub connection (design doc §3, §7).
+- The other resources' calls, organization membership (so no organization names its members or anyone's role), and a
+  GitHub connection (design doc §3, §7).
 - The third way to a session: one Jive mints for a compute provider running an agent workflow, which waits on the
   compute resource kind.
 - The local SSH agent that forwards sign requests to `ssh:sign` (the client side; ozy-cli's signing agent still

@@ -17,6 +17,9 @@ import { sha256Hex } from "./tokens";
  */
 export const SESSION_MS = 24 * 60 * 60 * 1000;
 
+/** What a call made with a token that opens no live session refuses with. */
+export const NOT_SIGNED_IN = "The session token opens no live session. Sign in again.";
+
 /**
  * Opens a person's session. Callers reach it only after a passkey ceremony verified the person: directly in the
  * browser (`browser`), or through a sign-in request that ceremony approved (`signInRequest`).

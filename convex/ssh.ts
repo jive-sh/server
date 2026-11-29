@@ -2,7 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { components, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, internalAction, internalMutation, internalQuery, query, type ActionCtx } from "./_generated/server";
-import { resolveAndExtendSession, resolveSession } from "./model/sessions";
+import { NOT_SIGNED_IN, resolveAndExtendSession, resolveSession } from "./model/sessions";
 
 /**
  * Signing with the account's SSH key on the server (Alex, 2026-11-01: "There's just an ssh sign request. You don't
@@ -13,7 +13,6 @@ import { resolveAndExtendSession, resolveSession } from "./model/sessions";
  * of the session that extends it (`resolveAndExtendSession`).
  */
 
-const NOT_SIGNED_IN = "The session token opens no live session. Sign in again.";
 
 /** The account's OpenSSH public key (`ssh-ed25519 … <handle>@jive.sh`). */
 export const publicKey = query({

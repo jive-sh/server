@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import { components, internal } from "./_generated/api";
 import { action, internalQuery, query } from "./_generated/server";
-import { resolveSession } from "./model/sessions";
+import { NOT_SIGNED_IN, resolveSession } from "./model/sessions";
 
 /**
  * The organization's npm connection, opened only for a live Jive session that names a registered code repository.
@@ -9,7 +9,6 @@ import { resolveSession } from "./model/sessions";
  * browser. The token is sealed in the accountKeys component, one per organization, connector `npm`.
  */
 
-const NOT_SIGNED_IN = "The session token opens no live session. Sign in again.";
 const NOT_REGISTERED = "This repository is not registered to an organization.";
 const NO_CONNECTION = "This organization has no npm connection yet.";
 

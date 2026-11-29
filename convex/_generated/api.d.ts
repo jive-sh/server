@@ -104,6 +104,48 @@ export declare const api: {
       null
     >;
   };
+  machines: {
+    list: FunctionReference<
+      "query",
+      "public",
+      { sessionToken: string },
+      Array<{
+        firstSignedInAt: number;
+        keyName: string;
+        keyStorage: string;
+        lastSignedInAt: number;
+        location?: {
+          city?: string;
+          countryCode?: string;
+          latitude: number;
+          longitude: number;
+          region?: string;
+        };
+        machineId: string;
+        name: string;
+        osName?: string;
+        trusted: boolean;
+      }>
+    >;
+    rename: FunctionReference<
+      "mutation",
+      "public",
+      { machineId: string; nickname: string; sessionToken: string },
+      null
+    >;
+    trust: FunctionReference<
+      "mutation",
+      "public",
+      { machineId: string; nickname: string; sessionToken: string },
+      null
+    >;
+    untrust: FunctionReference<
+      "mutation",
+      "public",
+      { machineId: string; sessionToken: string },
+      null
+    >;
+  };
   npmSessions: {
     markPasskeyRegistered: FunctionReference<
       "action",
@@ -133,6 +175,17 @@ export declare const api: {
       "public",
       { repositoryName: string; repositoryOwner: string; sessionToken: string },
       { token: string }
+    >;
+  };
+  organizations: {
+    list: FunctionReference<
+      "query",
+      "public",
+      { sessionToken: string },
+      Array<{
+        codeRepositories: Array<{ name: string; owner: string }>;
+        name: string;
+      }>
     >;
   };
   packages: {
