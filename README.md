@@ -132,7 +132,7 @@ create keys. You can fetch the public key or sign". Each account has exactly one
 `accountKeys` component; its private key never leaves the server, sealed under `CONNECTION_KEY`.
 - **Sign-up:** `auth:register` creates the key before it returns, so an account has it from its first session.
   `seed:accountWithPasskey` schedules the same.
-- **Deploy:** `ssh:afterDeploy` (the deploy's after-deploy step) gives any account without a key one.
+- **Deploy:** `ssh:afterDeploy`, run by the deploy's after-deploy step `deploys:afterDeploy`, gives any account without a key one.
 - **Calls:** `convex/ssh.ts` checks the session and calls the component. These two are the whole public API:
 
 | Call | Kind | What it does |
@@ -199,7 +199,7 @@ it is `api.provision.default`. It takes `{ sessionToken, kind, instance }` and a
 
 | Answer | Meaning |
 | --- | --- |
-| `{ status: "ready", instanceId, instance }` | The instance exists; publish now, by trusted publishing. |
+| `{ status: "ready", instanceId, instance, outputs? }` | The instance exists: publish now, by trusted publishing, or deploy to it. `outputs` is what the caller needs to use it, when the kind has any (a `convex-deployment`'s `url` and `deployKey`), possibly secret; `jive provision` prints it on stdout. |
 | `{ status: "inProgress", retryAfterSeconds }` | Another deploy job is provisioning it; ask again after `retryAfterSeconds`. |
 | `{ status: "personNeeded", reason, url }` | npm wants a person's second factor on its page `url`. The connector's `resultUrl` stays inside the server. |
 | `{ status: "refused", reason }` | Don't publish; `reason` says what to change. |
@@ -218,7 +218,8 @@ calls. It is `provision` for kind `connector-package-registry`, in its older sha
    probably only be provisioning the abstract. so `jive provision connector-package-registry` and then it talks to
    the jive org which should have one impl configured"). The session's organization configures one implementation
    per kind (`resourceImplementations`). `convex/model/resourceKinds.ts` lists the kinds and the implementations this
-   server installed: `connector-package-registry`, with `jive-resource-connector-package-registry-npm`. These are
+   server installed: `connector-package-registry`, with `jive-resource-connector-package-registry-npm`, and
+   `convex-deployment`, with `jive-resource-convex-deployment-cloud` (below). These are
    refused, each with the organization and the kind named:
    - an unknown kind;
    - an organization with no implementation configured for the kind;
@@ -239,6 +240,33 @@ connector never answers it: it hands back npm's own page, where a person answers
 `personNeeded`. A provisioning that needs no write (the package exists and its publisher for the job has published)
 answers `ready`.
 
+### The `convex-deployment` kind
+
+`jive provision convex-deployment <name>` gets the calling repository a Convex cloud production deployment in Jive's
+own Convex team, and a deploy key for it. An organization's Convex app (a package extending
+`jive-abstract-organization` with `jive.organization.convexDeployment: { kind: "cloud", name }`) deploys this way, so
+only this server holds a Convex credential. The instance is `{ name }`, a Convex project slug.
+
+`convex/model/convexDeploymentCloud.ts`, the implementation `jive-resource-convex-deployment-cloud`, is built into this
+server for now, under the package name it will have once it is its own resource component, so no organization's
+configuration changes when it moves. On each call it:
+
+1. claims the organization's record for the name (`convexDeployments`), refusing any code repository but the one that
+   first provisioned it, and answering `inProgress` while another call holds the claim;
+2. finds or creates the project whose slug is the name. A project already in the team that this server never started
+   creating is refused, never adopted, so a deploy can't overwrite another project's functions;
+3. finds the project's cloud production deployment, or creates one (reference `production`, region `aws-us-east-1`);
+4. mints a deploy key for it that can push code and run functions, internal ones included, and expires after an
+   hour, so nothing has to delete it; none is stored here;
+5. answers `ready` with `outputs: { url, deployKey }`, and releases the claim however the call ended. A failure of
+   Convex's Management API is answered as `refused`, naming the call and Convex's reply, since Convex hides a thrown
+   error's message from the caller; no reason holds a token or key.
+
+The calls are in `convex/model/convexManagementApi.ts`, the same requests jive-abstract-backend-convex's deploy makes.
+Jive's team comes from this deployment's variables, which its own deploy sets: `CONVEX_TEAM_ACCESS_TOKEN` from the
+pipeline's secret of that name (jive-abstract-backend-convex 0.7.0's `fromSecret`) and `CONVEX_TEAM_ID`.
+`CONVEX_MANAGEMENT_API_URL`, unset in production, points the calls at a fake in tests.
+
 ## Records
 
 `convex/schema.ts`: `accounts`, `passkeys`, `webAuthnChallenges`, `sessions`, `pipelineSessions`,
@@ -254,6 +282,11 @@ A credential (for npm: the token) is stored sealed, never in the clear: AES-256-
 `<version>:<base64 32 bytes>`, generated once per deployment by the backend abstract.
 
 ## Scaffolding
+
+Every deploy's after-deploy step, `deploys:afterDeploy`, registers the organizations, code repositories and resource
+implementations listed in `convex/model/registrations.ts`, idempotently, so a repository's pipeline can sign in without
+anyone running the commands below; today it lists `open-empires`, with `open-empires/open-empires-organization` and
+`convex-deployment`. The same step gives every account without an SSH key one (`ssh:afterDeploy`).
 
 Until `organizations.create`, `codeRepositories.provision` and a CLI call that creates a connection exist, a
 deployment admin registers them by hand.

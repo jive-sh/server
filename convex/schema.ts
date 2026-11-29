@@ -189,4 +189,20 @@ export default defineSchema({
     kind: v.string(),
     implementation: v.string(),
   }).index("by_organization_and_kind", ["organizationId", "kind"]),
+
+  /**
+   * A Convex cloud deployment provisioned for kind `convex-deployment` (`convexDeployments.ts`): one per organization
+   * and name, in Jive's Convex team, bound to the code repository that first provisioned it. `projectCreationStarted`
+   * is set just before the project is created, so a retry adopts the project that call made; a project Jive never
+   * started creating is never adopted. `claimedUntil` is when the running provisioning's claim lapses (0 for none).
+   */
+  convexDeployments: defineTable({
+    organizationId: v.id("organizations"),
+    codeRepositoryId: v.id("codeRepositories"),
+    name: v.string(),
+    projectId: v.union(v.null(), v.number()),
+    projectCreationStarted: v.boolean(),
+    deploymentName: v.union(v.null(), v.string()),
+    claimedUntil: v.number(),
+  }).index("by_organization_and_name", ["organizationId", "name"]),
 });

@@ -1,4 +1,5 @@
 import type { ActionCtx } from "../_generated/server";
+import { convexDeploymentCloud } from "./convexDeploymentCloud";
 import { packageRegistryNpm } from "./packageRegistryNpm";
 import type { PipelineSession } from "./pipelineSessions";
 
@@ -11,7 +12,11 @@ import type { PipelineSession } from "./pipelineSessions";
 
 /** What `provision` answers, whatever the kind: jive-abstract-resource's `EnsureInstanceResult`. */
 export type ProvisionResult =
-  | { readonly status: "ready"; readonly instanceId: string; readonly instance: unknown }
+  /**
+   * `outputs` holds what the deploy job needs to use the instance, when the kind has any (a `convex-deployment`'s URL
+   * and deploy key); `jive provision` prints them on stdout. They may be secret: never logged.
+   */
+  | { readonly status: "ready"; readonly instanceId: string; readonly instance: unknown; readonly outputs?: Readonly<Record<string, string>> }| { readonly status: "ready"; readonly instanceId: string; readonly instance: unknown }
   | { readonly status: "inProgress"; readonly retryAfterSeconds: number }
   | { readonly status: "personNeeded"; readonly reason: string; readonly url: string }
   | { readonly status: "refused"; readonly reason: string };
@@ -39,6 +44,7 @@ export interface ResourceKind {
 
 export const RESOURCE_KINDS: ReadonlyArray<ResourceKind> = [
   { kind: "connector-package-registry", implementations: [packageRegistryNpm] },
+  { kind: "convex-deployment", implementations: [convexDeploymentCloud] },
 ];
 
 export function resourceKindNamed(kind: string): ResourceKind | undefined {

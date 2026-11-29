@@ -1,0 +1,121 @@
+import { Effect, Result, Schema, SchemaIssue, pipe } from "effect";
+
+/**
+ * The calls to Convex's Management API (https://docs.convex.dev/management-api, schema at
+ * https://api.convex.dev/v1/openapi.json) that provisioning a `convex-deployment` makes, authenticated with Jive's
+ * team access token. The same requests jive-abstract-backend-convex's deploy makes (its
+ * `src/internal/modules/convex-management-api/impl.ts`). No token or deploy key is ever put in an error or a log.
+ */
+
+export const CONVEX_MANAGEMENT_API_URL = "https://api.convex.dev/v1";
+
+/** What every call needs: where the API is (a fake in tests) and the team token. */
+export interface ManagementApi {
+  readonly url: string;
+  readonly token: string;
+}
+
+export interface ConvexProject {
+  readonly id: number;
+  readonly slug: string;
+}
+
+export interface ConvexCloudDeployment {
+  /** Convex's generated name, e.g. `happy-otter-123`. */
+  readonly name: string;
+  readonly deploymentUrl: string;
+}
+
+const Project = Schema.Struct({ id: Schema.Number, slug: Schema.String });
+const Deployment = Schema.Struct({ name: Schema.String, deploymentType: Schema.String, deploymentUrl: Schema.String, kind: Schema.String });
+const DeployKey = Schema.Struct({ deployKey: Schema.String });
+
+/** What a minted deploy key may do: push code, and run functions after the push, internal ones included. */
+const DEPLOY_KEY_ACTIONS = [
+  "deployment:deploy",
+  "deployment:functions:runInternalQueries",
+  "deployment:functions:runInternalMutations",
+  "deployment:functions:runInternalActions",
+] as const;
+
+/** How long a minted deploy key lives: long enough for the deploy job that asked to push, then it expires on its own. */
+export const DEPLOY_KEY_LIFETIME_MS = 60 * 60 * 1000;
+
+const formatIssue = SchemaIssue.makeFormatterDefault();
+
+async function decode<A>(schema: Schema.Codec<A, unknown>, value: unknown, purpose: string): Promise<A> {
+  const decoded = await Effect.runPromise(Effect.result(pipe(Schema.decodeUnknownEffect(schema)(value), Effect.mapError((e) => formatIssue(e.issue)))));
+  if (Result.isFailure(decoded)) throw new Error(`Convex's answer to ${purpose} is not in the shape Jive reads: ${decoded.failure}`);
+  return decoded.success;
+}
+
+/** One request, answering its status and JSON for a success or a 404; any other status fails naming the call and Convex's reply. */
+async function request(api: ManagementApi, input: {
+  readonly method: "GET" | "POST";
+  readonly path: string;
+  readonly body?: unknown;
+  readonly purpose: string;
+}): Promise<{ readonly status: number; readonly json: unknown }> {
+  const response = await fetch(`${api.url}${input.path}`, {
+    method: input.method,
+    headers: { authorization: `Bearer ${api.token}`, ...(input.body === undefined ? {} : { "content-type": "application/json" }) },
+    ...(input.body === undefined ? {} : { body: JSON.stringify(input.body) }),
+  });
+  const text = await response.text();
+  if (!response.ok && response.status !== 404) {
+    throw new Error(`Convex refused to ${input.purpose}: HTTP ${response.status} ${text.slice(0, 300)}`);
+  }
+  return { status: response.status, json: text === "" ? null : JSON.parse(text) };
+}
+
+/** The team's project with this slug, if there is one. */
+export async function findProject(api: ManagementApi, input: { readonly team: number; readonly slug: string }): Promise<ConvexProject | undefined> {
+  const purpose = `look up project "${input.slug}" in team ${input.team}`;
+  const answer = await request(api, { method: "GET", path: `/teams/${input.team}/projects/${encodeURIComponent(input.slug)}`, purpose });
+  return answer.status === 404 ? undefined : await decode(Project, answer.json, purpose);
+}
+
+/** Creates the project; fails if Convex gave it another slug, since later calls find it by this one. */
+export async function createProject(api: ManagementApi, input: { readonly team: number; readonly slug: string }): Promise<ConvexProject> {
+  const purpose = `create project "${input.slug}" in team ${input.team}`;
+  const answer = await request(api, { method: "POST", path: `/teams/${input.team}/create_project`, body: { projectName: input.slug }, purpose });
+  if (answer.status === 404) throw new Error(`Convex has no team ${input.team} for this token`);
+  const project = await decode(Project, answer.json, purpose);
+  if (project.slug !== input.slug) throw new Error(`Convex created project "${input.slug}" as "${project.slug}" (id ${project.id}); later provisioning would not find it`);
+  return project;
+}
+
+/** The project's cloud production deployment, created in `region` when it has none. */
+export async function ensureProductionDeployment(api: ManagementApi, input: {
+  readonly project: ConvexProject;
+  readonly region: string;
+}): Promise<ConvexCloudDeployment> {
+  const listPurpose = `list the deployments of project "${input.project.slug}"`;
+  const listed = await request(api, { method: "GET", path: `/projects/${input.project.id}/list_deployments`, purpose: listPurpose });
+  if (listed.status === 404) throw new Error(`Convex has no project ${input.project.id} any more`);
+  const deployments = await decode(Schema.Array(Deployment), listed.json, listPurpose);
+  const existing = deployments.find((deployment) => deployment.kind === "cloud" && deployment.deploymentType === "prod");
+  if (existing !== undefined) return { name: existing.name, deploymentUrl: existing.deploymentUrl };
+  const createPurpose = `create a production deployment in project "${input.project.slug}"`;
+  const created = await request(api, {
+    method: "POST",
+    path: `/projects/${input.project.id}/create_deployment`,
+    body: { type: "prod", reference: "production", region: input.region },
+    purpose: createPurpose,
+  });
+  const deployment = await decode(Deployment, created.json, createPurpose);
+  return { name: deployment.name, deploymentUrl: deployment.deploymentUrl };
+}
+
+/** A deploy key for one deployment, expiring on its own after `DEPLOY_KEY_LIFETIME_MS`. */
+export async function createDeployKey(api: ManagementApi, input: { readonly deployment: ConvexCloudDeployment; readonly name: string; readonly now: number }): Promise<string> {
+  const purpose = `create deploy key "${input.name}" for ${input.deployment.name}`;
+  const answer = await request(api, {
+    method: "POST",
+    path: `/deployments/${input.deployment.name}/create_deploy_key`,
+    body: { name: input.name, expiresAt: input.now + DEPLOY_KEY_LIFETIME_MS, allowedActions: DEPLOY_KEY_ACTIONS },
+    purpose,
+  });
+  if (answer.status === 404) throw new Error(`Convex has no deployment ${input.deployment.name}`);
+  return (await decode(DeployKey, answer.json, purpose)).deployKey;
+}

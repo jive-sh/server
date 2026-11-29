@@ -159,7 +159,12 @@ export declare const api: {
       "action",
       "public",
       { instance: any; kind: string; sessionToken: string },
-      | { instance: any; instanceId: string; status: "ready" }
+      | {
+          instance: any;
+          instanceId: string;
+          outputs?: Record<string, string>;
+          status: "ready";
+        }
       | { retryAfterSeconds: number; status: "inProgress" }
       | { reason: string; status: "personNeeded"; url: string }
       | { reason: string; status: "refused" }
@@ -405,6 +410,51 @@ export declare const internal: {
       "internal",
       { organizationName: string; requestHash: string },
       null
+    >;
+  };
+  convexDeployments: {
+    claim: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        codeRepositoryId: Id<"codeRepositories">;
+        name: string;
+        organizationId: Id<"organizations">;
+      },
+      | {
+          projectCreationStarted: boolean;
+          projectId: null | number;
+          recordId: Id<"convexDeployments">;
+          status: "claimed";
+        }
+      | { retryAfterSeconds: number; status: "inProgress" }
+      | { reason: string; status: "refused" }
+    >;
+    recordProject: FunctionReference<
+      "mutation",
+      "internal",
+      { projectId: number; recordId: Id<"convexDeployments"> },
+      null
+    >;
+    release: FunctionReference<
+      "mutation",
+      "internal",
+      { deploymentName: null | string; recordId: Id<"convexDeployments"> },
+      null
+    >;
+    startProjectCreation: FunctionReference<
+      "mutation",
+      "internal",
+      { recordId: Id<"convexDeployments"> },
+      null
+    >;
+  };
+  deploys: {
+    afterDeploy: FunctionReference<
+      "action",
+      "internal",
+      { environment: string; sourceCommitSha: string },
+      { accounts: number; created: number; repositories: number }
     >;
   };
   npmSessions: {
