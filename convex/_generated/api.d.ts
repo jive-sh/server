@@ -115,6 +115,15 @@ export declare const api: {
       }
     >;
   };
+  githubTokens: {
+    forReading: FunctionReference<
+      "action",
+      "public",
+      { repository: string; sessionToken: string },
+      | { expiresAt: string; status: "issued"; token: string }
+      | { reason: string; status: "refused" }
+    >;
+  };
   machines: {
     list: FunctionReference<
       "query",
@@ -505,6 +514,49 @@ export declare const internal: {
         npmConnections: number;
         repositories: number;
       }
+    >;
+  };
+  githubApp: {
+    createFromManifestCode: FunctionReference<
+      "action",
+      "internal",
+      { code: string },
+      | { slug: string; status: "created" }
+      | { reason: string; status: "refused" }
+    >;
+    sealedApp: FunctionReference<
+      "query",
+      "internal",
+      {},
+      null | {
+        appId: number;
+        keyVersion: number;
+        sealedPrivateKey: string;
+        slug: string;
+      }
+    >;
+    status: FunctionReference<
+      "action",
+      "internal",
+      {},
+      | { status: "missing" }
+      | {
+          installations: Array<{ id: string; login: string }>;
+          slug: string;
+          status: "created";
+        }
+    >;
+    store: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        appId: number;
+        keyVersion: number;
+        owner: { id: string; login: string };
+        sealedPrivateKey: string;
+        slug: string;
+      },
+      boolean
     >;
   };
   npmSessions: {

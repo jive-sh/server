@@ -92,6 +92,20 @@ export default defineSchema({
   }).index("by_token_hash", ["tokenHash"]),
 
   /**
+   * Jive's GitHub App (`model/githubApp.ts`), the GitHub connector's credential: at most one row, written once when
+   * GitHub hands the app over at the end of the manifest flow (`githubApp.ts`). `sealedPrivateKey` is its PKCS#8 key,
+   * sealed under `CONNECTION_KEY` version `keyVersion` (`model/sealing.ts`).
+   */
+  githubApps: defineTable({
+    appId: v.number(),
+    slug: v.string(),
+    owner: v.object({ id: v.string(), login: v.string() }),
+    sealedPrivateKey: v.string(),
+    keyVersion: v.number(),
+    createdAt: v.number(),
+  }),
+
+  /**
    * A program on a person's machine waiting to be signed in: it opens the request and keeps the claim secret
    * (stored as its SHA-256), the person approves it on `jive.sh/login?request=<id>` with a passkey, and the
    * program claims a session of its own.
