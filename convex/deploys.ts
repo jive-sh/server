@@ -45,6 +45,11 @@ export const afterDeploy = internalAction({
       if (registration.managedConvexServer) {
         const existing = await ctx.runQuery(internal.organizations.convexServerOf, { organizationId });
         if (existing !== null && existing.convexServer !== undefined) continue;
+        const teamToken = process.env.CONVEX_TEAM_ACCESS_TOKEN;
+        if (teamToken === undefined || teamToken.trim() === "") {
+          console.log(`${registration.organizationName} has no Convex server: the deployment has no CONVEX_TEAM_ACCESS_TOKEN`);
+          continue;
+        }
         const created = await createManagedConvexServer({ organizationName: registration.organizationName });
         await ctx.runAction(components.accountKeys.convexServer.save, { organizationId, credential: created.credential });
         await ctx.runMutation(internal.organizations.recordConvexServer, { organizationId, convexServer: created.server });
