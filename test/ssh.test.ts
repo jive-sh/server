@@ -6,7 +6,7 @@ import { makeFunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
 import { sha256Hex } from "../convex/model/tokens";
-import { registerAccount } from "./support/accounts";
+import { registerAccount, sessionOfAccountNamed } from "./support/accounts";
 import { SERVER_DIR, TEST_CONNECTION_KEY, TIMEOUT, convex, generateGithubActionsJwks, initLocalDeployment, startDevServer, type DevServer } from "./support/localBackend";
 import { createSoftwarePasskey } from "./support/softwareAuthenticator";
 import { concat, gitSignedData, keyBlobOf, runInDirectory, sshString, text, verifyGitSignature } from "./support/sshSignature";
@@ -166,9 +166,53 @@ describe("the organization's npm connection", () => {
   const saveToken = (organizationId: string) =>
     convex(["run", "npmConnection:save", JSON.stringify({ organizationId, token: "npm-token-value" }), "--component", "accountKeys"]);
 
+  /** The account that owns every organization until owners are recorded. */
+  const ownerSession = () => sessionOfAccountNamed("fir-brick-lens");
+  const NOT_THE_OWNER = "This account doesn't own this organization.";
+  const passkeysOf = async (organizationId: string) => JSON.parse(await convex(["run", "--component", "accountKeys", "--inline-query",
+    `return (await ctx.db.query("signingPasskeys").collect()).filter((key) => key.organizationId === "${organizationId}")`])) as Array<unknown>;
+
+  test("another account may not create a signing passkey for an organization that has none", async () => {
+    const seeded = await seed(`no-passkey-${crypto.randomUUID().slice(0, 8)}`);
+    const args = { sessionToken: await signedIn(), repositoryOwner: seeded.repositoryOwner, repositoryName: seeded.repositoryName };
+    expect(await refusal(client.action(api.signingPasskey.ensure, args))).toBe(NOT_THE_OWNER);
+    expect(await passkeysOf(seeded.organizationId)).toEqual([]);
+  }, TIMEOUT);
+
+  test("another account may not sign with an organization's passkey, nor with one that doesn't exist", async () => {
+    const seeded = await seed(`no-sign-${crypto.randomUUID().slice(0, 8)}`);
+    const argsOf = (sessionToken: string) => ({ sessionToken, repositoryOwner: seeded.repositoryOwner, repositoryName: seeded.repositoryName });
+    const other = await signedIn();
+    expect(await refusal(client.action(api.signingPasskey.sign, { ...argsOf(other), challenge: btoa("c") }))).toBe(NOT_THE_OWNER);
+    await client.action(api.signingPasskey.ensure, argsOf(await ownerSession()));
+    expect(await refusal(client.action(api.signingPasskey.sign, { ...argsOf(other), challenge: btoa("c") }))).toBe(NOT_THE_OWNER);
+  }, TIMEOUT);
+
+  test("another account may not mark an organization's passkey registered, nor read its npm status", async () => {
+    const seeded = await seed(`no-status-${crypto.randomUUID().slice(0, 8)}`);
+    await saveToken(seeded.organizationId);
+    const argsOf = (sessionToken: string) => ({ sessionToken, repositoryOwner: seeded.repositoryOwner, repositoryName: seeded.repositoryName });
+    const other = await signedIn();
+    expect(await refusal(client.action(api.npmSessions.markPasskeyRegistered, argsOf(other)))).toBe(NOT_THE_OWNER);
+    expect(await refusal(client.query(api.npmSessions.status, argsOf(other)))).toBe(NOT_THE_OWNER);
+    expect(await client.query(api.npmSessions.status, argsOf(await ownerSession()))).toEqual({ hasToken: true, passkeyRegistered: false });
+  }, TIMEOUT);
+
+  test("the owner is refused a passkey recorded as another account's", async () => {
+    const seeded = await seed(`others-passkey-${crypto.randomUUID().slice(0, 8)}`);
+    const rows = resolve(SCRATCH_DIR, "others-passkey.jsonl");
+    writeFileSync(rows, `${JSON.stringify({
+      organizationId: seeded.organizationId, connector: "npm", credentialId: "others", publicKeySpki: "others",
+      sealedPrivateKey: "unused.unused", keyVersion: 1, createdAt: Date.now(), createdByAccountId: "someone-else",
+    })}\n`);
+    await convex(["import", "--component", "accountKeys", "--table", "signingPasskeys", "--append", "--yes", rows]);
+    const args = { sessionToken: await ownerSession(), repositoryOwner: seeded.repositoryOwner, repositoryName: seeded.repositoryName };
+    expect(await refusal(client.action(api.signingPasskey.ensure, args))).toBe("This organization's signing passkey belongs to another account.");
+  }, TIMEOUT);
+
   test("the component stores the token on the organization and returns it, and a person's session sees only whether there is one", async () => {
     const seeded = await seed("account-keys-token");
-    const sessionToken = await signedIn();
+    const sessionToken = await ownerSession();
     const args = { sessionToken, repositoryOwner: seeded.repositoryOwner, repositoryName: seeded.repositoryName };
     const organizationId = seeded.organizationId;
     // `convex run` prints nothing when the function returns null.
@@ -195,7 +239,7 @@ describe("the organization's npm connection", () => {
 
   test("the signing passkey signs a challenge, and a dead session is refused", async () => {
     const seeded = await seed("account-keys-passkey");
-    const sessionToken = await signedIn();
+    const sessionToken = await ownerSession();
     const args = { sessionToken, repositoryOwner: seeded.repositoryOwner, repositoryName: seeded.repositoryName };
     const organizationId = seeded.organizationId;
     await saveToken(organizationId);
@@ -231,7 +275,7 @@ describe("the organization's npm connection", () => {
 
   test("only the account that created the organization's passkey ensures or signs with it; another account is refused as other refusals are", async () => {
     const seeded = await seed("account-keys-passkey-owner");
-    const creator = await signedIn();
+    const creator = await ownerSession();
     const other = await signedIn();
     const argsOf = (sessionToken: string) => ({ sessionToken, repositoryOwner: seeded.repositoryOwner, repositoryName: seeded.repositoryName });
     const challenge = btoa("ceremony");
@@ -239,8 +283,8 @@ describe("the organization's npm connection", () => {
     expect(await client.action(api.signingPasskey.ensure, argsOf(creator))).toEqual(ensured);
     expect((await client.action(api.signingPasskey.sign, { ...argsOf(creator), challenge })).signature).toBeString();
 
-    expect(await refusal(client.action(api.signingPasskey.ensure, argsOf(other)))).toBe("This organization's signing passkey belongs to another account.");
-    expect(await refusal(client.action(api.signingPasskey.sign, { ...argsOf(other), challenge }))).toBe("This organization's signing passkey belongs to another account.");
+    expect(await refusal(client.action(api.signingPasskey.ensure, argsOf(other)))).toBe(NOT_THE_OWNER);
+    expect(await refusal(client.action(api.signingPasskey.sign, { ...argsOf(other), challenge }))).toBe(NOT_THE_OWNER);
 
     const stored = await convex(["run", "--component", "accountKeys", "--inline-query",
       `return (await ctx.db.query("signingPasskeys").collect()).filter((key) => key.organizationId === "${seeded.organizationId}").map((key) => key.createdByAccountId)`]);
@@ -278,16 +322,16 @@ describe("the organization's npm connection", () => {
 
     const argsOf = (sessionToken: string) => ({ sessionToken, repositoryOwner: seeded.repositoryOwner, repositoryName: seeded.repositoryName });
     const other = await signedIn();
-    expect(await refusal(client.action(api.signingPasskey.ensure, argsOf(other)))).toBe("This organization's signing passkey belongs to another account.");
+    expect(await refusal(client.action(api.signingPasskey.ensure, argsOf(other)))).toBe(NOT_THE_OWNER);
     expect(await client.action(api.signingPasskey.ensure, argsOf(owner))).toEqual({ credentialId: "unrecorded-credential", publicKeySpki: "unrecorded-public-key" });
-    expect(await refusal(client.action(api.signingPasskey.ensure, argsOf(other)))).toBe("This organization's signing passkey belongs to another account.");
+    expect(await refusal(client.action(api.signingPasskey.ensure, argsOf(other)))).toBe(NOT_THE_OWNER);
     const stored = await convex(["run", "--component", "accountKeys", "--inline-query",
       `return (await ctx.db.query("signingPasskeys").collect()).filter((key) => key.organizationId === "${seeded.organizationId}").map((key) => key.createdByAccountId)`]);
     expect(JSON.parse(stored)).toEqual([ownerId]);
   }, TIMEOUT);
 
   test("an unregistered repository is not a dead session", async () => {
-    const sessionToken = await signedIn();
+    const sessionToken = await ownerSession();
     const reason = await refusal(client.query(api.npmSessions.status, {
       sessionToken,
       repositoryOwner: "nobody",

@@ -1,7 +1,8 @@
 import { ConvexError, v } from "convex/values";
 import { components, internal } from "./_generated/api";
 import { action, internalQuery, query } from "./_generated/server";
-import { NOT_SIGNED_IN, resolveSession } from "./model/sessions";
+import { NOT_THE_OWNER, organizationCallerOf } from "./model/organizationOwner";
+import { NOT_SIGNED_IN } from "./model/sessions";
 
 /**
  * The state of the organization's npm connection, for a live Jive session that names a registered code repository.
@@ -44,19 +45,22 @@ export const markPasskeyRegistered = action({
 
 /**
  * The signed-in account and the organization that owns this code repository, or null when the session is not live.
+ * Refuses an account that doesn't own the organization (`model/organizationOwner.ts`).
  * A repository Jive has not registered is a setup failure, not a dead session.
  */
 export const callerForRepository = internalQuery({
   args: repositoryArgs,
   returns: v.union(v.null(), v.object({ organizationId: v.string(), accountId: v.string() })),
   handler: async (ctx, { sessionToken, repositoryOwner, repositoryName }) => {
-    const session = await resolveSession(ctx.db, sessionToken);
-    if (session === null) return null;
+    // Before the repository is looked up: every caller of this acts for the organization.
+    const caller = await organizationCallerOf(ctx.db, sessionToken);
+    if (caller.status === "notSignedIn") return null;
+    if (caller.status === "notTheOwner") throw new ConvexError(NOT_THE_OWNER);
     const repository = await ctx.db
       .query("codeRepositories")
       .filter((q) => q.and(q.eq(q.field("owner"), repositoryOwner), q.eq(q.field("name"), repositoryName)))
       .unique();
     if (repository === null) throw new ConvexError(NOT_REGISTERED);
-    return { organizationId: repository.organizationId, accountId: session.accountId };
+    return { organizationId: repository.organizationId, accountId: caller.account._id };
   },
 });

@@ -3,6 +3,7 @@ import { components, internal } from "./_generated/api";
 import { action, internalMutation, internalQuery, query } from "./_generated/server";
 import { CONVEX_DEPLOYMENT_IMPLEMENTATION, convexServer, convexServerChoice, convexServerFor, ORGANIZATION_NAME, publicConvexServer, publicConvexServerOf } from "./model/convexServers";
 import { currentMonthUsage, readCurrentMonthUsage } from "./model/convexDeploymentUsage";
+import { organizationCallerOf } from "./model/organizationOwner";
 import { NOT_SIGNED_IN, resolveSession } from "./model/sessions";
 
 /**
@@ -35,7 +36,8 @@ export const list = query({
 });
 
 /**
- * Creates an organization with its Convex server, chosen by the signed-in person: `managed`, where Jive creates the
+ * Creates an organization with its Convex server, chosen by the signed-in person, who must be the account that owns
+ * every organization until owners are recorded (`model/organizationOwner.ts`): `managed`, where Jive creates the
  * server in its own Convex team, or `selfHosted`, the address and admin key of a Convex backend they run. Refuses a
  * name already taken, checked before a managed server is created and again when the
  * organization is recorded. The new organization is bound to no GitHub account, so no repository joins it yet.
@@ -44,14 +46,17 @@ export const create = action({
   args: { sessionToken: v.string(), name: v.string(), convexServer: convexServerChoice },
   returns: v.object({ name: v.string(), convexServer: publicConvexServer }),
   handler: async (ctx, { sessionToken, name, convexServer: choice }) => {
-    if (!await ctx.runQuery(internal.organizations.isSignedIn, { sessionToken })) throw new ConvexError(NOT_SIGNED_IN);
+    // Managed and self-hosted alike, and before anything is created: a self-hosted row names its creator's server and key.
+    const caller = await ctx.runQuery(internal.organizations.caller, { sessionToken });
+    if (caller.status === "notSignedIn") throw new ConvexError(NOT_SIGNED_IN);
+    if (caller.status === "notTheOwner") throw new ConvexError("This account may not create an organization.");
     if (!ORGANIZATION_NAME.test(name)) throw new ConvexError("An organization name is 3 to 64 lowercase letters, digits and inner hyphens.");
     if (choice.hosting === "selfHosted" && !/^https?:\/\/[^/\s]+/.test(choice.url)) {
       throw new ConvexError("A self-hosted Convex server's address is an http or https URL.");
     }
     if (await ctx.runQuery(internal.organizations.isNameTaken, { name })) throw new ConvexError(`An organization named ${name} already exists.`);
     const created = await convexServerFor({ organizationName: name, choice });
-    const organizationId = await ctx.runMutation(internal.organizations.insert, { name, convexServer: created.server });
+    const organizationId = await ctx.runMutation(internal.organizations.insert, { name, convexServer: created.server, createdByAccountId: caller.accountId });
     await ctx.runAction(components.accountKeys.convexServer.save, { organizationId, credential: created.credential });
     return { name, convexServer: publicConvexServerOf(created.server) };
   },
@@ -63,6 +68,20 @@ export const isSignedIn = internalQuery({
   handler: async (ctx, { sessionToken }) => await resolveSession(ctx.db, sessionToken) !== null,
 });
 
+/** Whether the session's account may act for an organization, and which account it is. */
+export const caller = internalQuery({
+  args: { sessionToken: v.string() },
+  returns: v.union(
+    v.object({ status: v.literal("owner"), accountId: v.id("accounts") }),
+    v.object({ status: v.literal("notTheOwner") }),
+    v.object({ status: v.literal("notSignedIn") }),
+  ),
+  handler: async (ctx, { sessionToken }) => {
+    const caller = await organizationCallerOf(ctx.db, sessionToken);
+    return caller.status === "owner" ? { status: "owner" as const, accountId: caller.account._id } : caller;
+  },
+});
+
 export const isNameTaken = internalQuery({
   args: { name: v.string() },
   returns: v.boolean(),
@@ -71,13 +90,13 @@ export const isNameTaken = internalQuery({
 
 /** Records a new organization with its Convex server, and configures its `convex-deployment` implementation. */
 export const insert = internalMutation({
-  args: { name: v.string(), convexServer },
+  args: { name: v.string(), convexServer, createdByAccountId: v.id("accounts") },
   returns: v.id("organizations"),
-  handler: async (ctx, { name, convexServer }) => {
+  handler: async (ctx, { name, convexServer, createdByAccountId }) => {
     if (await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", name)).unique() !== null) {
       throw new ConvexError(`An organization named ${name} already exists.`);
     }
-    const organizationId = await ctx.db.insert("organizations", { name, convexServer });
+    const organizationId = await ctx.db.insert("organizations", { name, convexServer, createdByAccountId });
     await ctx.db.insert("resourceImplementations", { organizationId, kind: "convex-deployment", implementation: CONVEX_DEPLOYMENT_IMPLEMENTATION });
     return organizationId;
   },

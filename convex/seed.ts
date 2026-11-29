@@ -2,7 +2,10 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalMutation } from "./_generated/server";
 import { usernameFor } from "./model/naming";
+import { maySeedAdopt } from "./model/organizationOwner";
 import { resourceKindNamed } from "./model/resourceKinds";
+
+const createdByAPerson = (name: string) => `the organization ${name} was created by a person, so no registration adopts it`;
 
 /**
  * Scaffolding until `organizations.create` and `codeRepositories.provision` exist (design doc §3, §12 step 3):
@@ -18,7 +21,8 @@ export const organizationWithRepository = internalMutation({
   returns: v.object({ organizationId: v.id("organizations"), codeRepositoryId: v.id("codeRepositories") }),
   handler: async (ctx, { organizationName, repository }) => {
     const existingOrganization = await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", organizationName)).unique();
-    const organizationId = existingOrganization?._id ?? await ctx.db.insert("organizations", { name: organizationName });
+    if (existingOrganization !== null && !maySeedAdopt(existingOrganization)) throw new Error(createdByAPerson(organizationName));
+    const organizationId = existingOrganization?._id ?? await ctx.db.insert("organizations", { name: organizationName, seeded: true });
     const existingRepository = await ctx.db
       .query("codeRepositories")
       .withIndex("by_github_ids", (q) => q.eq("repositoryId", repository.repositoryId).eq("repositoryOwnerId", repository.repositoryOwnerId))
@@ -45,7 +49,8 @@ export const organization = internalMutation({
   returns: v.id("organizations"),
   handler: async (ctx, { organizationName, githubOwner }) => {
     const existing = await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", organizationName)).unique();
-    const organizationId = existing?._id ?? await ctx.db.insert("organizations", { name: organizationName });
+    if (existing !== null && !maySeedAdopt(existing)) throw new Error(createdByAPerson(organizationName));
+    const organizationId = existing?._id ?? await ctx.db.insert("organizations", { name: organizationName, seeded: true });
     if (githubOwner !== undefined) {
       const bound = await ctx.db.query("organizations").withIndex("by_github_owner_id", (q) => q.eq("githubOwner.id", githubOwner.id)).unique();
       if (bound !== null && bound._id !== organizationId) throw new Error(`the GitHub account ${githubOwner.login} is already bound to the organization ${bound.name}`);

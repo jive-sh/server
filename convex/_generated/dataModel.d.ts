@@ -172,8 +172,10 @@ export type DataModel = {
       convexServer?:
         | { hosting: "managed"; team: number; url: string }
         | { hosting: "selfHosted"; url: string };
+      createdByAccountId?: Id<"accounts">;
       githubOwner?: { id: string; login: string };
       name: string;
+      seeded?: boolean;
       _id: Id<"organizations">;
       _creationTime: number;
     };
@@ -184,10 +186,12 @@ export type DataModel = {
       | "convexServer.hosting"
       | "convexServer.team"
       | "convexServer.url"
+      | "createdByAccountId"
       | "githubOwner"
       | "githubOwner.id"
       | "githubOwner.login"
-      | "name";
+      | "name"
+      | "seeded";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];

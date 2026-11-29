@@ -177,6 +177,10 @@ export default defineSchema({
     name: v.string(),
     githubOwner: v.optional(v.object({ id: v.string(), login: v.string() })),
     convexServer: v.optional(convexServer),
+    /** The account that created it with `organizations:create`, since 0.22.3. */
+    createdByAccountId: v.optional(v.id("accounts")),
+    /** Made by a deploy's registration (`seed.ts`), since 0.22.3: the only rows a later registration adopts. */
+    seeded: v.optional(v.boolean()),
   }).index("by_name", ["name"]).index("by_github_owner_id", ["githubOwner.id"]),
 
   /**

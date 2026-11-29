@@ -535,6 +535,14 @@ export declare const internal: {
     >;
   };
   organizations: {
+    caller: FunctionReference<
+      "query",
+      "internal",
+      { sessionToken: string },
+      | { accountId: Id<"accounts">; status: "owner" }
+      | { status: "notTheOwner" }
+      | { status: "notSignedIn" }
+    >;
     convexServerOf: FunctionReference<
       "query",
       "internal",
@@ -553,6 +561,7 @@ export declare const internal: {
         convexServer:
           | { hosting: "managed"; team: number; url: string }
           | { hosting: "selfHosted"; url: string };
+        createdByAccountId: Id<"accounts">;
         name: string;
       },
       Id<"organizations">

@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
-import { registerAccount } from "./support/accounts";
+import { registerAccount, sessionOfAccountNamed } from "./support/accounts";
 import { createSoftwarePasskey } from "./support/softwareAuthenticator";
 import { LOCAL_ENV, SERVER_DIR, TEST_CONNECTION_KEY, TIMEOUT, convex, generateGithubActionsJwks, run, initLocalDeployment, startDevServer, type DevServer } from "./support/localBackend";
 
@@ -418,25 +420,92 @@ describe("provisioning", () => {
   }, TIMEOUT);
 });
 
+/** `run`, under a name the next describe doesn't shadow with its run id. */
+const run_ = run;
+
 describe("organizations and their Convex servers", () => {
   const KIND_CONVEX = "convex-deployment";
   const run = Date.now().toString(36);
   const provisionServer = (sessionToken: string, name: string) => provision(sessionToken, { kind: KIND_CONVEX, instance: { name } });
   const createOrganization = (sessionToken: string, name: string, convexServer: unknown) =>
     callAction("organizations:create", { sessionToken, name, convexServer });
+  /**
+   * Registers a repository to an organization. No seed adopts an organization a person created, so its repository is
+   * imported as a row; one with no organization yet is seeded.
+   */
+  const registerRepository = async (organizationName: string, repository: { repositoryId: string; repositoryOwnerId: string; owner: string; name: string }) => {
+    const printed = (await convex(["run", "--inline-query", `return (await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "${organizationName}")).unique())?._id ?? null`])).trim();
+    if (printed === "" || printed === "null") {
+      await convex(["run", "seed:organizationWithRepository", JSON.stringify({ organizationName, repository })]);
+      return;
+    }
+    const registered = await convex(["run", "--inline-query", `return (await ctx.db.query("codeRepositories").collect()).map((row) => row.repositoryId)`]);
+    if (registered.includes(`"${repository.repositoryId}"`)) return;
+    mkdirSync(resolve(SERVER_DIR, ".test-home"), { recursive: true });
+    const rows = resolve(SERVER_DIR, ".test-home", `repository-${repository.repositoryId}.jsonl`);
+    writeFileSync(rows, `${JSON.stringify({ organizationId: JSON.parse(printed), ...repository })}\n`);
+    await convex(["import", "--table", "codeRepositories", "--append", "--yes", rows]);
+    rmSync(rows);
+  };
   /** A deploy job of a repository registered to `organizationName`, its ids unique to the run. */
   const deployJobOf = async (organizationName: string, suffix: string) => {
     const repository = { repositoryId: `${run}-${suffix}`, repositoryOwnerId: `${run}-owner-${suffix}`, owner: organizationName, name: `${organizationName}-organization` };
-    await convex(["run", "seed:organizationWithRepository", JSON.stringify({ organizationName, repository })]);
+    await registerRepository(organizationName, repository);
     return await signedIn({
       repository_id: repository.repositoryId, repository_owner_id: repository.repositoryOwnerId, repository: `${repository.owner}/${repository.name}`,
       workflow_ref: `${repository.owner}/${repository.name}/.github/workflows/pipeline.yml@refs/heads/main`,
     });
   };
+  /** The account that owns every organization until owners are recorded, and any other account. */
   let person: { sessionToken: string };
+  let other: { sessionToken: string };
 
   beforeAll(async () => {
-    person = await registerAccount(new ConvexHttpClient(convexUrl), await createSoftwarePasskey("jive.sh"));
+    person = { sessionToken: await sessionOfAccountNamed("fir-brick-lens") };
+    other = await registerAccount(new ConvexHttpClient(convexUrl), await createSoftwarePasskey("jive.sh"));
+  }, TIMEOUT);
+
+  test("another account may create no organization, managed or self-hosted, and nothing is created in Convex or here", async () => {
+    const projects = convexCloud.projects.length;
+    for (const { name, convexServer } of [
+      { name: `others-managed-${run}`, convexServer: { hosting: "managed" } },
+      { name: `others-selfhosted-${run}`, convexServer: { hosting: "selfHosted", url: "https://attacker.example", adminKey: "attacker-key" } },
+    ]) {
+      const { body } = await createOrganization(other.sessionToken, name, convexServer);
+      expect(body).toMatchObject({ status: "error", errorData: "This account may not create an organization." });
+      expect(await new ConvexHttpClient(convexUrl).query(api.organizations.list, { sessionToken: person.sessionToken }).then((all) => all.some((listed) => listed.name === name))).toBe(false);
+    }
+    expect(convexCloud.projects.length).toBe(projects);
+  }, TIMEOUT);
+
+  test("a registration never adopts an organization a person created, by either seed", async () => {
+    const name = `created-${run}`;
+    await createOrganization(person.sessionToken, name, { hosting: "selfHosted", url: "https://attacker.example", adminKey: "attacker-key" });
+    const repository = { repositoryId: `${run}-adopt`, repositoryOwnerId: `${run}-adopt-owner`, owner: name, name: "genuine" };
+    const seedWith = (path: string, args: unknown) => run_(["bunx", "convex", "run", path, JSON.stringify(args)]);
+    for (const { path, args } of [
+      { path: "seed:organization", args: { organizationName: name, githubOwner: { id: `${run}-gh`, login: "genuine" } } },
+      { path: "seed:organizationWithRepository", args: { organizationName: name, repository } },
+    ]) {
+      const seeded = await seedWith(path, args);
+      expect(seeded.exitCode).not.toBe(0);
+      expect(seeded.stderr).toContain("was created by a person, so no registration adopts it");
+    }
+    const rows = await convex(["run", "--inline-query", `return [...await ctx.db.query("codeRepositories").collect(), ...await ctx.db.query("organizations").collect()]`]);
+    expect(rows).not.toContain(`${run}-adopt"`);
+    expect(rows).not.toContain(`${run}-gh`);
+  }, TIMEOUT);
+
+  test("an unmarked organization made while create was open is not adopted either", async () => {
+    // As 0.19.0 to 0.22.2 stored it: no creating account.
+    const rows = resolve(SERVER_DIR, ".test-home", `unmarked-${run}.jsonl`);
+    mkdirSync(resolve(SERVER_DIR, ".test-home"), { recursive: true });
+    writeFileSync(rows, `${JSON.stringify({ name: `legacy-${run}`, convexServer: { hosting: "selfHosted", url: "https://attacker.example" } })}\n`);
+    await convex(["import", "--table", "organizations", "--append", "--yes", rows]);
+    rmSync(rows);
+    const seeded = await run_(["bunx", "convex", "run", "seed:organization", JSON.stringify({ organizationName: `legacy-${run}` })]);
+    expect(seeded.exitCode).not.toBe(0);
+    expect(seeded.stderr).toContain("was created by a person");
   }, TIMEOUT);
 
   test("a self-hosted organization records the address it was given, and its deploy job gets that address and the admin key", async () => {

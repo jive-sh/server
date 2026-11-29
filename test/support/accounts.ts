@@ -1,5 +1,9 @@
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { ConvexHttpClient } from "convex/browser";
 import { api } from "../../convex/_generated/api";
+import { sha256Hex } from "../../convex/model/tokens";
+import { SERVER_DIR, convex } from "./localBackend";
 import type { SoftwarePasskey } from "./softwareAuthenticator";
 
 /** Creates an account with `passkey` the way the jive.sh page does, and returns its first session. */
@@ -7,4 +11,27 @@ export async function registerAccount(client: ConvexHttpClient, passkey: Softwar
   const { options } = await client.action(api.auth.registrationOptions, {});
   const response = await passkey.register(options);
   return await client.action(api.auth.register, { challenge: options.challenge, response, ...(signInRequestId === undefined ? {} : { signInRequestId }) });
+}
+
+/** A live session of the account with this handle on the local deployment, imported there (with the account, when it has none). */
+export async function sessionOfAccountNamed(username: string): Promise<string> {
+  const directory = resolve(SERVER_DIR, ".test-home", `session-${crypto.randomUUID()}`);
+  mkdirSync(directory, { recursive: true });
+  const importRow = async (table: string, row: unknown) => {
+    const file = resolve(directory, `${table}.jsonl`);
+    writeFileSync(file, `${JSON.stringify(row)}\n`);
+    await convex(["import", "--table", table, "--append", "--yes", file]);
+  };
+  const find = async () => {
+    const printed = (await convex(["run", "--inline-query", `return (await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", "${username}")).first())?._id ?? null`])).trim();
+    return printed === "" || printed === "null" ? undefined : JSON.parse(printed) as string;
+  };
+  try {
+    if (await find() === undefined) await importRow("accounts", { username, webAuthnUserId: `${username}-test`, createdAt: Date.now() });
+    const sessionToken = `jive_${username}-${crypto.randomUUID()}`;
+    await importRow("sessions", { accountId: await find(), tokenHash: await sha256Hex(sessionToken), origin: "browser", createdAt: Date.now(), expiresAt: Date.now() + 60 * 60 * 1000 });
+    return sessionToken;
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
