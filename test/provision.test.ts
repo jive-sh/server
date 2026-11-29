@@ -490,6 +490,19 @@ describe("organizations and their Convex servers", () => {
     await expect(new ConvexHttpClient(convexUrl).action(api.organizations.usage, { sessionToken: "jive_session_unknown" })).rejects.toThrow("The session token opens no live session");
   }, TIMEOUT);
 
+  test("a project already in Jive's team is refused, never adopted: no deployment, no deploy key, no organization", async () => {
+    const taken = `taken-${run}`;
+    convexCloud.projects.push({ id: convexCloud.projects.length + 1, slug: taken, team: CONVEX_TEAM });
+    const deployments = convexCloud.deployments.length;
+    const deployKeys = convexCloud.deployKeys.length;
+    const { body } = await createOrganization(person.sessionToken, taken, { hosting: "managed" });
+    expect(body.status).toBe("error");
+    expect(JSON.stringify(body.errorData)).toContain("already has a project");
+    expect(convexCloud.deployments.length).toBe(deployments);
+    expect(convexCloud.deployKeys.length).toBe(deployKeys);
+    expect(await new ConvexHttpClient(convexUrl).query(api.organizations.convexServerUrl, { name: taken })).toBeNull();
+  }, TIMEOUT);
+
   test("a taken name, a malformed name or address, or a dead session is refused, creating nothing in Convex", async () => {
     const name = `selfhosted-${run}`;
     const projects = convexCloud.projects.length;

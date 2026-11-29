@@ -109,8 +109,8 @@ signed-in person, who chooses how its server is hosted (`convex/model/convexServ
 
 - `{ hosting: "managed" }`: Jive creates the server in its own Convex team (Alex, 2026-11-29: "for now the managed orgs
   can just be extra convex servers in the same team"), with the team access token this deployment holds
-  (`CONVEX_TEAM_ACCESS_TOKEN`): a project whose slug is the organization's name (one already there is used, so a retry
-  adopts what a failed call made), its production deployment (region `aws-us-east-1`), and a deploy key with no expiry.
+  (`CONVEX_TEAM_ACCESS_TOKEN`): a project whose slug is the organization's name (one already in the team is refused,
+  never adopted, so nobody can take over another project by naming an organization after it), its production deployment (region `aws-us-east-1`), and a deploy key with no expiry.
 - `{ hosting: "selfHosted", url, adminKey }`: a Convex backend the person runs, at `url`, with its admin key.
 
 The organization records `convexServer`: `{ hosting: "managed", url, team }` (`team` is the id of the Convex team it was

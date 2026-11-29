@@ -1,4 +1,4 @@
-import { v, type Infer } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
 import {
   CONVEX_MANAGEMENT_API_URL,
   createDeployKey,
@@ -57,8 +57,9 @@ const REGION = "aws-us-east-1";
 /**
  * Creates the organization's managed server in Jive's own Convex team, whose team access token this deployment holds
  * as `CONVEX_TEAM_ACCESS_TOKEN` (set by its deploy from the pipeline's secret): a project whose slug is the
- * organization's name (an existing one of that slug is used, so a retry after a failure adopts what the earlier call
- * made), its production deployment, and a deploy key with no expiry. `CONVEX_MANAGEMENT_API_URL` points the calls
+ * organization's name, its production deployment, and a deploy key with no expiry. A project of that slug already in the
+ * team is refused, never adopted: anyone signed in names the organization, and adopting would mint a key to deploy over
+ * whatever that project runs (this server's own project included). `CONVEX_MANAGEMENT_API_URL` points the calls
  * elsewhere, for tests.
  */
 export async function createManagedConvexServer(input: { readonly organizationName: string }): Promise<ConvexServerWithCredential> {
@@ -66,7 +67,10 @@ export async function createManagedConvexServer(input: { readonly organizationNa
   if (token === undefined || token.trim() === "") throw new Error("this Jive server has no Convex team to create servers in: its deployment lacks CONVEX_TEAM_ACCESS_TOKEN");
   const api = { url: process.env.CONVEX_MANAGEMENT_API_URL ?? CONVEX_MANAGEMENT_API_URL, token: token.trim() };
   const team = await teamOfToken(api);
-  const project = await findProject(api, { team, slug: input.organizationName }) ?? await createProject(api, { team, slug: input.organizationName });
+  if (await findProject(api, { team, slug: input.organizationName }) !== undefined) {
+    throw new ConvexError(`Jive's Convex team already has a project "${input.organizationName}"; choose another name.`);
+  }
+  const project = await createProject(api, { team, slug: input.organizationName });
   const deployment = await ensureProductionDeployment(api, { project, region: REGION });
   const deployKey = await createDeployKey(api, { deployment, name: `jive-organization-${input.organizationName}` });
   return { server: { hosting: "managed", url: deployment.deploymentUrl, team }, credential: deployKey };
