@@ -9,7 +9,7 @@ import { REGISTRATIONS } from "./model/registrations";
  * Run by the deploy after the push (`backend-convex.afterDeploy`), with the commit and the environment the hook
  * passes: gives every account without an SSH key one (`ssh:afterDeploy`), then registers `REGISTRATIONS`, storing each
  * organization's npm connection from the deployment variable its registration names, and creating the managed Convex
- * server of each organization whose registration names a team token variable and which has no server yet. Running it
+ * server, in Jive's own team, of each organization whose registration asks for one and which has none yet. Running it
  * again creates nothing.
  */
 export const afterDeploy = internalAction({
@@ -42,18 +42,10 @@ export const afterDeploy = internalAction({
           npmConnections += 1;
         }
       }
-      if (Option.isSome(registration.managedConvexServerFromDeploymentVariable)) {
-        const variable = registration.managedConvexServerFromDeploymentVariable.value;
-        const teamToken = process.env[variable];
+      if (registration.managedConvexServer) {
         const existing = await ctx.runQuery(internal.organizations.convexServerOf, { organizationId });
         if (existing !== null && existing.convexServer !== undefined) continue;
-        if (teamToken === undefined || teamToken.trim() === "") {
-          console.log(`${registration.organizationName} has no Convex server: the deployment has no ${variable}`);
-          continue;
-        }
-        const created = await createManagedConvexServer({
-          organizationName: registration.organizationName, teamToken: teamToken.trim(), managementApiUrl: process.env.CONVEX_MANAGEMENT_API_URL,
-        });
+        const created = await createManagedConvexServer({ organizationName: registration.organizationName });
         await ctx.runAction(components.accountKeys.convexServer.save, { organizationId, credential: created.credential });
         await ctx.runMutation(internal.organizations.recordConvexServer, { organizationId, convexServer: created.server });
         convexServers += 1;

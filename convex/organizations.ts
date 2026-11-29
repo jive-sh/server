@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import { components, internal } from "./_generated/api";
 import { action, internalMutation, internalQuery, query } from "./_generated/server";
-import { CONVEX_DEPLOYMENT_IMPLEMENTATION, convexServer, convexServerChoice, convexServerFor, ORGANIZATION_NAME } from "./model/convexServers";
+import { CONVEX_DEPLOYMENT_IMPLEMENTATION, convexServer, convexServerChoice, convexServerFor, ORGANIZATION_NAME, publicConvexServer, publicConvexServerOf } from "./model/convexServers";
 import { NOT_SIGNED_IN, resolveSession } from "./model/sessions";
 
 /**
@@ -17,7 +17,7 @@ export const list = query({
   returns: v.array(v.object({
     name: v.string(),
     codeRepositories: v.array(v.object({ owner: v.string(), name: v.string() })),
-    convexServer: v.optional(convexServer),
+    convexServer: v.optional(publicConvexServer),
   })),
   handler: async (ctx, { sessionToken }) => {
     if (await resolveSession(ctx.db, sessionToken) === null) throw new ConvexError(NOT_SIGNED_IN);
@@ -27,7 +27,7 @@ export const list = query({
       return {
         name: organization.name,
         codeRepositories: repositories.map(({ owner, name }) => ({ owner, name })),
-        ...(organization.convexServer === undefined ? {} : { convexServer: organization.convexServer }),
+        ...(organization.convexServer === undefined ? {} : { convexServer: publicConvexServerOf(organization.convexServer) }),
       };
     }));
   },
@@ -35,13 +35,13 @@ export const list = query({
 
 /**
  * Creates an organization with its Convex server, chosen by the signed-in person: `managed`, where Jive creates the
- * server in the Convex team the given team token belongs to, or `selfHosted`, the address and admin key of a Convex
- * backend they run. Refuses a name already taken, checked before a managed server is created and again when the
+ * server in its own Convex team, or `selfHosted`, the address and admin key of a Convex backend they run. Refuses a
+ * name already taken, checked before a managed server is created and again when the
  * organization is recorded. The new organization is bound to no GitHub account, so no repository joins it yet.
  */
 export const create = action({
   args: { sessionToken: v.string(), name: v.string(), convexServer: convexServerChoice },
-  returns: v.object({ name: v.string(), convexServer }),
+  returns: v.object({ name: v.string(), convexServer: publicConvexServer }),
   handler: async (ctx, { sessionToken, name, convexServer: choice }) => {
     if (!await ctx.runQuery(internal.organizations.isSignedIn, { sessionToken })) throw new ConvexError(NOT_SIGNED_IN);
     if (!ORGANIZATION_NAME.test(name)) throw new ConvexError("An organization name is 3 to 64 lowercase letters, digits and inner hyphens.");
@@ -49,10 +49,10 @@ export const create = action({
       throw new ConvexError("A self-hosted Convex server's address is an http or https URL.");
     }
     if (await ctx.runQuery(internal.organizations.isNameTaken, { name })) throw new ConvexError(`An organization named ${name} already exists.`);
-    const created = await convexServerFor({ organizationName: name, choice, managementApiUrl: process.env.CONVEX_MANAGEMENT_API_URL });
+    const created = await convexServerFor({ organizationName: name, choice });
     const organizationId = await ctx.runMutation(internal.organizations.insert, { name, convexServer: created.server });
     await ctx.runAction(components.accountKeys.convexServer.save, { organizationId, credential: created.credential });
-    return { name, convexServer: created.server };
+    return { name, convexServer: publicConvexServerOf(created.server) };
   },
 });
 

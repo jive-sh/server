@@ -26,13 +26,8 @@ export interface Registration {
    * secret, then deploying, replaces the token every jive-sh pipeline is handed.
    */
   readonly npmConnectionFromDeploymentVariable: Option.Option<string>;
-  /**
-   * The deployment variable holding a team access token of the organization's own Convex team, with which a deploy
-   * creates the organization's managed Convex server when it has none (`model/convexServers.ts`). For jive-sh it is
-   * `CONVEX_TEAM_ACCESS_TOKEN`, Jive's own team, which this server's deployment already holds: jive-sh is Jive, so its
-   * server is billed to Jive's team.
-   */
-  readonly managedConvexServerFromDeploymentVariable: Option.Option<string>;
+  /** Whether a deploy creates the organization's managed Convex server, in Jive's own team, when it has none (`model/convexServers.ts`). */
+  readonly managedConvexServer: boolean;
 }
 
 export const REGISTRATIONS: ReadonlyArray<Registration> = [
@@ -42,7 +37,7 @@ export const REGISTRATIONS: ReadonlyArray<Registration> = [
     repositories: [{ repositoryId: "1475377365", repositoryOwnerId: "262308468", owner: "open-empires", name: "open-empires-organization" }],
     resourceImplementations: { "convex-deployment": CONVEX_DEPLOYMENT_IMPLEMENTATION },
     npmConnectionFromDeploymentVariable: Option.none(),
-    managedConvexServerFromDeploymentVariable: Option.none(),
+    managedConvexServer: true,
   },
   {
     organizationName: "jive-sh",
@@ -50,6 +45,6 @@ export const REGISTRATIONS: ReadonlyArray<Registration> = [
     repositories: [],
     resourceImplementations: { "convex-deployment": CONVEX_DEPLOYMENT_IMPLEMENTATION },
     npmConnectionFromDeploymentVariable: Option.some("NPM_TOKEN"),
-    managedConvexServerFromDeploymentVariable: Option.some("CONVEX_TEAM_ACCESS_TOKEN"),
+    managedConvexServer: true,
   },
 ];

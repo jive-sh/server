@@ -192,14 +192,14 @@ export declare const api: {
       "public",
       {
         convexServer:
-          | { hosting: "managed"; teamToken: string }
+          | { hosting: "managed" }
           | { adminKey: string; hosting: "selfHosted"; url: string };
         name: string;
         sessionToken: string;
       },
       {
         convexServer:
-          | { hosting: "managed"; team: number; url: string }
+          | { hosting: "managed"; url: string }
           | { hosting: "selfHosted"; url: string };
         name: string;
       }
@@ -211,7 +211,7 @@ export declare const api: {
       Array<{
         codeRepositories: Array<{ name: string; owner: string }>;
         convexServer?:
-          | { hosting: "managed"; team: number; url: string }
+          | { hosting: "managed"; url: string }
           | { hosting: "selfHosted"; url: string };
         name: string;
       }>

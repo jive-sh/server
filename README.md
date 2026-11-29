@@ -107,23 +107,22 @@ another account. jive.sh's home page lists them under Machines.
 (`jive-abstract-organization`) deploys. `organizations:create({ sessionToken, name, convexServer })` creates one for a
 signed-in person, who chooses how its server is hosted (`convex/model/convexServers.ts`):
 
-- `{ hosting: "managed", teamToken }`: Jive creates the server in the Convex team the team access token belongs to (read
-  with Convex's `GET /token_details`), so each organization is billed on its own: a project whose slug is the
-  organization's name (one already there is used), its production deployment (region `aws-us-east-1`), and a deploy key
-  with no expiry. The token is used for those calls only and never stored. How Jive gets an organization's team token
-  is not built yet: Convex opens team creation (`POST /v1/teams/create_team`) only to integrations it approves, and the
-  other route is a Convex OAuth app the organization's owner signs in to.
+- `{ hosting: "managed" }`: Jive creates the server in its own Convex team (Alex, 2026-11-29: "for now the managed orgs
+  can just be extra convex servers in the same team"), with the team access token this deployment holds
+  (`CONVEX_TEAM_ACCESS_TOKEN`): a project whose slug is the organization's name (one already there is used, so a retry
+  adopts what a failed call made), its production deployment (region `aws-us-east-1`), and a deploy key with no expiry.
 - `{ hosting: "selfHosted", url, adminKey }`: a Convex backend the person runs, at `url`, with its admin key.
 
-The organization records `convexServer`: `{ hosting: "managed", url, team }` (`team` is the Convex team's id, the only
-name Convex gives a team token) or `{ hosting: "selfHosted", url }`. The key that deploys to it (the deploy key or the
+The organization records `convexServer`: `{ hosting: "managed", url, team }` (`team` is the id of the Convex team it was
+created in, read with Convex's `GET /token_details`) or `{ hosting: "selfHosted", url }`; `create` and `list` show
+`{ hosting, url }`. The key that deploys to it (the deploy key or the
 admin key) is sealed in `accountKeys` (`convexServer.ts`), never on the record. A name already taken, a name that isn't
 3 to 64 lowercase letters, digits and inner hyphens, or a self-hosted address that isn't an http or https URL is
 refused before anything is created in Convex. A created organization is bound to no GitHub account, so no repository
 joins it yet.
 
 `organizations:list` returns, to any signed-in account, every organization's name, the code repositories registered to
-it and its `convexServer` when it has one. `organizations:convexServerUrl({ name })` returns an organization's server
+it and its `convexServer` (`{ hosting, url }`) when it has one. `organizations:convexServerUrl({ name })` returns an organization's server
 address, or null, with no session: an organization package's `deploy-plan` runs in the build job, which cannot sign
 in. Jive records no membership yet, so nothing names members or roles.
 
@@ -296,8 +295,8 @@ is refused, naming it. `organizations:create` configures this implementation for
 The Management API calls are in `convex/model/convexManagementApi.ts`, the same requests jive-abstract-backend-convex's
 deploy makes. `CONVEX_MANAGEMENT_API_URL`, unset in production, points them at a fake in tests.
 
-Until 0.19.0 this kind created a deployment per name in Jive's own Convex team. That is replaced: each organization's
-server is created with the organization, in its own team.
+Until 0.19.0 this kind created a deployment per name, bound to the repository that first asked. That is replaced: each
+organization has one server, created with the organization.
 
 ## Handing a connector's credential to a pipeline
 
@@ -413,11 +412,8 @@ Every deploy's after-deploy step, `deploys:afterDeploy`, registers the organizat
 implementations listed in `convex/model/registrations.ts`, idempotently, so a repository's pipeline can sign in without
 anyone running the commands below. Today it lists `open-empires`, with `open-empires/open-empires-organization` and
 `convex-deployment`, and `jive-sh`, bound to the GitHub organization jive-sh (id 214628231), with its npm connection
-stored from the deployment variable `NPM_TOKEN` on every deploy. A registration may name a deployment variable holding
-a team token of the organization's own Convex team (`managedConvexServerFromDeploymentVariable`); the step then creates
-the organization's managed server when it has none, the same way `organizations:create` does. jive-sh names
-`CONVEX_TEAM_ACCESS_TOKEN`, Jive's own team: jive-sh is Jive, so its server is billed to Jive's team. open-empires
-names none, so it has no server until its team token exists. The same step gives every account without an SSH key
+stored from the deployment variable `NPM_TOKEN` on every deploy. Each registration with `managedConvexServer` (both
+today) gets its managed server, the same way `organizations:create` makes one, when it has none. The same step gives every account without an SSH key
 one (`ssh:afterDeploy`).
 
 Until `codeRepositories.provision` and a CLI call that creates a connection exist, a deployment admin registers
@@ -510,6 +506,10 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
       token;
     - a job on another branch, of the repository's own workflow, or of the shared pipeline at another branch signs in
       but gets nothing, and no answer holds the token;
+    - a fork's pull request, and a repository of a GitHub account no organization is bound to, get no session;
+    - a variable no connector provides is refused by name beside the ones issued, and a made-up token or a person's
+      session gets nothing;
+    - an organization that never connected npm (open-empires) is refused, naming it.
   - **Jive's GitHub App** (`test/github-app.test.ts`, GitHub a fake that checks every app JWT against the key it handed
     over, and `test/github-connector.test.ts`):
     - `GET /github-app` posts a manifest asking for exactly contents write, pages read, checks read and actions read;
@@ -518,10 +518,6 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
       repository only; a fork's pull request, another branch and the repository's own workflow get none;
     - a repository the app isn't installed on, an account `GITHUB_READERS` doesn't name, and a pipeline's session
       get no read token.
-    - a fork's pull request, and a repository of a GitHub account no organization is bound to, get no session;
-    - a variable no connector provides is refused by name beside the ones issued, and a made-up token or a person's
-      session gets nothing;
-    - an organization that never connected npm (open-empires) is refused, naming it.
 
 ## Not built yet
 
