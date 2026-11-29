@@ -161,11 +161,16 @@ day later.
 
 The same component holds one npm connection per organization (connector `npm`) and the P-256 signing passkey
 registered on that npm account. The connection is created once, in one of two ways:
-- by a person with the organization's npm access, through the browser sign-in `npmSessions:save` runs, naming the
-  code repository the connection is for;
+- by the server's own deploy, from a deployment variable its registration names (jive-sh's, from `NPM_TOKEN`; below);
 - by a deployment admin running `bun run connect-npm` (Scaffolding, below).
 
-`npmSessions` and `signingPasskey` check the Jive session and that repository, then call the component. No
+`npmSessions` and `signingPasskey` check the Jive session and that repository, then call the component.
+`signingPasskey:ensure` and `signingPasskey:sign` act only on a passkey the caller's own account created: `ensure`
+records the creating account, and any other account is refused with "This organization's signing passkey belongs to
+another account.", a `ConvexError` like every other refusal here. A passkey created before 0.18.1 recorded no
+creator; nothing ties an organization to an account yet, so it belongs to `fir-brick-lens`, recorded as its creator
+on that account's first use. Until 0.18.1 any signed-in Jive account could sign with any organization's npm passkey.
+No
 person's session reads or replaces the token: `npmSessions:token` and `npmSessions:save`, which let any Jive account
 read or replace any organization's token, were removed in 0.18.0, with no caller in the monorepo. `provision` reads the
 token from `accountKeys.npmConnection.token` and passes it to the npm connector's `resource.ensureInstance`, and
@@ -332,6 +337,11 @@ direct publishing with a token that bypasses 2FA "will be removed in January 202
 at the same next step: once the second-factor work lands, this connector mints each job a one-day token for its
 repository's packages.
 
+**Decided** (the chaine Command Thread, 2026-11-29): handing out the organization's stored token is the default in
+effect. The connector moves to minting a one-day token per job, limited to the repository's packages, once the npm
+second-factor work lands. That move has a deadline: npm removes direct publishing with a token that bypasses 2FA in
+January 2027, and from then on the stored token can no longer publish.
+
 **Where jive-sh's token comes from.** jive-sh's npm account is the one this server's own pipeline already publishes
 `@jive-sh/server-client` with, from its `NPM_TOKEN` secret. The deploy copies that secret into the deployment variable
 `NPM_TOKEN` (`fromSecret` in `package.json`). Its after-deploy step stores it, sealed, as jive-sh's npm connection
@@ -430,6 +440,9 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   sealed; a git commit signature assembled from `ssh:sign` the way `ssh-keygen -Y sign` assembles one over an
   agent passes the real `ssh-keygen -Y verify` (and fails for another commit); an SSH authentication blob's
   signature verifies against the public key; a made-up or revoked session, and an account with no key, are refused.
+  For the organization's npm connection: no person's session reads or replaces the token; only the account that
+  created the signing passkey ensures or signs with it, and a second account gets the same `ConvexError` shape as
+  other refusals; a passkey with no recorded creator belongs to `fir-brick-lens`, recorded on its first use.
 - `test/provision.test.ts`, on an anonymous local Convex backend (no Convex account):
   - **Setup:** the npm connection is made by running `connect-npm` with the token piped in.
   - **`pipelineSessions:signIn`**, called over HTTP with RS256 tokens shaped like GitHub's and signed by a key the

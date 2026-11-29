@@ -518,11 +518,11 @@ export declare const internal: {
     >;
   };
   npmSessions: {
-    organizationForRepository: FunctionReference<
+    callerForRepository: FunctionReference<
       "query",
       "internal",
       { repositoryName: string; repositoryOwner: string; sessionToken: string },
-      null | string
+      null | { accountId: string; organizationId: string }
     >;
   };
   pipelineSessions: {
@@ -627,6 +627,14 @@ export declare const internal: {
       "internal",
       { implementation: string; kind: string; organizationName: string },
       null
+    >;
+  };
+  signingPasskey: {
+    accountNamed: FunctionReference<
+      "query",
+      "internal",
+      { username: string },
+      null | string
     >;
   };
   signInRequests: {

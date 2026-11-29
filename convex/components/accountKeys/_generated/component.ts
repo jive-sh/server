@@ -27,7 +27,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       ensurePasskey: FunctionReference<
         "action",
         "internal",
-        { organizationId: string },
+        { accountId: string; organizationId: string },
         { credentialId: string; publicKeySpki: string },
         Name
       >;
@@ -35,6 +35,20 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         { organizationId: string },
+        null,
+        Name
+      >;
+      passkeyCreator: FunctionReference<
+        "query",
+        "internal",
+        { organizationId: string },
+        { createdByAccountId: null | string; exists: boolean },
+        Name
+      >;
+      recordPasskeyCreator: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: string; organizationId: string },
         null,
         Name
       >;

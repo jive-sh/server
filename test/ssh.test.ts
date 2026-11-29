@@ -5,6 +5,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
+import { sha256Hex } from "../convex/model/tokens";
 import { registerAccount } from "./support/accounts";
 import { SERVER_DIR, TEST_CONNECTION_KEY, TIMEOUT, convex, generateGithubActionsJwks, initLocalDeployment, startDevServer, type DevServer } from "./support/localBackend";
 import { createSoftwarePasskey } from "./support/softwareAuthenticator";
@@ -226,6 +227,63 @@ describe("the organization's npm connection", () => {
     await client.mutation(api.sessions.signOut, { sessionToken });
     expect(await refusal(client.query(api.npmSessions.status, args))).toContain("no live session");
     expect(await refusal(client.action(api.signingPasskey.sign, { ...args, challenge }))).toContain("no live session");
+  }, TIMEOUT);
+
+  test("only the account that created the organization's passkey ensures or signs with it; another account is refused as other refusals are", async () => {
+    const seeded = await seed("account-keys-passkey-owner");
+    const creator = await signedIn();
+    const other = await signedIn();
+    const argsOf = (sessionToken: string) => ({ sessionToken, repositoryOwner: seeded.repositoryOwner, repositoryName: seeded.repositoryName });
+    const challenge = btoa("ceremony");
+    const ensured = await client.action(api.signingPasskey.ensure, argsOf(creator));
+    expect(await client.action(api.signingPasskey.ensure, argsOf(creator))).toEqual(ensured);
+    expect((await client.action(api.signingPasskey.sign, { ...argsOf(creator), challenge })).signature).toBeString();
+
+    expect(await refusal(client.action(api.signingPasskey.ensure, argsOf(other)))).toBe("This organization's signing passkey belongs to another account.");
+    expect(await refusal(client.action(api.signingPasskey.sign, { ...argsOf(other), challenge }))).toBe("This organization's signing passkey belongs to another account.");
+
+    const stored = await convex(["run", "--component", "accountKeys", "--inline-query",
+      `return (await ctx.db.query("signingPasskeys").collect()).filter((key) => key.organizationId === "${seeded.organizationId}").map((key) => key.createdByAccountId)`]);
+    const creatorName = (await client.query(api.accounts.me, { sessionToken: creator }))!.username;
+    const accounts = JSON.parse(await convex(["run", "ssh:accounts", "{}"])) as Array<{ accountId: string; username: string }>;
+    expect(JSON.parse(stored)).toEqual([accounts.find((account) => account.username === creatorName)!.accountId]);
+  }, TIMEOUT);
+
+  test("a passkey created before its creator was recorded belongs to fir-brick-lens, recorded on that account's first use; any other account is refused", async () => {
+    const seeded = await seed("account-keys-passkey-unrecorded");
+    // The account fir-brick-lens, with a live session, as on production.
+    // `convex run` prints nothing when the query returns null.
+    const findOwner = async () => {
+      const printed = (await convex(["run", "--inline-query",
+        `return (await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", "fir-brick-lens")).first())?._id ?? null`])).trim();
+      return printed === "" || printed === "null" ? null : JSON.parse(printed) as string;
+    };
+    if (await findOwner() === null) {
+      const accountRows = resolve(SCRATCH_DIR, "owner-account.jsonl");
+      writeFileSync(accountRows, `${JSON.stringify({ username: "fir-brick-lens", webAuthnUserId: "fir-brick-lens-test", createdAt: Date.now() })}\n`);
+      await convex(["import", "--table", "accounts", "--append", "--yes", accountRows]);
+    }
+    const ownerId = (await findOwner())!;
+    const owner = `jive_owner-${crypto.randomUUID()}`;
+    const sessionRows = resolve(SCRATCH_DIR, "owner-session.jsonl");
+    writeFileSync(sessionRows, `${JSON.stringify({ accountId: ownerId, tokenHash: await sha256Hex(owner), origin: "browser", createdAt: Date.now(), expiresAt: Date.now() + 60 * 60 * 1000 })}\n`);
+    await convex(["import", "--table", "sessions", "--append", "--yes", sessionRows]);
+    // A passkey as 0.18.0 and earlier stored it: no creator.
+    const passkeyRows = resolve(SCRATCH_DIR, "unrecorded-passkey.jsonl");
+    writeFileSync(passkeyRows, `${JSON.stringify({
+      organizationId: seeded.organizationId, connector: "npm", credentialId: "unrecorded-credential", publicKeySpki: "unrecorded-public-key",
+      sealedPrivateKey: "unused.unused", keyVersion: 1, createdAt: Date.now(),
+    })}\n`);
+    await convex(["import", "--component", "accountKeys", "--table", "signingPasskeys", "--append", "--yes", passkeyRows]);
+
+    const argsOf = (sessionToken: string) => ({ sessionToken, repositoryOwner: seeded.repositoryOwner, repositoryName: seeded.repositoryName });
+    const other = await signedIn();
+    expect(await refusal(client.action(api.signingPasskey.ensure, argsOf(other)))).toBe("This organization's signing passkey belongs to another account.");
+    expect(await client.action(api.signingPasskey.ensure, argsOf(owner))).toEqual({ credentialId: "unrecorded-credential", publicKeySpki: "unrecorded-public-key" });
+    expect(await refusal(client.action(api.signingPasskey.ensure, argsOf(other)))).toBe("This organization's signing passkey belongs to another account.");
+    const stored = await convex(["run", "--component", "accountKeys", "--inline-query",
+      `return (await ctx.db.query("signingPasskeys").collect()).filter((key) => key.organizationId === "${seeded.organizationId}").map((key) => key.createdByAccountId)`]);
+    expect(JSON.parse(stored)).toEqual([ownerId]);
   }, TIMEOUT);
 
   test("an unregistered repository is not a dead session", async () => {

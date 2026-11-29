@@ -44,5 +44,10 @@ export default defineSchema({
     sealedPrivateKey: v.string(),
     keyVersion: v.number(),
     createdAt: v.number(),
+    /**
+     * The account whose session created the passkey: the only account that may use it (`signingPasskey.ts` in the
+     * app). Absent on a passkey created before 0.18.1 until its first allowed use records the account.
+     */
+    createdByAccountId: v.optional(v.string()),
   }).index("by_organization_and_connector", ["organizationId", "connector"]),
 });

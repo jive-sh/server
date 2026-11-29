@@ -101,11 +101,14 @@ export const markRegistered = mutation({
   },
 });
 
-/** The organization's signing passkey, creating it on the first call. Idempotent: one passkey per organization. */
+/**
+ * The organization's signing passkey, creating it on the first call with `accountId` as the account that created it.
+ * Idempotent: one passkey per organization. The app checks the caller may use it (`passkeyCreator`) before and after.
+ */
 export const ensurePasskey = action({
-  args: { organizationId: v.string() },
+  args: { organizationId: v.string(), accountId: v.string() },
   returns: v.object({ credentialId: v.string(), publicKeySpki: v.string() }),
-  handler: async (ctx, { organizationId }) => {
+  handler: async (ctx, { organizationId, accountId }) => {
     const existing = await ctx.runQuery(internal.npmConnection.passkeyPublic, { organizationId });
     if (existing !== null) return existing;
     const generated = await generateSigningPasskey();
@@ -119,7 +122,36 @@ export const ensurePasskey = action({
       publicKeySpki: generated.publicKeySpki,
       sealedPrivateKey: sealed,
       keyVersion,
+      createdByAccountId: accountId,
     });
+  },
+});
+
+/** Whether the organization has a signing passkey, and the account that created it when that is recorded. */
+export const passkeyCreator = query({
+  args: { organizationId: v.string() },
+  returns: v.object({ exists: v.boolean(), createdByAccountId: v.union(v.null(), v.string()) }),
+  handler: async (ctx, { organizationId }) => {
+    const key = await ctx.db
+      .query("signingPasskeys")
+      .withIndex("by_organization_and_connector", (q) => q.eq("organizationId", organizationId).eq("connector", CONNECTOR))
+      .unique();
+    if (key === null) return { exists: false, createdByAccountId: null };
+    return { exists: true, createdByAccountId: key.createdByAccountId !== undefined ? key.createdByAccountId : null };
+  },
+});
+
+/** Records the account a passkey created before 0.18.1 belongs to; a recorded account is never replaced. */
+export const recordPasskeyCreator = mutation({
+  args: { organizationId: v.string(), accountId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { organizationId, accountId }) => {
+    const key = await ctx.db
+      .query("signingPasskeys")
+      .withIndex("by_organization_and_connector", (q) => q.eq("organizationId", organizationId).eq("connector", CONNECTOR))
+      .unique();
+    if (key !== null && key.createdByAccountId === undefined) await ctx.db.patch(key._id, { createdByAccountId: accountId });
+    return null;
   },
 });
 
@@ -195,6 +227,7 @@ export const storePasskey = internalMutation({
     publicKeySpki: v.string(),
     sealedPrivateKey: v.string(),
     keyVersion: v.number(),
+    createdByAccountId: v.string(),
   },
   returns: v.object({ credentialId: v.string(), publicKeySpki: v.string() }),
   handler: async (ctx, args) => {

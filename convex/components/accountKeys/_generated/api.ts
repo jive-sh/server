@@ -25,13 +25,25 @@ export const api: {
     ensurePasskey: FunctionReference<
       "action",
       "public",
-      { organizationId: string },
+      { accountId: string; organizationId: string },
       { credentialId: string; publicKeySpki: string }
     >;
     markRegistered: FunctionReference<
       "mutation",
       "public",
       { organizationId: string },
+      null
+    >;
+    passkeyCreator: FunctionReference<
+      "query",
+      "public",
+      { organizationId: string },
+      { createdByAccountId: null | string; exists: boolean }
+    >;
+    recordPasskeyCreator: FunctionReference<
+      "mutation",
+      "public",
+      { accountId: string; organizationId: string },
       null
     >;
     save: FunctionReference<
@@ -141,6 +153,7 @@ export const internal: {
       "mutation",
       "internal",
       {
+        createdByAccountId: string;
         credentialId: string;
         keyVersion: number;
         organizationId: string;

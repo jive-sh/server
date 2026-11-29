@@ -24,9 +24,9 @@ export const status = query({
   args: repositoryArgs,
   returns: v.object({ hasToken: v.boolean(), passkeyRegistered: v.boolean() }),
   handler: async (ctx, args) => {
-    const organizationId = await ctx.runQuery(internal.npmSessions.organizationForRepository, args);
-    if (organizationId === null) throw new ConvexError(NOT_SIGNED_IN);
-    return await ctx.runQuery(components.accountKeys.npmConnection.status, { organizationId });
+    const caller = await ctx.runQuery(internal.npmSessions.callerForRepository, args);
+    if (caller === null) throw new ConvexError(NOT_SIGNED_IN);
+    return await ctx.runQuery(components.accountKeys.npmConnection.status, { organizationId: caller.organizationId });
   },
 });
 
@@ -35,20 +35,20 @@ export const markPasskeyRegistered = action({
   args: repositoryArgs,
   returns: v.null(),
   handler: async (ctx, repository) => {
-    const organizationId = await ctx.runQuery(internal.npmSessions.organizationForRepository, repository);
-    if (organizationId === null) throw new ConvexError(NOT_SIGNED_IN);
-    await ctx.runMutation(components.accountKeys.npmConnection.markRegistered, { organizationId });
+    const caller = await ctx.runQuery(internal.npmSessions.callerForRepository, repository);
+    if (caller === null) throw new ConvexError(NOT_SIGNED_IN);
+    await ctx.runMutation(components.accountKeys.npmConnection.markRegistered, { organizationId: caller.organizationId });
     return null;
   },
 });
 
 /**
- * The organization that owns this code repository, or null when the session is not live. A repository Jive has
- * not registered is a setup failure, not a dead session.
+ * The signed-in account and the organization that owns this code repository, or null when the session is not live.
+ * A repository Jive has not registered is a setup failure, not a dead session.
  */
-export const organizationForRepository = internalQuery({
+export const callerForRepository = internalQuery({
   args: repositoryArgs,
-  returns: v.union(v.null(), v.string()),
+  returns: v.union(v.null(), v.object({ organizationId: v.string(), accountId: v.string() })),
   handler: async (ctx, { sessionToken, repositoryOwner, repositoryName }) => {
     const session = await resolveSession(ctx.db, sessionToken);
     if (session === null) return null;
@@ -57,6 +57,6 @@ export const organizationForRepository = internalQuery({
       .filter((q) => q.and(q.eq(q.field("owner"), repositoryOwner), q.eq(q.field("name"), repositoryName)))
       .unique();
     if (repository === null) throw new ConvexError(NOT_REGISTERED);
-    return repository.organizationId;
+    return { organizationId: repository.organizationId, accountId: session.accountId };
   },
 });

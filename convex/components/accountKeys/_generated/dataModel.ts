@@ -63,6 +63,7 @@ export type DataModel = {
     document: {
       connector: "npm";
       createdAt: number;
+      createdByAccountId?: string;
       credentialId: string;
       keyVersion: number;
       organizationId: string;
@@ -76,6 +77,7 @@ export type DataModel = {
       | "_id"
       | "connector"
       | "createdAt"
+      | "createdByAccountId"
       | "credentialId"
       | "keyVersion"
       | "organizationId"
