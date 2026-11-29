@@ -176,6 +176,16 @@ beforeAll(async () => {
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
+      // A deployment created here lives on this fake too, at /deployment/<name>, and reports its usage with a team token.
+      const usagePath = new URL(request.url).pathname.match(/^\/deployment\/([^/]+)\/api\/v1\/get_current_usage$/);
+      if (usagePath !== null) {
+        if (request.headers.get("authorization") !== `Convex ${CONVEX_TEAM_TOKEN}`) return new Response("unauthorized", { status: 401 });
+        return Response.json({ seedStatus: "complete", metrics: {
+          functionCalls: { unit: "calls", usage: { current_day: 12, current_month: 340 } },
+          databaseStorage: { unit: "GB", usage: { current_day: 0.01, current_month: 0.02 } },
+          aiGatewaySpend: { unit: "dollars", usage: { current_day: 0.5, current_month: 1.25 } },
+        } });
+      }
       const team = TEAM_OF_TOKEN.get((request.headers.get("authorization") ?? "").replace(/^Bearer /, ""));
       if (team === undefined) {
         convexCloud.unauthorized += 1;
@@ -199,7 +209,7 @@ beforeAll(async () => {
         const projectId = Number(deployments[1]);
         if (deployments[2] === "list_deployments") return Response.json(convexCloud.deployments.filter((d) => d.projectId === projectId));
         const name = `happy-otter-${100 + convexCloud.deployments.length}`;
-        const created = { projectId, name, deploymentType: body.type as string, deploymentUrl: `https://${name}.convex.cloud`, kind: "cloud", reference: body.reference, region: body.region };
+        const created = { projectId, name, deploymentType: body.type as string, deploymentUrl: `http://127.0.0.1:${managementApi.port}/deployment/${name}`, kind: "cloud", reference: body.reference, region: body.region };
         convexCloud.deployments.push(created);
         return Response.json(created);
       }
@@ -465,6 +475,21 @@ describe("organizations and their Convex servers", () => {
     expect(JSON.stringify(created)).not.toContain(CONVEX_TEAM_TOKEN);
   }, TIMEOUT);
 
+  test("each managed organization's usage this month is read from its deployment with Jive's team token; a self-hosted one is not listed", async () => {
+    const usage = await new ConvexHttpClient(convexUrl).action(api.organizations.usage, { sessionToken: person.sessionToken });
+    expect(usage.find((organization) => organization.name === `managed-${run}`)).toEqual({
+      name: `managed-${run}`,
+      usage: { status: "measured", seedStatus: "complete", metrics: [
+        { metric: "aiGatewaySpend", unit: "dollars", currentMonth: 1.25 },
+        { metric: "databaseStorage", unit: "GB", currentMonth: 0.02 },
+        { metric: "functionCalls", unit: "calls", currentMonth: 340 },
+      ] },
+    });
+    expect(usage.find((organization) => organization.name === `selfhosted-${run}`)).toBeUndefined();
+    expect(JSON.stringify(usage)).not.toContain(CONVEX_TEAM_TOKEN);
+    await expect(new ConvexHttpClient(convexUrl).action(api.organizations.usage, { sessionToken: "jive_session_unknown" })).rejects.toThrow("The session token opens no live session");
+  }, TIMEOUT);
+
   test("a taken name, a malformed name or address, or a dead session is refused, creating nothing in Convex", async () => {
     const name = `selfhosted-${run}`;
     const projects = convexCloud.projects.length;
@@ -498,10 +523,9 @@ describe("organizations and their Convex servers", () => {
     expect(first.repositories).toBe(1);
     expect(second).toEqual({ ...first, created: 0, convexServers: 0 });
     const listed = await new ConvexHttpClient(convexUrl).query(api.organizations.list, { sessionToken: person.sessionToken });
-    // The local deployment keeps each server from an earlier run, made by that run's fake: its address has the fake's shape.
+    // The local deployment keeps each server from an earlier run, made by that run's fake, so only its shape is checked.
     for (const organizationName of ["jive-sh", "open-empires"]) {
-      expect(listed.find((organization) => organization.name === organizationName)!.convexServer)
-        .toEqual({ hosting: "managed", url: expect.stringMatching(/^https:\/\/happy-otter-\d+\.convex\.cloud$/) });
+      expect(listed.find((organization) => organization.name === organizationName)!.convexServer).toEqual({ hosting: "managed", url: expect.any(String) });
     }
     const registered = await convex(["run", "--inline-query", `return await ctx.db.query("codeRepositories").filter((q) => q.eq(q.field("name"), "open-empires-organization")).collect()`]);
     expect(registered.match(/1475377365/g)).toHaveLength(1);

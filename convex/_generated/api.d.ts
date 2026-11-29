@@ -216,6 +216,25 @@ export declare const api: {
         name: string;
       }>
     >;
+    usage: FunctionReference<
+      "action",
+      "public",
+      { sessionToken: string },
+      Array<{
+        name: string;
+        usage:
+          | {
+              metrics: Array<{
+                currentMonth: number;
+                metric: string;
+                unit: string;
+              }>;
+              seedStatus: string;
+              status: "measured";
+            }
+          | { reason: string; status: "unavailable" };
+      }>
+    >;
   };
   packages: {
     provision: FunctionReference<
@@ -601,6 +620,12 @@ export declare const internal: {
       "internal",
       { sessionToken: string },
       boolean
+    >;
+    managedServers: FunctionReference<
+      "query",
+      "internal",
+      {},
+      Array<{ name: string; url: string }>
     >;
     recordConvexServer: FunctionReference<
       "mutation",

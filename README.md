@@ -126,6 +126,14 @@ it and its `convexServer` (`{ hosting, url }`) when it has one. `organizations:c
 address, or null, with no session: an organization package's `deploy-plan` runs in the build job, which cannot sign
 in. Jive records no membership yet, so nothing names members or roles.
 
+**What each managed organization costs.** Convex bills Jive's team as one bill, so `organizations:usage({ sessionToken })`
+returns, to any signed-in account, each managed organization's usage this calendar month (UTC), read from its deployment
+with Jive's team access token (`GET <deployment URL>/api/v1/get_current_usage`, a beta Convex endpoint,
+`convex/model/convexDeploymentUsage.ts`): `{ name, usage }`, where `usage` is `{ status: "measured", seedStatus, metrics }`,
+each metric `{ metric, unit, currentMonth }` (a `dollars` unit is money), or `{ status: "unavailable", reason }` when
+the deployment does not answer. Below `seedStatus` `complete`, Convex has not loaded all earlier usage, so figures may
+be too low. A self-hosted organization is not listed.
+
 **Where a request came from.** The server alone looks the address up at ipinfo.is (`convex/model/ipLocation.ts`), whose
 privacy policy on https://ipinfo.is/ says "Lookup queries are not stored or logged". It sends only the address, skips
 private, loopback and carrier-grade NAT addresses, waits at most 2 seconds, and keeps only the city, region, country
