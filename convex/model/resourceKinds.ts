@@ -41,11 +41,18 @@ export interface ResourceKind {
   /** The abstract's kind path: its name without "jive-abstract-resource-". */
   readonly kind: string;
   readonly implementations: ReadonlyArray<ResourceImplementation>;
+  /**
+   * Whether a deploy job must run on a branch or tag GitHub protects. Where it is false, the kind's implementation
+   * decides which job may ask (`convexDeploymentOrganization.ts`: the shared pipeline's deploy job, on main, after a
+   * push or a manual run), since GitHub protects no branch of a private repository on a free plan (decided with Alex,
+   * 2026-11-30).
+   */
+  readonly requiresProtectedRef: boolean;
 }
 
 export const RESOURCE_KINDS: ReadonlyArray<ResourceKind> = [
-  { kind: "connector-package-registry", implementations: [packageRegistryNpm] },
-  { kind: "convex-deployment", implementations: [convexDeploymentOrganization] },
+  { kind: "connector-package-registry", implementations: [packageRegistryNpm], requiresProtectedRef: true },
+  { kind: "convex-deployment", implementations: [convexDeploymentOrganization], requiresProtectedRef: false },
 ];
 
 export function resourceKindNamed(kind: string): ResourceKind | undefined {

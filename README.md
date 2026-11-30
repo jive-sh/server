@@ -296,8 +296,8 @@ issuer, RS256, and `applicationID` `https://api.jive.sh`); the key set comes fro
 
 The session keeps the repository, the environment, the workflow file and the job's claims (`job`: `ref`,
 `refProtected`, `eventName`, `jobWorkflowRef`), and each capability decides from them: `provision` needs a protected
-branch or tag, and a connector's credential needs the shared pipeline's deploy job on `main` (below). Until 0.18.0
-sign-in itself refused an unprotected ref; most jive-sh repositories leave `main` unprotected.
+branch or tag for an npm package, and for a `convex-deployment` the shared pipeline's deploy job on `main`, which a
+connector's credential needs too (below). Until 0.18.0 sign-in itself refused an unprotected ref; most jive-sh repositories leave `main` unprotected.
 
 **`provision`** is the default export of `convex/provision.ts`. So its path is `provision`, and from the typed client
 it is `api.provision.default`. It takes `{ sessionToken, kind, instance }`, and from a person also
@@ -322,7 +322,8 @@ calls. It is `provision` for kind `connector-package-registry`, in its older sha
 1. **Who asks** (`convex/provision.ts`), read from the session token alone. Alex (2026-11-29): "I've told you 1k+ times
    that jive provision APIs take a session token or a pipeline OIDC token".
    - **A deploy job**, with the pipeline session its OIDC token was exchanged for. It must run on a protected branch or
-     tag. Its claims say which repository and environment it is, and it names none.
+     tag, except for `convex-deployment`, whose job must be the shared pipeline's deploy job on `main` after a push or a
+     manual run. Its claims say which repository and environment it is, and it names none.
    - **A person**, with their session (`model/provisionCaller.ts`). They name the pipeline that will use what is
      provisioned: its repository, and its GitHub Actions environment when the kind needs one. The repository must be
      registered to an organization whose record names their account as its owner (below). A repository registered to
@@ -376,6 +377,16 @@ decided before anything is bound or minted, and a key is never minted for this s
 says. A key minted for a person is named `jive-<owner>-<repository>-person-<time>` at Convex, and for a deploy job
 `jive-<owner>-<repository>-<time>`. An organization with no server
 is refused, naming it. `organizations:create` configures this implementation for every organization it creates.
+
+Since 0.31.0 the deploy job's branch needs no protection on GitHub, which protects no branch of a private repository on a
+free plan. So whoever can push to `main` of the repository a server is bound to deploys to that server. That rests on
+that repository's write access, and on jive-sh/jive's own `main`, which the shared pipeline runs from and which every
+such key trusts.
+
+A server bound to nothing, of an organization whose registration names no repository, is bound by the first of that
+organization's repositories to ask. To choose it, name the repository when the organization is made, in its registration,
+or have its owner run `jive provision convex-deployment` for that repository with their own session before any pipeline
+does.
 
 The Management API calls are in `convex/model/convexManagementApi.ts`, the same requests jive-abstract-backend-convex's
 deploy makes. `CONVEX_MANAGEMENT_API_URL`, unset in production, points them at a fake in tests.
@@ -579,7 +590,8 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
     - `packages:provision` gives the same answers in its older shape.
   - **Also:** an uninstalled implementation can't be configured, a connection request works once, and the stored
     token is sealed in `accountKeys`.
-  - **`provision`** refuses a job on an unprotected branch, which signs in.
+  - **`provision`** refuses an npm package to a job on an unprotected branch, though that job signs in. It provisions a
+    `convex-deployment` to one, when the job is the shared pipeline's deploy job on `main`; off either, it refuses.
   - **A person provisioning for a pipeline they name:**
     - the owner gets the server's address and a key that expires in an hour, not logged or stored, and binds the
       repository they named; the session's expiry moves on;

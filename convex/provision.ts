@@ -49,17 +49,14 @@ interface NamedPipeline {
 }
 
 /**
- * Resolves who asks from the session token alone: a deploy job's pipeline session on a protected branch or tag, or the
- * session of the person who owns the organization the named repository is registered to. A pipeline's token opens no
- * person's session and the other way round, and which one it is decides every later check.
+ * Resolves who asks from the session token alone: a deploy job's pipeline session, or the session of the person who owns
+ * the organization the named repository is registered to. A pipeline's token opens no person's session and the other way
+ * round, and which one it is decides every later check.
  */
 async function resolveCaller(ctx: ActionCtx, input: { readonly sessionToken: string; readonly pipeline?: NamedPipeline | undefined }): Promise<ResolvedCaller> {
   const pipeline = await ctx.runQuery(internal.pipelineSessions.pipeline, { sessionToken: input.sessionToken });
   if (pipeline !== null) {
     if (input.pipeline !== undefined) return { status: "refused", reason: "a deploy job provisions for its own pipeline and names none" };
-    if (!pipeline.job.refProtected) {
-      return { status: "refused", reason: `the job runs on ${pipeline.job.ref}, an unprotected branch or tag; protect it on GitHub to let it provision` };
-    }
     return { status: "allowed", caller: pipelineProvisionCaller(pipeline) };
   }
   const person = await ctx.runMutation(internal.provision.personCaller, {
@@ -85,6 +82,10 @@ export async function provisionInstance(ctx: ActionCtx, input: {
   const resourceKind = resourceKindNamed(input.kind);
   if (resourceKind === undefined) {
     return refused(`"${input.kind}" is not a resource kind Jive knows; it knows ${RESOURCE_KINDS.map(({ kind }) => kind).join(", ")}`);
+  }
+  const { actor } = caller;
+  if (ProvisionActor.$is("Pipeline")(actor) && resourceKind.requiresProtectedRef && !actor.job.refProtected) {
+    return refused(`the job runs on ${actor.job.ref}, an unprotected branch or tag; protect it on GitHub to let it provision`);
   }
   const configured = await ctx.runQuery(internal.provision.configuredImplementation, { organizationId: caller.organizationId, kind: input.kind });
   if (configured.implementation === null) {

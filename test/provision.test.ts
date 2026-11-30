@@ -381,9 +381,10 @@ describe("provisioning", () => {
       .toEqual({ status: "refused", reason: `${PACKAGE} is provisioned for another code repository` });
   }, TIMEOUT);
 
-  test("a job on an unprotected branch signs in but may not provision", async () => {
+  test("a job on an unprotected branch signs in but may not provision a package", async () => {
     expect((await provision(await signedIn({ ref_protected: "false" }))).body.value)
       .toEqual({ status: "refused", reason: "the job runs on refs/heads/main, an unprotected branch or tag; protect it on GitHub to let it provision" });
+    expect((await packagesProvision(await signedIn({ ref_protected: "false" }))).body.value).toMatchObject({ status: "refused", reason: expect.stringContaining("an unprotected branch or tag") });
   }, TIMEOUT);
 
   test("an unknown kind, or an instance that isn't { packageName }, is refused", async () => {
@@ -601,7 +602,11 @@ describe("organizations and their Convex servers", () => {
       { label: "own", claims: { job_workflow_ref: "x/y/.github/workflows/pipeline.yml@refs/heads/main" }, reason: "only a job of Jive's shared pipeline" },
       { label: "branch", claims: { job_workflow_ref: "jive-sh/jive/.github/workflows/reusable-pipeline.yml@refs/heads/try" }, reason: "only a job of Jive's shared pipeline" },
       { label: "tag", claims: { ref: "refs/tags/v1" }, reason: "only a job on the default branch" },
-      { label: "unprotected", claims: { ref_protected: "false" }, reason: "an unprotected branch or tag" },
+      // Off main, and off the shared pipeline, an unprotected ref changes nothing.
+      { label: "own-unprotected", claims: { job_workflow_ref: "x/y/.github/workflows/pipeline.yml@refs/heads/main", ref_protected: "false" }, reason: "only a job of Jive's shared pipeline" },
+      { label: "pipeline-branch-unprotected", claims: { job_workflow_ref: "jive-sh/jive/.github/workflows/reusable-pipeline.yml@refs/heads/try", ref_protected: "false" }, reason: "only a job of Jive's shared pipeline" },
+      { label: "branch-unprotected", claims: { ref: "refs/heads/try", ref_protected: "false" }, reason: "only a job on the default branch" },
+      { label: "tag-unprotected", claims: { ref: "refs/tags/v1", ref_protected: "false" }, reason: "only a job on the default branch" },
     ]) {
       const name = `job-${label}-${run}`;
       expect((await createOrganization(person.sessionToken, name, { hosting: "managed" })).body.status).toBe("success");
@@ -611,6 +616,19 @@ describe("organizations and their Convex servers", () => {
       expect(await boundTo(name)).toBeUndefined();
       expect(convexCloud.deployKeys.length).toBe(deployKeys);
     }
+  }, TIMEOUT);
+
+  test("a deploy job on an unprotected main gets its organization a key and binds its repository", async () => {
+    const name = `unprotected-main-${run}`;
+    expect((await createOrganization(person.sessionToken, name, { hosting: "managed" })).body.status).toBe("success");
+    const job = await jobOfRepository(name, `${run}-unprotected-main`, { ref_protected: "false" });
+    expect((await provisionServer(job, name)).body.value).toMatchObject({ status: "ready", outputs: { hosting: "managed" } });
+    expect(await boundTo(name)).toBe(`${run}-unprotected-main`);
+    // The binding holds there too: another repository of the organization, as unprotected, gets no key.
+    const sibling = await jobOfRepository(name, `${run}-unprotected-sibling`, { ref_protected: "false" });
+    const deployKeys = convexCloud.deployKeys.length;
+    expect((await provisionServer(sibling, name)).body.value).toMatchObject({ status: "refused", reason: expect.stringContaining("which it is bound to") });
+    expect(convexCloud.deployKeys.length).toBe(deployKeys);
   }, TIMEOUT);
 
   test("the first repository to provision is bound, and any other of the same organization is refused, with no key and the binding kept", async () => {
