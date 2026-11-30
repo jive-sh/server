@@ -354,9 +354,9 @@ describe("a computer", () => {
     const before = await thisDevice(sessionToken);
     expect(before).toMatchObject({ kind: "unknown", signedIn: true });
     expect(before).not.toHaveProperty("name");
-    // Signing with the account's SSH key is something only a computer does.
+    // Whoever holds its token can sign with the account's SSH key, so that says nothing of what the device is.
     await client.action(api.ssh.sign, { sessionToken, data: new Uint8Array([1, 2, 3]).buffer });
-    expect(await thisDevice(sessionToken)).toMatchObject({ kind: "computer" });
+    expect(await thisDevice(sessionToken)).toMatchObject({ kind: "unknown" });
 
     const key = await createMachineKey();
     const ends = async () => (await client.query(api.accounts.me, { sessionToken }))!.sessionExpiresAt;
@@ -402,10 +402,10 @@ describe("a computer", () => {
     await computerCheckIn({ sessionToken: old, key });
     expect(await thisDevice(old)).toMatchObject({ deviceId, name: "Work laptop", trusted: true });
 
-    const second = await sessionFromBefore({ accountId });
-    await convex(["run", "linkedDevices:backfill", "{}"]);
-    // It signed with the account's SSH key, so it is a computer's.
-    await client.action(api.ssh.sign, { sessionToken: second, data: new Uint8Array([1]).buffer });
+    // A request naming no machine but its last session, which a passkey approved, is a computer's.
+    const unnamed = await client.action(api.signInRequests.open, { previousSessionToken: account.sessionToken });
+    await signIn(account.passkey, { signInRequestId: unnamed.requestId });
+    const second = await claim(unnamed);
     const bringing = await openForMachine({ key, previousSessionToken: second });
     await signIn(account.passkey, { signInRequestId: bringing.requestId });
     await claim(bringing, key);
@@ -480,6 +480,17 @@ describe("a computer", () => {
       expect({ device: (await thisDevice(previousSessionToken)).deviceId, distinct: new Set([before, machine, program]).size }).toEqual({ device: before, distinct: 3 });
     }
     expect(await thisDevice(approving)).toMatchObject({ kind: "phone", remoteApproval: "on" });
+  }, TIMEOUT);
+
+  test("signing with the SSH key makes no session one that a machine's claim moves", async () => {
+    const account = await newAccount();
+    const before = (await thisDevice(account.sessionToken)).deviceId;
+    await client.action(api.ssh.sign, { sessionToken: account.sessionToken, data: new Uint8Array([1]).buffer });
+    const key = await createMachineKey();
+    const request = await openForMachine({ key, previousSessionToken: account.sessionToken });
+    await signIn(account.passkey, { signInRequestId: request.requestId });
+    await claim(request, key);
+    expect((await thisDevice(account.sessionToken)).deviceId).toBe(before);
   }, TIMEOUT);
 
   test("a request from an unknown machine is not an unnamed computer's, though it names that computer's session", async () => {
@@ -646,6 +657,9 @@ describe("a push token another account learned", () => {
     const token = pushToken();
     await enable(owner.sessionToken, token);
     const again = await signIn(owner.passkey);
+    // The phone it is on is signed in, so it is turned off there first; that call of the account needs no token.
+    expect(await refusal(enable(again, token))).toContain("under another device");
+    await client.mutation(api.linkedDevices.turnOffRemoteApproval, { sessionToken: again, deviceId: (await thisDevice(owner.sessionToken)).deviceId });
     await enable(again, token);
     expect(await thisDevice(again)).toMatchObject({ remoteApproval: "on" });
     const next = await newAccount();
@@ -835,6 +849,59 @@ describe("remote approval", () => {
     await client.mutation(api.linkedDevices.turnOnRemoteApproval, { sessionToken: phoneSession, expoPushToken: token });
     expect(await stateOf(ids.phone)).toBe("on");
     expect(await pushedTo(browserSession)).toBe(2);
+  }, TIMEOUT);
+});
+
+describe("a push token another session of the account learned", () => {
+  test("takes no registration from a phone that is signed in or identified, by a check-in or by turning approval on", async () => {
+    const account = await newAccount();
+    const token = pushToken();
+    await client.mutation(api.approvalDevices.enable, { sessionToken: account.sessionToken, expoPushToken: token, label: "Pixel 10 Pro" });
+    const phoneId = (await thisDevice(account.sessionToken)).deviceId;
+    const thief = await signIn(account.passkey);
+    const stillThePhones = async () => {
+      expect((await devicesOf(thief)).filter(({ remoteApproval }) => remoteApproval === "on").map(({ deviceId }) => deviceId)).toEqual([phoneId]);
+      for (const call of [
+        () => client.mutation(api.linkedDevices.turnOnRemoteApproval, { sessionToken: thief, expoPushToken: token }),
+        () => client.mutation(api.approvalDevices.enable, { sessionToken: thief, expoPushToken: token, label: "Thief" }),
+      ]) {
+        const answer = await call().then(() => "it was turned on", (error: unknown) => error instanceof ConvexError ? String(error.data) : String(error));
+        expect(answer).toContain("under another device");
+      }
+      await phone(thief, randomSecretOfThief, { expoPushToken: token, osName: "Thief" });
+      expect((await devicesOf(thief)).filter(({ remoteApproval }) => remoteApproval === "on").map(({ deviceId }) => deviceId)).toEqual([phoneId]);
+    };
+    const randomSecretOfThief = randomSecret();
+    // Signed in, and nothing identifies it yet.
+    await stillThePhones();
+    // Identified, and signed in.
+    await phone(account.sessionToken, randomSecret());
+    await stillThePhones();
+    // Its own phone turns it on again whenever it likes.
+    await client.mutation(api.linkedDevices.turnOnRemoteApproval, { sessionToken: account.sessionToken, expoPushToken: token });
+    expect(await thisDevice(account.sessionToken)).toMatchObject({ deviceId: phoneId, remoteApproval: "on" });
+  }, TIMEOUT);
+
+  test("takes none from an identified phone whose session lapsed, and may from a row nothing identifies that isn't signed in", async () => {
+    const account = await newAccount();
+    const accountId = await accountIdOf(account.username);
+    const token = pushToken();
+    const lapsed = "jive_lapsed-" + crypto.randomUUID();
+    const secretHash = await sha256Hex(randomSecret());
+    await importRows("linkedDevices", [{ accountId, kind: "phone", trusted: false, firstSeenAt: 1, nickname: "Lapsed", secretHash }]);
+    const deviceId = await inlineQuery(`return (await ctx.db.query("linkedDevices").withIndex("by_account_and_secret_hash", (q) => q.eq("accountId", "${accountId}").eq("secretHash", "${secretHash}")).unique())._id`) as string;
+    await importRows("sessions", [{ accountId, tokenHash: await sha256Hex(lapsed), origin: "browser", createdAt: Date.now() - 2 * SESSION_MS, expiresAt: Date.now() - SESSION_MS, deviceId }]);
+    await importRows("approvalDevices", [{ accountId, expoPushToken: token, label: "Phone", createdAt: 1, deviceId }]);
+    expect(await refusal(client.mutation(api.linkedDevices.turnOnRemoteApproval, { sessionToken: account.sessionToken, expoPushToken: token }))).toContain("under another device");
+    await phone(account.sessionToken, randomSecret(), { expoPushToken: token });
+    expect(await thisDevice(account.sessionToken)).toMatchObject({ remoteApproval: "off" });
+
+    // As the backfill left a registration from before: its own phone takes it.
+    const before = pushToken();
+    await importRows("approvalDevices", [{ accountId, expoPushToken: before, label: "Pixel 10 Pro", createdAt: 1 }]);
+    await convex(["run", "linkedDevices:backfill", "{}"]);
+    await client.mutation(api.linkedDevices.turnOnRemoteApproval, { sessionToken: account.sessionToken, expoPushToken: before });
+    expect(await thisDevice(account.sessionToken)).toMatchObject({ remoteApproval: "on" });
   }, TIMEOUT);
 });
 

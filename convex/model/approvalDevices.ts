@@ -1,15 +1,32 @@
 import { ConvexError } from "convex/values";
-import type { Doc } from "../_generated/dataModel";
-import type { DatabaseWriter } from "../_generated/server";
+import type { Doc, Id } from "../_generated/dataModel";
+import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
+import { isRecognisable, liveSessionsOf } from "./linkedDevices";
 
 const EXPO_PUSH_TOKEN = /^(Exponent|Expo)PushToken\[[A-Za-z0-9_-]+\]$/;
 const ANOTHER_ACCOUNT = "This phone already gets another account's sign-in requests. Turn phone approval off in that account first.";
+const ANOTHER_DEVICE = "Requests already go to this phone under another device. Turn its remote approval off, or sign out there, first.";
 const ONLY_A_PHONE = "Only the Jive app on a phone can receive sign-in requests.";
+
+/**
+ * Whether another device than this one has the registration and is identified or signed in. A push token alone doesn't
+ * prove the phone, so whoever learned one can't take the registration of such a device.
+ */
+export async function isHeldByAnother(db: DatabaseReader, input: {
+  readonly approval: Doc<"approvalDevices">;
+  readonly deviceId: Id<"linkedDevices"> | undefined;
+}): Promise<boolean> {
+  const { approval, deviceId } = input;
+  if (approval.deviceId === undefined || approval.deviceId === deviceId) return false;
+  const holder = await db.get(approval.deviceId);
+  return holder !== null && (isRecognisable(holder) || (await liveSessionsOf(db, holder._id)).length > 0);
+}
 
 /**
  * Registers the calling device's push token, the one way remote approval is turned on. A token already registered moves to
  * this device: a token names one app on one phone. It proves nothing of who holds that phone, so one registered to another
- * account is refused whatever device it is on: only that account turns it off.
+ * account is refused whatever device it is on (only that account turns it off), and one another device holds
+ * (`isHeldByAnother`) is refused until that device's remote approval is off.
  */
 export async function registerApproval(db: DatabaseWriter, input: {
   readonly session: Doc<"sessions">;
@@ -24,6 +41,7 @@ export async function registerApproval(db: DatabaseWriter, input: {
   const label = input.label.trim().slice(0, 80) || "Phone";
   const existing = await db.query("approvalDevices").withIndex("by_expo_push_token", (q) => q.eq("expoPushToken", input.expoPushToken)).unique();
   if (existing !== null && existing.accountId !== accountId) throw new ConvexError(ANOTHER_ACCOUNT);
+  if (existing !== null && await isHeldByAnother(db, { approval: existing, deviceId })) throw new ConvexError(ANOTHER_DEVICE);
   if (existing === null) {
     await db.insert("approvalDevices", { accountId, expoPushToken: input.expoPushToken, label, createdAt: Date.now(), ...(deviceId === undefined ? {} : { deviceId }) });
   } else {

@@ -3,7 +3,7 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
 import { coarseLocationOf } from "./model/ipLocation";
-import { registerApproval } from "./model/approvalDevices";
+import { isHeldByAnother, registerApproval } from "./model/approvalDevices";
 import { EVENTS_KEPT_MS, eventsOf } from "./model/deviceEvents";
 import { ACTIVE_WITHIN_MS, deviceWithKey, deviceWithSecret, insertDevice, isRecognisable, joinDevices, lastActiveOf, liveSessionsOf, nameOf, signOutDevice, signedOutSince, turnOffApproval } from "./model/linkedDevices";
 import { OPEN_SIGNATURE_WINDOW_MS, checkInMessage, verifyMachineSignature } from "./model/machineKeys";
@@ -371,14 +371,14 @@ export const checkIn = internalMutation({
 
 /**
  * A phone that turned on approval before it had a row of its own: its registration, which only it knows the push token
- * of, joins its row. A registration of another account, or of a device a key or secret identifies, is left alone, and no
- * session moves with it: the row it leaves goes only when nothing else is in it.
+ * of, joins its row. A registration of another account, or one `isHeldByAnother` device, is left alone; no session moves with it,
+ * and the row it leaves goes only when nothing else is in it.
  */
 async function takeApproval(db: DatabaseWriter, input: { readonly accountId: Id<"accounts">; readonly deviceId: Id<"linkedDevices">; readonly expoPushToken: string }): Promise<void> {
   const approval = await db.query("approvalDevices").withIndex("by_expo_push_token", (q) => q.eq("expoPushToken", input.expoPushToken)).unique();
   if (approval === null || approval.accountId !== input.accountId || approval.deviceId === input.deviceId) return;
+  if (await isHeldByAnother(db, { approval, deviceId: input.deviceId })) return;
   const before = approval.deviceId === undefined ? null : await db.get(approval.deviceId);
-  if (before !== null && isRecognisable(before)) return;
   await db.patch(approval._id, { deviceId: input.deviceId });
   if (before === null) return;
   const session = await db.query("sessions").withIndex("by_device_and_expiry", (q) => q.eq("deviceId", before._id)).first();

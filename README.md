@@ -145,7 +145,9 @@ device that was not known to be its own, opened before it, ends when it turns ou
 request opened for the account: nobody can approve it, its program's next claim answers `gone`, and the history says which
 device refused it. **Remote approval** is per device: `:turnOnRemoteApproval` takes the calling phone's own Expo push token
 and names no other device, `:turnOffRemoteApproval` is for any device of the account, and a request is pushed to every one
-that has it on. Approving still takes a passkey on the phone that approves.
+that has it on. A push token another device of the account holds is refused while that device is identified or signed in,
+until its remote approval is off, so learning a token takes no phone's requests. Approving still takes a passkey on the
+phone that approves.
 
 `keychain:list` gives the account's SSH public key and its passkeys: each one's name, when it was added and last used, and
 whether it opened the caller's session; `keychain:renamePasskey` names one.
