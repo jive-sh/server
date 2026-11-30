@@ -115,6 +115,32 @@ export declare const api: {
       }
     >;
   };
+  keychain: {
+    addPasskeyChallenge: FunctionReference<
+      "action",
+      "public",
+      { sessionToken: string },
+      { options: any }
+    >;
+    authorizeAddPasskey: FunctionReference<
+      "action",
+      "public",
+      { challenge: string; response: any; sessionToken: string },
+      { options: any }
+    >;
+    openPhoneLink: FunctionReference<
+      "action",
+      "public",
+      { challenge: string; response: any; sessionToken: string },
+      { claimSecret: string; expiresAt: number; requestId: string }
+    >;
+    phoneLinkChallenge: FunctionReference<
+      "action",
+      "public",
+      { sessionToken: string },
+      { options: any }
+    >;
+  };
   machines: {
     list: FunctionReference<
       "query",
@@ -403,6 +429,7 @@ export declare const internal: {
       null | {
         accountId: Id<"accounts">;
         credentialIds: Array<string>;
+        sessionId: Id<"sessions">;
         username: string;
         webAuthnUserId: string;
       }
@@ -410,7 +437,13 @@ export declare const internal: {
     attachPasskey: FunctionReference<
       "mutation",
       "internal",
-      { accountId: Id<"accounts">; credentialId: string; publicKey: string },
+      {
+        authorizedBy: Id<"passkeys">;
+        credentialId: string;
+        phoneLink: boolean;
+        publicKey: string;
+        sessionToken: string;
+      },
       null
     >;
     createAccount: FunctionReference<
@@ -459,11 +492,19 @@ export declare const internal: {
       "internal",
       {
         challengeHash: string;
-        purpose: "registration" | "signIn" | "addPasskey";
+        purpose:
+          | "registration"
+          | "signIn"
+          | "addPasskey"
+          | "authorizeAddPasskey"
+          | "linkPhone";
       },
       null | {
         accountId?: Id<"accounts">;
+        authorizedBy?: Id<"passkeys">;
+        phoneLink?: true;
         registration?: { username: string; webAuthnUserId: string };
+        sessionId?: Id<"sessions">;
       }
     >;
     storeChallenge: FunctionReference<
@@ -471,9 +512,17 @@ export declare const internal: {
       "internal",
       {
         accountId?: Id<"accounts">;
+        authorizedBy?: Id<"passkeys">;
         challengeHash: string;
-        purpose: "registration" | "signIn" | "addPasskey";
+        phoneLink?: true;
+        purpose:
+          | "registration"
+          | "signIn"
+          | "addPasskey"
+          | "authorizeAddPasskey"
+          | "linkPhone";
         registration?: { username: string; webAuthnUserId: string };
+        sessionId?: Id<"sessions">;
       },
       null
     >;
@@ -549,6 +598,34 @@ export declare const internal: {
           storedKeysDeleted: number;
         };
       }
+    >;
+  };
+  keychain: {
+    passkeyOfAccount: FunctionReference<
+      "query",
+      "internal",
+      { accountId: Id<"accounts">; credentialId: string },
+      null | {
+        credentialId: string;
+        passkeyId: Id<"passkeys">;
+        publicKey: string;
+      }
+    >;
+    phoneLinkAuthorization: FunctionReference<
+      "query",
+      "internal",
+      { sessionToken: string },
+      null | { authorizedBy: Id<"passkeys"> }
+    >;
+    storePhoneLink: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        claimSecretHash: string;
+        passkeyId: Id<"passkeys">;
+        sessionToken: string;
+      },
+      { expiresAt: number; requestId: string }
     >;
   };
   npmSessions: {

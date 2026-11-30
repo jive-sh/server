@@ -300,6 +300,7 @@ export type DataModel = {
   sessions: {
     document: {
       accountId: Id<"accounts">;
+      addsPasskey?: { authorizedBy: Id<"passkeys">; until: number };
       createdAt: number;
       expiresAt: number;
       origin: "browser" | "signInRequest";
@@ -312,6 +313,9 @@ export type DataModel = {
       | "_creationTime"
       | "_id"
       | "accountId"
+      | "addsPasskey"
+      | "addsPasskey.authorizedBy"
+      | "addsPasskey.until"
       | "createdAt"
       | "expiresAt"
       | "origin"
@@ -328,6 +332,7 @@ export type DataModel = {
   };
   signInRequests: {
     document: {
+      addsPasskeyAuthorizedBy?: Id<"passkeys">;
       approvedAccountId?: Id<"accounts">;
       callers?: Array<{ programs: Array<string> }>;
       claimSecretHash: string;
@@ -355,6 +360,7 @@ export type DataModel = {
     fieldPaths:
       | "_creationTime"
       | "_id"
+      | "addsPasskeyAuthorizedBy"
       | "approvedAccountId"
       | "callers"
       | "claimedAt"
@@ -384,10 +390,18 @@ export type DataModel = {
   webAuthnChallenges: {
     document: {
       accountId?: Id<"accounts">;
+      authorizedBy?: Id<"passkeys">;
       challengeHash: string;
       expiresAt: number;
-      purpose: "registration" | "signIn" | "addPasskey";
+      phoneLink?: true;
+      purpose:
+        | "registration"
+        | "signIn"
+        | "addPasskey"
+        | "authorizeAddPasskey"
+        | "linkPhone";
       registration?: { username: string; webAuthnUserId: string };
+      sessionId?: Id<"sessions">;
       _id: Id<"webAuthnChallenges">;
       _creationTime: number;
     };
@@ -395,12 +409,15 @@ export type DataModel = {
       | "_creationTime"
       | "_id"
       | "accountId"
+      | "authorizedBy"
       | "challengeHash"
       | "expiresAt"
+      | "phoneLink"
       | "purpose"
       | "registration"
       | "registration.username"
-      | "registration.webAuthnUserId";
+      | "registration.webAuthnUserId"
+      | "sessionId";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];

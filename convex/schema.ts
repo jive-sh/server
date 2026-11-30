@@ -11,6 +11,15 @@ export const coarseLocation = v.object({
   longitude: v.number(),
 });
 
+/** What a WebAuthn challenge was issued for (`webAuthnChallenges`); it is spent on nothing else. */
+export const challengePurpose = v.union(
+  v.literal("registration"),
+  v.literal("signIn"),
+  v.literal("addPasskey"),
+  v.literal("authorizeAddPasskey"),
+  v.literal("linkPhone"),
+);
+
 /** A pipeline job's claims, kept on its session (`model/pipelineCaller.ts`'s `PipelineJob`). */
 export const pipelineJob = v.object({
   ref: v.string(),
@@ -48,14 +57,19 @@ export default defineSchema({
 
   /**
    * A single-use WebAuthn challenge, stored as its SHA-256. A registration challenge carries the user handle and
-   * username its options were issued for, so the account created is the one the passkey was made for. An
-   * `addPasskey` challenge carries the account a signed-in session is adding a passkey to.
+   * username its options were issued for, so the account created is the one the passkey was made for. The other
+   * purposes but `signIn` each permit one change to an account's passkeys (`keychain.ts`) and carry the account and the
+   * session they were issued to; an `addPasskey` one also carries the existing passkey that authorized it.
    */
   webAuthnChallenges: defineTable({
     challengeHash: v.string(),
-    purpose: v.union(v.literal("registration"), v.literal("signIn"), v.literal("addPasskey")),
+    purpose: challengePurpose,
     registration: v.optional(v.object({ webAuthnUserId: v.string(), username: v.string() })),
     accountId: v.optional(v.id("accounts")),
+    sessionId: v.optional(v.id("sessions")),
+    authorizedBy: v.optional(v.id("passkeys")),
+    /** Options a phone link's session asked for: adding with them spends that session's one permission. */
+    phoneLink: v.optional(v.literal(true)),
     expiresAt: v.number(),
   }).index("by_challenge_hash", ["challengeHash"]),
 
@@ -71,6 +85,8 @@ export default defineSchema({
     createdAt: v.number(),
     expiresAt: v.number(),
     revokedAt: v.optional(v.number()),
+    /** Present on a session a phone link opened (`keychain:openPhoneLink`): it may add one passkey until then. */
+    addsPasskey: v.optional(v.object({ authorizedBy: v.id("passkeys"), until: v.number() })),
   }).index("by_token_hash", ["tokenHash"]).index("by_account", ["accountId"]),
 
   /**
@@ -99,6 +115,8 @@ export default defineSchema({
   signInRequests: defineTable({
     claimSecretHash: v.string(),
     approvedAccountId: v.optional(v.id("accounts")),
+    /** The passkey that opened this request as a phone link: the session claimed with it may add one passkey. */
+    addsPasskeyAuthorizedBy: v.optional(v.id("passkeys")),
     claimedAt: v.optional(v.number()),
     expiresAt: v.number(),
     /**

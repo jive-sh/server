@@ -1,23 +1,21 @@
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { ConvexError, v } from "convex/values";
-import { Effect, Result } from "effect";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
 import { allowedOrigins } from "./model/androidApps";
+import { relyingParty, run } from "./model/ceremony";
 import { usernameFor } from "./model/naming";
-import { insertAccountSession, resolveAndExtendSession } from "./model/sessions";
+import { insertAccountSession, resolveAndExtendSession, resolveSession } from "./model/sessions";
 import { approveSignInRequest } from "./model/signInRequests";
 import { ensureAccountKey } from "./ssh";
+import { challengePurpose } from "./schema";
 import { SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
 import {
   authenticationOptions,
   registrationOptions as creationOptions,
-  relyingPartyOf,
   verifyAuthentication,
   verifyRegistration,
-  type CeremonyFailed,
-  type WebsiteDomainMissing,
 } from "./model/webAuthn";
 
 /**
@@ -34,16 +32,8 @@ import {
 const CHALLENGE_MS = 5 * 60 * 1000;
 
 const sessionOpened = v.object({ sessionToken: v.string(), expiresAt: v.number(), username: v.string() });
-const challengePurpose = v.union(v.literal("registration"), v.literal("signIn"), v.literal("addPasskey"));
-
-/** Runs a model effect, turning a failed ceremony into a ConvexError whose message the page shows. */
-async function run<A>(effect: Effect.Effect<A, CeremonyFailed | WebsiteDomainMissing>): Promise<A> {
-  const result = await Effect.runPromise(Effect.result(effect));
-  if (Result.isSuccess(result)) return result.success;
-  throw result.failure._tag === "CeremonyFailed" ? new ConvexError(result.failure.message) : new Error(result.failure.message);
-}
-
-const relyingParty = () => run(relyingPartyOf(process.env.WEBSITE_DOMAIN));
+const SESSION_ENDED = "Sign in again: this session has expired or was signed out.";
+const ADDING_TAKES_A_PASSKEY = "Adding a passkey takes one this account already has. On a computer that has one, show a new code with Add a phone, and scan it.";
 
 export const registrationOptions = action({
   args: {},
@@ -141,9 +131,10 @@ export const signIn = action({
 });
 
 /**
- * Options for adding a passkey to the signed-in account, such as one on a phone whose platform does not sync the
- * account's existing passkey (an iCloud Keychain passkey and an Android phone). The new passkey gets the account's
- * own WebAuthn user handle, and the account's passkeys are excluded, so an authenticator holding one adds nothing.
+ * Options for adding a passkey on a phone whose platform does not sync the account's existing passkey (an iCloud Keychain
+ * passkey and an Android phone). Only a session a phone link opened gets them, for one passkey (`keychain:openPhoneLink`);
+ * any other session adds one through `keychain:authorizeAddPasskey`. The new passkey gets the account's own WebAuthn user
+ * handle, and the account's passkeys are excluded, so an authenticator holding one adds nothing.
  */
 export const addPasskeyOptions = action({
   args: { sessionToken: v.string() },
@@ -151,9 +142,18 @@ export const addPasskeyOptions = action({
   handler: async (ctx, { sessionToken }) => {
     const party = await relyingParty();
     const account = await ctx.runMutation(internal.auth.accountOfSession, { sessionToken });
-    if (account === null) throw new ConvexError("Sign in again: this session has expired or was signed out.");
+    if (account === null) throw new ConvexError(SESSION_ENDED);
+    const authorization = await ctx.runQuery(internal.keychain.phoneLinkAuthorization, { sessionToken });
+    if (authorization === null) throw new ConvexError(ADDING_TAKES_A_PASSKEY);
     const challenge = mintSecret("");
-    await ctx.runMutation(internal.auth.storeChallenge, { challengeHash: await sha256Hex(challenge), purpose: "addPasskey", accountId: account.accountId });
+    await ctx.runMutation(internal.auth.storeChallenge, {
+      challengeHash: await sha256Hex(challenge),
+      purpose: "addPasskey",
+      accountId: account.accountId,
+      sessionId: account.sessionId,
+      authorizedBy: authorization.authorizedBy,
+      phoneLink: true,
+    });
     return {
       options: await run(creationOptions({
         relyingParty: party,
@@ -166,20 +166,24 @@ export const addPasskeyOptions = action({
   },
 });
 
-/** Records the passkey the authenticator made for `addPasskeyOptions`, on the account that asked for it. */
+/**
+ * Records the passkey the authenticator made for `addPasskeyOptions` or `keychain:authorizeAddPasskey`, on the account
+ * of the session those options were issued to.
+ */
 export const addPasskey = action({
   args: { sessionToken: v.string(), challenge: v.string(), response: v.any() },
   returns: v.null(),
   handler: async (ctx, { sessionToken, challenge, response }) => {
     const party = await relyingParty();
-    const spent = await ctx.runMutation(internal.auth.spendChallenge, { challengeHash: await sha256Hex(challenge), purpose: "addPasskey" });
-    if (spent === null || spent.accountId === undefined) throw new ConvexError("This passkey prompt expired. Try again.");
     const account = await ctx.runMutation(internal.auth.accountOfSession, { sessionToken });
-    // The options were issued to one account; a different or ended session cannot spend them.
-    if (account === null || account.accountId !== spent.accountId) throw new ConvexError("Sign in again: this session has expired or was signed out.");
+    if (account === null) throw new ConvexError(SESSION_ENDED);
+    const spent = await ctx.runMutation(internal.auth.spendChallenge, { challengeHash: await sha256Hex(challenge), purpose: "addPasskey" });
+    if (spent === null || spent.authorizedBy === undefined) throw new ConvexError("This passkey prompt expired. Try again.");
+    // The options were issued to one session; another, of any account, cannot spend them.
+    if (account.accountId !== spent.accountId || account.sessionId !== spent.sessionId) throw new ConvexError(SESSION_ENDED);
     const expectedOrigins = await run(allowedOrigins({ relyingParty: party, response }));
     const passkey = await run(verifyRegistration({ relyingParty: party, expectedOrigins, challenge, response: response as RegistrationResponseJSON }));
-    await ctx.runMutation(internal.auth.attachPasskey, { accountId: account.accountId, ...passkey });
+    await ctx.runMutation(internal.auth.attachPasskey, { sessionToken, authorizedBy: spent.authorizedBy, phoneLink: spent.phoneLink === true, ...passkey });
     return null;
   },
 });
@@ -189,6 +193,7 @@ export const accountOfSession = internalMutation({
   args: { sessionToken: v.string() },
   returns: v.union(v.null(), v.object({
     accountId: v.id("accounts"),
+    sessionId: v.id("sessions"),
     username: v.string(),
     webAuthnUserId: v.string(),
     credentialIds: v.array(v.string()),
@@ -196,16 +201,29 @@ export const accountOfSession = internalMutation({
   handler: async (ctx, { sessionToken }) => {
     const session = await resolveAndExtendSession(ctx.db, sessionToken);
     const account = session === null ? null : await ctx.db.get(session.accountId);
-    if (account === null) return null;
+    if (session === null || account === null) return null;
     const passkeys = await ctx.db.query("passkeys").withIndex("by_account", (q) => q.eq("accountId", account._id)).collect();
-    return { accountId: account._id, username: account.username, webAuthnUserId: account.webAuthnUserId, credentialIds: passkeys.map((row) => row.credentialId) };
+    return { accountId: account._id, sessionId: session._id, username: account.username, webAuthnUserId: account.webAuthnUserId, credentialIds: passkeys.map((row) => row.credentialId) };
   },
 });
 
+/**
+ * Adds the passkey, once the session and the passkey that authorized it are checked again in the transaction that adds
+ * it. A phone link's session spends its one permission here, so options it asked for twice add one passkey.
+ */
 export const attachPasskey = internalMutation({
-  args: { accountId: v.id("accounts"), credentialId: v.string(), publicKey: v.string() },
+  args: { sessionToken: v.string(), authorizedBy: v.id("passkeys"), phoneLink: v.boolean(), credentialId: v.string(), publicKey: v.string() },
   returns: v.null(),
-  handler: async (ctx, { accountId, credentialId, publicKey }) => {
+  handler: async (ctx, { sessionToken, authorizedBy, phoneLink, credentialId, publicKey }) => {
+    const session = await resolveSession(ctx.db, sessionToken);
+    if (session === null) throw new ConvexError(SESSION_ENDED);
+    const accountId = session.accountId;
+    const authorizing = await ctx.db.get(authorizedBy);
+    if (authorizing === null || authorizing.accountId !== accountId) throw new ConvexError(ADDING_TAKES_A_PASSKEY);
+    if (phoneLink) {
+      if (session.addsPasskey === undefined || session.addsPasskey.until <= Date.now()) throw new ConvexError(ADDING_TAKES_A_PASSKEY);
+      await ctx.db.patch(session._id, { addsPasskey: undefined });
+    }
     if (await ctx.db.query("passkeys").withIndex("by_credential_id", (q) => q.eq("credentialId", credentialId)).first() !== null) {
       throw new ConvexError("That passkey is already registered.");
     }
@@ -227,6 +245,9 @@ export const storeChallenge = internalMutation({
     purpose: challengePurpose,
     registration: v.optional(v.object({ webAuthnUserId: v.string(), username: v.string() })),
     accountId: v.optional(v.id("accounts")),
+    sessionId: v.optional(v.id("sessions")),
+    authorizedBy: v.optional(v.id("passkeys")),
+    phoneLink: v.optional(v.literal(true)),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -255,6 +276,9 @@ export const spendChallenge = internalMutation({
   returns: v.union(v.null(), v.object({
     registration: v.optional(v.object({ webAuthnUserId: v.string(), username: v.string() })),
     accountId: v.optional(v.id("accounts")),
+    sessionId: v.optional(v.id("sessions")),
+    authorizedBy: v.optional(v.id("passkeys")),
+    phoneLink: v.optional(v.literal(true)),
   })),
   handler: async (ctx, { challengeHash, purpose }) => {
     const challenge = await ctx.db.query("webAuthnChallenges").withIndex("by_challenge_hash", (q) => q.eq("challengeHash", challengeHash)).unique();
@@ -264,6 +288,9 @@ export const spendChallenge = internalMutation({
     return {
       ...(challenge.registration === undefined ? {} : { registration: challenge.registration }),
       ...(challenge.accountId === undefined ? {} : { accountId: challenge.accountId }),
+      ...(challenge.sessionId === undefined ? {} : { sessionId: challenge.sessionId }),
+      ...(challenge.authorizedBy === undefined ? {} : { authorizedBy: challenge.authorizedBy }),
+      ...(challenge.phoneLink === undefined ? {} : { phoneLink: challenge.phoneLink }),
     };
   },
 });

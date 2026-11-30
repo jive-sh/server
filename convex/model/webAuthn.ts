@@ -101,16 +101,20 @@ export function verifyRegistration(input: {
   });
 }
 
-/** Options for signing in. No credential list: the authenticator offers whatever passkeys it holds for `jive.sh`. */
+/**
+ * Options for an assertion. Signing in lists no credentials, so the authenticator offers whatever passkeys it holds for
+ * `jive.sh`; authorizing a change to an account lists that account's.
+ */
 export function authenticationOptions(input: {
   readonly relyingParty: RelyingParty;
   readonly challenge: string;
+  readonly allowCredentialIds?: ReadonlyArray<string>;
 }): Effect.Effect<PublicKeyCredentialRequestOptionsJSON> {
   return Effect.map(
     Effect.promise(() => generateAuthenticationOptions({
       rpID: input.relyingParty.id,
       challenge: fromBase64Url(input.challenge),
-      allowCredentials: [],
+      allowCredentials: (input.allowCredentialIds ?? []).map((id) => ({ id })),
       userVerification: "required",
     })),
     // The library sets `extensions: undefined`, which Convex's return validation refuses; JSON drops it anyway.

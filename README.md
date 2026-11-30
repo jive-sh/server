@@ -33,8 +33,8 @@ token.
 **A person's session lasts a day after its last use** (Alex, 2026-11-06: "Let's do session length of a day and then
 the each use you talked about extends the expiry to a day after that moment of use"). It ends a day after sign-in, and
 every mutation or action that acts with it moves its end to a day after that call: each `ssh:sign` (every commit
-signature, push and SSH login through jive's agent), `auth:addPasskeyOptions`, `auth:addPasskey` and
-`approvalDevices:enable` and `:disable`. They start with `resolveAndExtendSession` (`convex/model/sessions.ts`).
+signature, push and SSH login through jive's agent), `auth:addPasskeyOptions`, `auth:addPasskey`, the `keychain:*` calls
+and `approvalDevices:enable` and `:disable`. They start with `resolveAndExtendSession` (`convex/model/sessions.ts`).
 Queries (`ssh:publicKey`, `accounts:me`, `approvalDevices:list`) cannot write in Convex, so they check the session
 without moving its end. There is no upper limit: a session used at least once a day never ends, until it is signed
 out. The end a client got at sign-in goes stale with the first use, so `accounts:me` returns the current one as
@@ -55,12 +55,24 @@ its account and passkey.
 | --- | --- | --- |
 | `auth:registrationOptions`, `auth:register` | actions | Create an account (handle derived from a random WebAuthn user id) and its passkey; opens a session |
 | `auth:signInOptions`, `auth:signIn` | actions | Usernameless sign-in with any registered passkey; opens a session |
-| `auth:addPasskeyOptions`, `auth:addPasskey` | actions | Add a passkey to the signed-in account, with its own WebAuthn user handle, its existing passkeys excluded (a phone whose platform does not sync the account's passkey) |
+| `auth:addPasskeyOptions` | action | The options of a new passkey, for a session a phone link opened (a phone whose platform does not sync the account's passkey): the account's own WebAuthn user handle, its existing passkeys excluded |
+| `keychain:addPasskeyChallenge`, `keychain:authorizeAddPasskey` | actions | The same options for any other session, once an existing passkey answered an assertion for it |
+| `auth:addPasskey` | action | Record the passkey made for either's options |
+| `keychain:phoneLinkChallenge`, `keychain:openPhoneLink` | actions | Open a phone link, once an existing passkey answered an assertion for it: an approved request whose session may add one passkey |
 | `accounts:me` | query | The session's account and passkeys, and when the session ends (`sessionExpiresAt`), or null |
 | `sessions:signOut` | mutation | Revokes the presented session |
 | `signInRequests:open`, `:describe`, `:claim`, `:addCaller` | action, query, action, action | Sign a program in (below) |
 | `POST <site>/sign-in-requests` | HTTP action | Open a sign-in request for a machine, signed with the machine's key (below) |
 | `approvalDevices:enable`, `:disable`, `:list` | mutation, mutation, query | Turn phone approval on or off for a phone's Expo push token, and list the account's phones (below) |
+
+**Changing which passkeys open an account takes a passkey it already has** (`convex/keychain.ts`). A session alone changes
+none: each change takes an assertion by one of the account's own passkeys over a challenge issued to that session for that
+one change, which the answer spends. The mutation that makes the change checks the session and that passkey again.
+Adding one on this device: `keychain:addPasskeyChallenge`, the assertion, `keychain:authorizeAddPasskey` (whose options
+hold a challenge only that caller learns), then `auth:addPasskey`. Adding one on a phone that has none: the computer's
+passkey opens a link with `keychain:phoneLinkChallenge` and `keychain:openPhoneLink`, the phone claims its session with
+the link's secret, and that session adds one passkey within ten minutes (`auth:addPasskeyOptions`, `auth:addPasskey`).
+`test/keychain.test.ts` and `test/phone-approval.test.ts` hold every step to that.
 
 **A program signs in through a sign-in request**, since it holds no passkey: it calls `signInRequests:open` and keeps
 the claim secret; the person opens the `loginUrl` it returns (`https://jive.sh/login?request=<id>`) and signs in or

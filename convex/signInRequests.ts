@@ -258,6 +258,9 @@ export const claim = action({
   },
 });
 
+/** How long the session a phone link opened may add its passkey: as long as the link itself could be claimed. */
+const ADD_PASSKEY_MS = SIGN_IN_REQUEST_MS;
+
 /** Marks the request claimed and opens the program's session in one transaction, so a request yields one session. */
 export const claimWithToken = internalMutation({
   args: { requestId: v.string(), claimSecretHash: v.string(), tokenHash: v.string() },
@@ -277,7 +280,12 @@ export const claimWithToken = internalMutation({
     // The account is read again at claim time: one deleted since approving gets no session.
     if (await ctx.db.get(request.approvedAccountId) === null) return { status: "gone" } as const;
     await ctx.db.patch(request._id, { claimedAt: now });
-    const { expiresAt } = await insertAccountSession(ctx.db, { accountId: request.approvedAccountId, tokenHash, origin: "signInRequest" });
+    const { expiresAt } = await insertAccountSession(ctx.db, {
+      accountId: request.approvedAccountId,
+      tokenHash,
+      origin: "signInRequest",
+      ...(request.addsPasskeyAuthorizedBy === undefined ? {} : { addsPasskey: { authorizedBy: request.addsPasskeyAuthorizedBy, until: now + ADD_PASSKEY_MS } }),
+    });
     return { status: "approved", expiresAt } as const;
   },
 });

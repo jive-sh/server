@@ -28,10 +28,12 @@ export async function insertAccountSession(db: DatabaseWriter, input: {
   readonly accountId: Id<"accounts">;
   readonly tokenHash: string;
   readonly origin: Doc<"sessions">["origin"];
+  /** Only for a session a phone link opened: what lets it add one passkey. */
+  readonly addsPasskey?: NonNullable<Doc<"sessions">["addsPasskey"]>;
 }): Promise<{ readonly expiresAt: number }> {
   const now = Date.now();
   const expiresAt = now + SESSION_MS;
-  await db.insert("sessions", { accountId: input.accountId, tokenHash: input.tokenHash, origin: input.origin, createdAt: now, expiresAt });
+  await db.insert("sessions", { ...input, createdAt: now, expiresAt });
   return { expiresAt };
 }
 
