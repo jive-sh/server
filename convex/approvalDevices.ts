@@ -5,7 +5,7 @@ import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, mutation, query, type DatabaseWriter } from "./_generated/server";
 import { resolveAndExtendSession, resolveSession } from "./model/sessions";
-import { describeMachine, isUnidentifiedMachine, signInRequestNotification } from "./model/signInRequests";
+import { describeMachine, jiveVersionOf, signInRequestNotification } from "./model/signInRequests";
 
 /**
  * Phone approval (Alex, 2026-11-01: "once an account is registered someone can enable phone approval such that
@@ -91,19 +91,13 @@ export const pushTargets = internalQuery({
   args: { accountId: v.id("accounts"), requestId: v.id("signInRequests") },
   returns: v.object({ title: v.string(), body: v.string(), expoPushTokens: v.array(v.string()) }),
   handler: async (ctx, { accountId, requestId }) => {
-    const account = await ctx.db.get(accountId);
     const request = await ctx.db.get(requestId);
     const devices = await ctx.db.query("approvalDevices").withIndex("by_account", (q) => q.eq("accountId", accountId)).collect();
     const maybeMachine = request?.machine === undefined ? undefined : await describeMachine(ctx.db, { accountId, machine: request.machine });
     const { title, body } = signInRequestNotification({
-      username: account?.username ?? "",
-      callers: request?.callers ?? [],
-      maybeMachine,
-      maybeIpAddress: request?.ipAddress,
+      maybeJiveVersion: request === null ? undefined : jiveVersionOf(request),
+      maybeDeviceName: maybeMachine?.name,
       maybeLocation: request?.location,
-      maybeUnidentified: request !== null && isUnidentifiedMachine(request)
-        ? (request.previousSignInAt === undefined ? {} : { previousSignInAt: request.previousSignInAt })
-        : undefined,
     });
     return { title, body, expoPushTokens: devices.map((row) => row.expoPushToken) };
   },

@@ -101,10 +101,9 @@ A machine is one of the account's linked devices (below), keyed by its public ke
 machine" (`trustedMachineName` on `auth:signIn` or `auth:register`) trusts the machine under that nickname, which
 starts as the operating system's name. Trust is a label only: every sign-in still needs a passkey. Its job is to make a
 fake machine stand out (Alex, 2026-11-28: "if it shows up as not trusted then it'll immediately be sus"), so
-`describe`, the page and the phone show:
+`describe` and the page show:
 - the machine's nickname, or its OS name until it is trusted;
-- ✓ trusted or ⚠ untrusted, never a color alone; an untrusted machine's notification is titled "⚠ Sign in from an
-  untrusted machine?";
+- ✓ trusted or ⚠ untrusted, never a color alone;
 - the key's name: three words from the SHA-256 of its public key (`machineKeyNameOf` in `convex/model/naming.ts`), so a
   machine that copies a trusted machine's nickname still shows another key name. Trust follows the whole key, so a key
   made to match a name still shows as untrusted;
@@ -179,11 +178,9 @@ code and coordinates rounded to a tenth of a degree (about 11 km); the ISP and p
 A failed or slow lookup leaves the location out. `IP_LOCATION_URL` points tests at a fake. `open` without a machine stays for the Jive app and for jive 0.12 and older.
 
 **A request from jive 0.12 or older names no machine and no address**: it comes through `signInRequests:open`, a
-plain action, which Convex gives no client address. So the phone is told plainly: "⚠ Sign in from an unknown machine?",
-"An old version of jive, on a machine Jive can't identify, asks to sign in as <handle>. It last signed in on <when>.
-Upgrade jive on that machine (jive upgrade) to see its name and where it is." `<when>` is when the session that
-program named was opened (`previousSignInAt`), the one clue the server has to which machine it is; `describe` returns
-it as `unidentifiedMachine`. The Jive app's own requests name no session and get no such warning.
+plain action, which Convex gives no client address. When the session that program named was opened (`previousSignInAt`)
+is the one clue the server has to which machine it is; `describe` returns it as `unidentifiedMachine`. The Jive app's own
+requests name no session and get no such warning.
 
 **Phone approval.** Alex (2026-11-01): "once an account is registered someone can enable phone approval such that
 authn requests from cli will come to a signed in phone and if i approve on my phone then the session token will be
@@ -192,8 +189,8 @@ granted to the requestor". The Jive app on a phone, signed in with the account's
 off. A program names the account by passing its last session token,
 expired or not, as `signInRequests:open({ previousSessionToken })`; a revoked or unknown token names nobody. `open`
 then pushes the request to that account's phones through Expo's push service (`approvalDevices:pushSignInRequest`,
-scheduled from the same transaction), with a sentence naming the programs, the machine, its trust label and its address
-(`signInRequestSentence`), and answers `approvalDevices`, how many phones it pushes to. Tapping the
+scheduled from the same transaction), titled "Approve Sign-In?" with three lines, `jive version:`, `device:` and
+`location:` (`signInRequestNotification`), and answers `approvalDevices`, how many phones it pushes to. Tapping the
 notification opens the request in the app, whose passkey ceremony approves it through `auth:signIn`, exactly as the
 web page does, and the program's `claim` gets its session. The website keeps working for the same request. A handle
 (`jive login --account <handle>`) was rejected as the way to name the account: anyone knowing it could send that

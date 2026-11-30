@@ -115,7 +115,7 @@ describe("a program signing in through a sign-in request", () => {
     expect(request.loginUrl).toBe(`https://jive.sh/login?request=${request.requestId}`);
     expect(request.claimSecret).toStartWith("jive_claim_");
     expect(await client.query(api.signInRequests.describe, { requestId: request.requestId }))
-      .toEqual({ status: "pending", callers: [] });
+      .toEqual({ status: "pending", callers: [], requestedAt: expect.any(Number) as unknown as number });
     expect(Object.keys(request).sort()).toEqual(["approvalDevices", "claimSecret", "expiresAt", "loginUrl", "requestId"]);
     expect(request.approvalDevices).toBe(0);
     expect(await client.action(api.signInRequests.claim, { requestId: request.requestId, claimSecret: request.claimSecret }))

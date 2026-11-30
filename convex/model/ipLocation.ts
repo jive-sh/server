@@ -62,9 +62,3 @@ export async function coarseLocationOf(ipAddress: string): Promise<CoarseLocatio
     Effect.orElseSucceed(() => undefined),
   ));
 }
-
-/** `Toronto, Ontario, CA`: what a person reads for a location. */
-export const placeNameOf = (location: CoarseLocation): string | undefined => {
-  const parts = [location.city, location.region, location.countryCode].filter((part): part is string => part !== undefined);
-  return parts.length === 0 ? undefined : parts.join(", ");
-};

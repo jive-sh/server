@@ -15,6 +15,7 @@ const OpenForMachineBody = Schema.Struct({
   machine: Schema.Struct({ publicKey: Schema.String, osName: Schema.String, keyStorage: Schema.String }),
   signedAt: Schema.Number,
   signature: Schema.String,
+  jiveVersion: Schema.optionalKey(Schema.String),
   callers: Schema.Array(Schema.Struct({ programs: Schema.Array(Schema.String) })),
 });
 const decodeBody = Schema.decodeUnknownOption(OpenForMachineBody);
@@ -101,6 +102,7 @@ http.route({
       machine: body.machine,
       signedAt: body.signedAt,
       signature: body.signature,
+      ...(body.jiveVersion === undefined ? {} : { jiveVersion: body.jiveVersion }),
       callers: body.callers.map(({ programs }) => ({ programs: [...programs] })),
       ...(ipAddress === undefined ? {} : { ipAddress }),
     });

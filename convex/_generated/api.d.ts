@@ -441,6 +441,7 @@ export declare const api: {
       null | {
         callers: Array<{ programs: Array<string> }>;
         ipAddress?: string;
+        jiveVersion?: string;
         location?: {
           city?: string;
           countryCode?: string;
@@ -455,6 +456,7 @@ export declare const api: {
           osName: string;
           trusted: boolean;
         };
+        requestedAt: number;
         status: "pending" | "approved";
         unidentifiedMachine?: { previousSignInAt?: number };
       }
@@ -1108,6 +1110,7 @@ export declare const internal: {
       {
         callers: Array<{ programs: Array<string> }>;
         ipAddress?: string;
+        jiveVersion?: string;
         machine: { keyStorage: string; osName: string; publicKey: string };
         previousSessionToken?: string;
         signature: string;
@@ -1132,6 +1135,7 @@ export declare const internal: {
         callers?: Array<{ programs: Array<string> }>;
         claimSecretHash: string;
         ipAddress?: string;
+        jiveVersion?: string;
         location?: {
           city?: string;
           countryCode?: string;

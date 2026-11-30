@@ -1,7 +1,7 @@
 import { ConvexError } from "convex/values";
 import type { Id } from "../_generated/dataModel";
 import type { DatabaseReader, MutationCtx } from "../_generated/server";
-import { placeNameOf, type CoarseLocation } from "./ipLocation";
+import type { CoarseLocation } from "./ipLocation";
 import { changeEvent, eventOfRequest, recordEvent } from "./deviceEvents";
 import { deviceWithKey, insertDevice, nameOf } from "./linkedDevices";
 import { nicknameOf } from "./machines";
@@ -94,41 +94,18 @@ async function recordApprovedMachine(ctx: MutationCtx, input: {
 }
 
 /**
- * What a phone shows for a sign-in request: who asks, from which machine, whether the account trusts it, and from
- * where. Trust is a label whose job is to make a fake machine stand out (Alex, 2026-11-28: "if it shows up as not
- * trusted then it'll immediately be sus"), so an untrusted machine is named so in the title as well as the text, with
- * ⚠ against a trusted machine's ✓, never a color alone. `callers` are the request's callers, each its program names
- * with the direct caller last; the two nearest the request are named (`agenticloud-connect › jive login`).
+ * What a phone shows for a sign-in request, as Alex wrote it (2026-11-30). Whose account it is, the programs, the trust
+ * mark, the address and the time are on the approval page. What the machine says of itself stays on its own line.
  */
 export function signInRequestNotification(input: {
-  readonly username: string;
-  /**
-   * A program's request naming no machine (jive 0.12 or older), with when that machine last signed in when known.
-   * Absent for a request that names its machine.
-   */
-  readonly maybeUnidentified: { readonly previousSignInAt?: number } | undefined;
-  readonly callers: ReadonlyArray<{ readonly programs: ReadonlyArray<string> }>;
-  readonly maybeMachine: { readonly name: string; readonly trusted: boolean; readonly keyName?: string } | undefined;
-  readonly maybeIpAddress: string | undefined;
+  readonly maybeJiveVersion: string | undefined;
+  readonly maybeDeviceName: string | undefined;
   readonly maybeLocation: CoarseLocation | undefined;
 }): { readonly title: string; readonly body: string } {
-  if (input.maybeUnidentified !== undefined) {
-    const lastSignedIn = input.maybeUnidentified.previousSignInAt === undefined ? "" : ` It last signed in on ${dayOf(input.maybeUnidentified.previousSignInAt)}.`;
-    return {
-      title: "⚠ Sign in from an unknown machine?",
-      body: `An old version of jive, on a machine Jive can't identify, asks to sign in as ${input.username}.${lastSignedIn} Upgrade jive on that machine (jive upgrade) to see its name and where it is.`,
-    };
-  }
-  const askers = input.callers.map(({ programs }) => programs.slice(-2).join(" › ")).filter((asker) => asker !== "");
-  const who = askers.length === 0 ? "A program" : askers.join(" and ");
-  const machine = input.maybeMachine;
-  const keyPart = machine?.keyName === undefined ? "" : ` (key ${machine.keyName})`;
-  const on = machine === undefined ? "" : ` on ${machine.trusted ? "✓ trusted" : "⚠ untrusted"} machine "${machine.name}"${keyPart}`;
-  const place = input.maybeLocation === undefined ? undefined : placeNameOf(input.maybeLocation);
-  const address = input.maybeIpAddress === undefined ? "" : place === undefined ? ` from ${input.maybeIpAddress}` : ` from ${place} (${input.maybeIpAddress})`;
+  const shown = (value: string | undefined): string => value?.replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, " ").trim() || "unknown";
   return {
-    title: machine !== undefined && !machine.trusted ? "⚠ Sign in from an untrusted machine?" : "Sign in to Jive?",
-    body: `${who}${on}${address} asks to sign in as ${input.username}. Tap to approve with your passkey.`,
+    title: "Approve Sign-In?",
+    body: `jive version: ${shown(input.maybeJiveVersion)}\ndevice: ${shown(input.maybeDeviceName)}\nlocation: ${shown(input.maybeLocation?.city)}`,
   };
 }
 
@@ -151,13 +128,13 @@ export async function describeMachine(db: DatabaseReader, input: {
   };
 }
 
-/** `26 Nov 2026, 14:02 UTC`: a day a person can match against when they last signed a machine in. */
-const dayOf = (epochMs: number): string =>
-  `${new Date(epochMs).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "UTC" })} UTC`;
-
 /**
  * A program's request that names no machine: opened through `signInRequests:open` with the program's last session, as
  * jive 0.12 and older do. The Jive app's own requests name no session, so they are not this.
  */
 export const isUnidentifiedMachine = (request: { readonly machine?: unknown; readonly forAccountId?: unknown }): boolean =>
   request.machine === undefined && request.forAccountId !== undefined;
+
+/** The version of jive that made the request; undefined when it doesn't say. Only 0.12 and older name no machine. */
+export const jiveVersionOf = (request: { readonly machine?: unknown; readonly forAccountId?: unknown; readonly jiveVersion?: string }): string | undefined =>
+  isUnidentifiedMachine(request) ? "0.12 or older" : request.jiveVersion;

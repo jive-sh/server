@@ -473,6 +473,7 @@ export type DataModel = {
       expiresAt: number;
       forAccountId?: Id<"accounts">;
       ipAddress?: string;
+      jiveVersion?: string;
       location?: {
         city?: string;
         countryCode?: string;
@@ -504,6 +505,7 @@ export type DataModel = {
       | "expiresAt"
       | "forAccountId"
       | "ipAddress"
+      | "jiveVersion"
       | "location"
       | "location.city"
       | "location.countryCode"

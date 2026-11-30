@@ -149,7 +149,7 @@ describe("phone approval of a program's sign-in", () => {
       priority: "high",
       channelId: "sign-in-requests",
     });
-    expect(push!.body).toContain(desktop.username);
+    expect(push!.body).not.toContain(desktop.username);
     expect(push!.ttl).toBeGreaterThan(500);
     expect(await client.action(api.signInRequests.claim, { requestId: request.requestId, claimSecret: request.claimSecret }))
       .toEqual({ status: "pending" });

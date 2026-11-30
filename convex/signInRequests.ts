@@ -9,7 +9,7 @@ import { machineKeyNameOf } from "./model/naming";
 import { changeEvent, expireRequestEvents, eventOfRequest, recordEvent } from "./model/deviceEvents";
 import { deviceWithKey, insertDevice, isUnnamedComputer, joinDevices } from "./model/linkedDevices";
 import { insertAccountSession } from "./model/sessions";
-import { SIGN_IN_REQUEST_MS, describeMachine, isUnidentifiedMachine } from "./model/signInRequests";
+import { SIGN_IN_REQUEST_MS, describeMachine, isUnidentifiedMachine, jiveVersionOf } from "./model/signInRequests";
 import { CLAIM_SECRET_PREFIX, SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
 import { relyingPartyOf } from "./model/webAuthn";
 
@@ -78,11 +78,12 @@ export const store = internalMutation({
     previousSessionTokenHash: v.optional(v.string()),
     machine: v.optional(storedMachine),
     callers: v.optional(v.array(caller)),
+    jiveVersion: v.optional(v.string()),
     ipAddress: v.optional(v.string()),
     location: v.optional(location),
   },
   returns: v.object({ requestId: v.string(), expiresAt: v.number(), approvalDevices: v.number() }),
-  handler: async (ctx, { claimSecretHash, previousSessionTokenHash, machine, callers, ipAddress, location: where }) => {
+  handler: async (ctx, { claimSecretHash, previousSessionTokenHash, machine, callers, jiveVersion, ipAddress, location: where }) => {
     const expiresAt = Date.now() + SIGN_IN_REQUEST_MS;
     const maybePrevious = previousSessionTokenHash === undefined ? undefined : await previousSessionOf(ctx.db, previousSessionTokenHash);
     const maybeAccountId = maybePrevious?.accountId;
@@ -91,6 +92,7 @@ export const store = internalMutation({
       expiresAt,
       ...(machine === undefined ? {} : { machine }),
       ...(callers === undefined ? {} : { callers }),
+      ...(jiveVersion === undefined ? {} : { jiveVersion }),
       ...(ipAddress === undefined ? {} : { ipAddress }),
       ...(where === undefined ? {} : { location: where }),
       ...(maybePrevious === undefined ? {} : { forAccountId: maybePrevious.accountId, previousSignInAt: maybePrevious.createdAt }),
@@ -154,10 +156,11 @@ export const openForMachine = internalAction({
     signedAt: v.number(),
     signature: v.string(),
     callers: v.array(caller),
+    jiveVersion: v.optional(v.string()),
     ipAddress: v.optional(v.string()),
   },
   returns: v.union(v.object({ status: v.literal("opened"), request: opened }), v.object({ status: v.literal("refused"), reason: v.string() })),
-  handler: async (ctx, { previousSessionToken, machine: opener, signedAt, signature, callers, ipAddress }) => {
+  handler: async (ctx, { previousSessionToken, machine: opener, signedAt, signature, callers, jiveVersion, ipAddress }) => {
     if (Math.abs(Date.now() - signedAt) > OPEN_SIGNATURE_WINDOW_MS) {
       return { status: "refused", reason: "the machine's clock is more than 5 minutes from Jive's; set the clock right and try again" } as const;
     }
@@ -177,6 +180,7 @@ export const openForMachine = internalAction({
         keyName: await machineKeyNameOf(opener.publicKey),
       },
       callers: callers.slice(0, MAX_CALLERS).map(trimCaller),
+      ...(jiveVersion === undefined ? {} : { jiveVersion: jiveVersion.slice(0, 40) }),
       ...(ipAddress === undefined ? {} : { ipAddress }),
       ...(where === undefined ? {} : { location: where }),
     });
@@ -227,6 +231,10 @@ export const describe = query({
     /** Absent for a request with no machine key (the Jive app, jive 0.12 and older). */
     machine: v.optional(v.object({ name: v.string(), osName: v.string(), trusted: v.boolean(), keyStorage: v.string(), keyName: v.optional(v.string()) })),
     callers: v.array(caller),
+    /** When the request was made. */
+    requestedAt: v.number(),
+    /** The version of jive that made it; absent when it doesn't say. */
+    jiveVersion: v.optional(v.string()),
     ipAddress: v.optional(v.string()),
     location: v.optional(location),
     /**
@@ -239,11 +247,14 @@ export const describe = query({
     const id = ctx.db.normalizeId("signInRequests", requestId);
     const request = id === null ? null : await ctx.db.get(id);
     if (request === null || request.claimedAt !== undefined || request.expiresAt <= Date.now()) return null;
+    const jiveVersion = jiveVersionOf(request);
     const machineShown = request.machine === undefined ? undefined : await describeMachine(ctx.db, { accountId: request.forAccountId, machine: request.machine });
     return {
       status: request.approvedAccountId === undefined ? "pending" : "approved",
       ...(machineShown === undefined ? {} : { machine: machineShown }),
       callers: request.callers ?? [],
+      requestedAt: request._creationTime,
+      ...(jiveVersion === undefined ? {} : { jiveVersion }),
       ...(request.ipAddress === undefined ? {} : { ipAddress: request.ipAddress }),
       ...(request.location === undefined ? {} : { location: request.location }),
       ...(isUnidentifiedMachine(request) ? { unidentifiedMachine: request.previousSignInAt === undefined ? {} : { previousSignInAt: request.previousSignInAt } } : {}),

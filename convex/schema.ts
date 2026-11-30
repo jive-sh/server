@@ -208,6 +208,8 @@ export default defineSchema({
      * never command lines, which can hold secrets.
      */
     callers: v.optional(v.array(v.object({ programs: v.array(v.string()) }))),
+    /** The version of jive that opened it, as it says; absent from one that doesn't say. */
+    jiveVersion: v.optional(v.string()),
     /** The address the request was opened from, as Convex's edge reported it; absent when it reported none. */
     ipAddress: v.optional(v.string()),
     /** Roughly where `ipAddress` is (`model/ipLocation.ts`): city, region, country and coordinates to a tenth of a degree. */
