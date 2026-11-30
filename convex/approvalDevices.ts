@@ -26,7 +26,7 @@ import { describeMachine, jiveVersionOf, signInRequestNotification } from "./mod
 /** The Android notification channel the app creates for sign-in requests, so they ring at high importance. */
 export const SIGN_IN_REQUEST_CHANNEL = "sign-in-requests";
 
-const device = v.object({ expoPushToken: v.string(), label: v.string(), createdAt: v.number() });
+const device = v.object({ label: v.string(), createdAt: v.number() });
 
 async function callerOf(db: DatabaseWriter, sessionToken: string): Promise<Doc<"sessions">> {
   const session = await resolveAndExtendSession(db, sessionToken);
@@ -67,7 +67,7 @@ export const list = query({
     const session = await resolveSession(ctx.db, sessionToken);
     if (session === null) return null;
     const devices = await ctx.db.query("approvalDevices").withIndex("by_account", (q) => q.eq("accountId", session.accountId)).collect();
-    return devices.map(({ expoPushToken, label, createdAt }) => ({ expoPushToken, label, createdAt }));
+    return devices.map(({ label, createdAt }) => ({ label, createdAt }));
   },
 });
 

@@ -137,7 +137,7 @@ describe("phone approval of a program's sign-in", () => {
     const token = expoPushToken();
     await client.mutation(api.approvalDevices.enable, { sessionToken: phone.sessionToken, expoPushToken: token, label: "Pixel 9" });
     expect(await client.query(api.approvalDevices.list, { sessionToken: desktop.sessionToken }))
-      .toMatchObject([{ expoPushToken: token, label: "Pixel 9" }]);
+      .toEqual([{ label: "Pixel 9", createdAt: expect.any(Number) as unknown as number }]);
 
     // The CLI's previous session, here the desktop's: what `jive login` keeps on disk after it expires.
     const request = await client.action(api.signInRequests.open, { previousSessionToken: desktop.sessionToken });
@@ -196,7 +196,7 @@ describe("phone approval of a program's sign-in", () => {
       if (devices?.length === 1) break;
       await Bun.sleep(100);
     }
-    expect(await client.query(api.approvalDevices.list, { sessionToken: desktop.sessionToken })).toMatchObject([{ expoPushToken: kept }]);
+    expect(await client.query(api.approvalDevices.list, { sessionToken: desktop.sessionToken })).toMatchObject([{ label: "Kept" }]);
   }, TIMEOUT);
 
   test("enabling needs a live session and an Expo push token; disabling leaves other accounts' phones alone", async () => {

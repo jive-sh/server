@@ -1076,6 +1076,7 @@ describe("what is stored and handed out", () => {
       devices,
       await Promise.all(devices.map(({ deviceId }) => historyOf(account.sessionToken, deviceId))),
       await client.query(api.keychain.list, { sessionToken: account.sessionToken }),
+      await client.query(api.approvalDevices.list, { sessionToken: account.sessionToken }),
     ]);
     for (const hidden of [secret, await sha256Hex(secret), token, key.publicKey, account.sessionToken, await sha256Hex(account.sessionToken), machineSession, request.claimSecret, account.passkey.publicKey]) {
       expect(answers).not.toContain(hidden);

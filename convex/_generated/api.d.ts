@@ -56,7 +56,7 @@ export declare const api: {
       "query",
       "public",
       { sessionToken: string },
-      null | Array<{ createdAt: number; expoPushToken: string; label: string }>
+      null | Array<{ createdAt: number; label: string }>
     >;
   };
   auth: {
