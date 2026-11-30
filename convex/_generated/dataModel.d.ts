@@ -170,8 +170,17 @@ export type DataModel = {
   organizations: {
     document: {
       convexServer?:
-        | { hosting: "managed"; team: number; url: string }
-        | { hosting: "selfHosted"; url: string };
+        | {
+            codeRepositoryId?: Id<"codeRepositories">;
+            hosting: "managed";
+            team: number;
+            url: string;
+          }
+        | {
+            codeRepositoryId?: Id<"codeRepositories">;
+            hosting: "selfHosted";
+            url: string;
+          };
       createdByAccountId?: Id<"accounts">;
       githubOwner?: { id: string; login: string };
       name: string;
@@ -183,6 +192,7 @@ export type DataModel = {
       | "_creationTime"
       | "_id"
       | "convexServer"
+      | "convexServer.codeRepositoryId"
       | "convexServer.hosting"
       | "convexServer.team"
       | "convexServer.url"

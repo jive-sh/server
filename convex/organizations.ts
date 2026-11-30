@@ -1,8 +1,10 @@
 import { ConvexError, v } from "convex/values";
 import { components, internal } from "./_generated/api";
-import { action, internalMutation, internalQuery, query } from "./_generated/server";
-import { CONVEX_DEPLOYMENT_IMPLEMENTATION, convexServer, convexServerChoice, convexServerFor, ORGANIZATION_NAME, publicConvexServer, publicConvexServerOf } from "./model/convexServers";
+import type { Id } from "./_generated/dataModel";
+import { action, internalMutation, internalQuery, query, type DatabaseReader } from "./_generated/server";
+import { CONVEX_DEPLOYMENT_IMPLEMENTATION, convexServer, convexServerChoice, createManagedConvexServer, ORGANIZATION_NAME, publicConvexServer, publicConvexServerOf, type ConvexServer } from "./model/convexServers";
 import { currentMonthUsage, readCurrentMonthUsage } from "./model/convexDeploymentUsage";
+import { deployTargetOf } from "./model/deployTarget";
 import { NOT_THE_OWNER, organizationCallerOf } from "./model/organizationOwner";
 import { NOT_SIGNED_IN, resolveSession } from "./model/sessions";
 
@@ -55,10 +57,71 @@ export const create = action({
       throw new ConvexError("A self-hosted Convex server's address is an http or https URL.");
     }
     if (await ctx.runQuery(internal.organizations.isNameTaken, { name })) throw new ConvexError(`An organization named ${name} already exists.`);
-    const created = await convexServerFor({ organizationName: name, choice });
-    const organizationId = await ctx.runMutation(internal.organizations.insert, { name, convexServer: created.server, createdByAccountId: caller.accountId });
-    await ctx.runAction(components.accountKeys.convexServer.save, { organizationId, credential: created.credential });
-    return { name, convexServer: publicConvexServerOf(created.server) };
+    const created: ConvexServer = choice.hosting === "managed"
+      ? await createManagedConvexServer({ organizationName: name })
+      : { hosting: "selfHosted", url: choice.url };
+    const organizationId = await ctx.runMutation(internal.organizations.insert, { name, convexServer: created, createdByAccountId: caller.accountId });
+    if (choice.hosting === "selfHosted") await ctx.runAction(components.accountKeys.convexServer.save, { organizationId, credential: choice.adminKey });
+    return { name, convexServer: publicConvexServerOf(created) };
+  },
+});
+
+const deployTargetAnswer = v.union(
+  v.object({ status: v.literal("allowed"), convexServer }),
+  v.object({ status: v.literal("refused"), reason: v.string() }),
+);
+
+async function readDeployTarget(db: DatabaseReader, target: { readonly organizationId: Id<"organizations">; readonly codeRepositoryId: Id<"codeRepositories"> }) {
+  const organization = await db.get(target.organizationId);
+  const bound = organization?.convexServer?.codeRepositoryId;
+  return deployTargetOf({
+    organization,
+    repository: await db.get(target.codeRepositoryId),
+    boundRepository: bound === undefined ? null : await db.get(bound),
+  });
+}
+
+/** Whether this repository's deploy job may deploy to the organization's server (`model/deployTarget.ts`). Writes nothing. */
+export const deployTarget = internalQuery({
+  args: { organizationId: v.id("organizations"), codeRepositoryId: v.id("codeRepositories") },
+  returns: deployTargetAnswer,
+  handler: (ctx, target) => readDeployTarget(ctx.db, target),
+});
+
+/** Decides the same again, then binds the server to the repository: one mutation, so two first deploys can't both bind it. */
+export const bindConvexServer = internalMutation({
+  args: { organizationId: v.id("organizations"), codeRepositoryId: v.id("codeRepositories") },
+  returns: deployTargetAnswer,
+  handler: async (ctx, target) => {
+    const decided = await readDeployTarget(ctx.db, target);
+    if (decided.status === "refused") return decided;
+    const server = { ...decided.convexServer, codeRepositoryId: target.codeRepositoryId };
+    if (decided.convexServer.codeRepositoryId === undefined) await ctx.db.patch(target.organizationId, { convexServer: server });
+    return { status: "allowed" as const, convexServer: server };
+  },
+});
+
+/**
+ * Binds a registered organization's server to the repository its registration names, once that repository has joined.
+ * Throws when it is bound to any other: a deploy must not go on as if that were expected.
+ */
+export const bindConvexServerToRegistered = internalMutation({
+  args: { organizationId: v.id("organizations"), githubRepositoryId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { organizationId, githubRepositoryId }) => {
+    const organization = await ctx.db.get(organizationId);
+    if (organization === null || organization.convexServer === undefined) return null;
+    const repositories = await ctx.db.query("codeRepositories").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).collect();
+    const registered = repositories.find(({ repositoryId }) => repositoryId === githubRepositoryId);
+    const bound = organization.convexServer.codeRepositoryId;
+    const boundRepository = bound === undefined ? null : await ctx.db.get(bound);
+    if (bound !== undefined && (boundRepository?.repositoryId !== githubRepositoryId || boundRepository.organizationId !== organizationId)) {
+      throw new Error(`the Convex server of ${organization.name} is bound to a repository other than the one its registration names`);
+    }
+    if (bound === undefined && registered !== undefined) {
+      await ctx.db.patch(organizationId, { convexServer: { ...organization.convexServer, codeRepositoryId: registered._id } });
+    }
+    return null;
   },
 });
 

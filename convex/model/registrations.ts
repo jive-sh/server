@@ -28,6 +28,8 @@ export interface Registration {
   readonly npmConnectionFromDeploymentVariable: Option.Option<string>;
   /** Whether a deploy creates the organization's managed Convex server, in Jive's own team, when it has none (`model/convexServers.ts`). */
   readonly managedConvexServer: boolean;
+  /** GitHub's id of the one repository that deploys the organization's Convex server. */
+  readonly convexServerRepositoryId: string;
 }
 
 export const REGISTRATIONS: ReadonlyArray<Registration> = [
@@ -38,6 +40,8 @@ export const REGISTRATIONS: ReadonlyArray<Registration> = [
     resourceImplementations: { "convex-deployment": CONVEX_DEPLOYMENT_IMPLEMENTATION },
     npmConnectionFromDeploymentVariable: Option.none(),
     managedConvexServer: true,
+    // open-empires/open-empires-organization
+    convexServerRepositoryId: "1475377365",
   },
   {
     organizationName: "jive-sh",
@@ -46,5 +50,7 @@ export const REGISTRATIONS: ReadonlyArray<Registration> = [
     resourceImplementations: { "convex-deployment": CONVEX_DEPLOYMENT_IMPLEMENTATION },
     npmConnectionFromDeploymentVariable: Option.some("NPM_TOKEN"),
     managedConvexServer: true,
+    // jive-sh/jive-sh-organization
+    convexServerRepositoryId: "1477074706",
   },
 ];

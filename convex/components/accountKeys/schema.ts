@@ -19,8 +19,8 @@ export default defineSchema({
   }).index("by_account", ["accountId"]),
 
   /**
-   * The key that deploys to the organization's Convex server (`convexServer.ts`), sealed like a key: a managed
-   * server's deploy key or a self-hosted server's admin key. One per organization.
+   * The admin key of the organization's self-hosted Convex server (`convexServer.ts`), sealed like a key. One per
+   * organization; a managed server has none stored.
    */
   convexServerCredentials: defineTable({
     organizationId: v.string(),

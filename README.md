@@ -110,13 +110,14 @@ signed-in person, who chooses how its server is hosted (`convex/model/convexServ
 - `{ hosting: "managed" }`: Jive creates the server in its own Convex team (Alex, 2026-11-29: "for now the managed orgs
   can just be extra convex servers in the same team"), with the team access token this deployment holds
   (`CONVEX_TEAM_ACCESS_TOKEN`): a project whose slug is the organization's name (one already in the team is refused,
-  never adopted, so nobody can take over another project by naming an organization after it), its production deployment (region `aws-us-east-1`), and a deploy key with no expiry.
+  never adopted, so nobody can take over another project by naming an organization after it), and its production deployment (region `aws-us-east-1`).
 - `{ hosting: "selfHosted", url, adminKey }`: a Convex backend the person runs, at `url`, with its admin key.
 
 The organization records `convexServer`: `{ hosting: "managed", url, team }` (`team` is the id of the Convex team it was
 created in, read with Convex's `GET /token_details`) or `{ hosting: "selfHosted", url }`; `create` and `list` show
-`{ hosting, url }`. The key that deploys to it (the deploy key or the
-admin key) is sealed in `accountKeys` (`convexServer.ts`), never on the record. A name already taken, a name that isn't
+`{ hosting, url }`. A self-hosted server's admin key is sealed in
+`accountKeys` (`convexServer.ts`), never on the record; a managed server has no stored key. The record also names the one
+code repository that deploys to it (`convex/model/deployTarget.ts`). A name already taken, a name that isn't
 3 to 64 lowercase letters, digits and inner hyphens, or a self-hosted address that isn't an http or https URL is
 refused before anything is created in Convex. A created organization is bound to no GitHub account, so no repository
 joins it yet.
@@ -296,8 +297,11 @@ answers `ready`.
 server and the key that deploys to it. The instance is `{ name }`, the name of the organization the calling repository
 belongs to; any other name is refused, so a repository deploys only its own organization's server.
 `convex/model/convexDeploymentOrganization.ts`, the implementation `jive-resource-convex-deployment-organization`, reads
-the organization's `convexServer` and opens its sealed key, and answers `ready` with `outputs`
-`{ hosting: "managed", url, deployKey }` or `{ hosting: "selfHosted", url, adminKey }`. An organization with no server
+the organization's `convexServer` and answers `ready` with `outputs` `{ hosting: "managed", url, deployKey }`, a key
+minted for that deploy, expiring after an hour and never stored, or `{ hosting: "selfHosted", url, adminKey }`. Only a
+deploy job of Jive's shared pipeline on the default branch gets it, of the one repository the server is bound to: the
+one the organization's registration names, or else the first to provision it. All of that is decided before anything is
+bound or minted, and a key is never minted for this server's own project, whatever a row says. An organization with no server
 is refused, naming it. `organizations:create` configures this implementation for every organization it creates.
 
 The Management API calls are in `convex/model/convexManagementApi.ts`, the same requests jive-abstract-backend-convex's
@@ -379,7 +383,7 @@ The pipeline needs no change.
 `convex/schema.ts`: `accounts`, `passkeys`, `webAuthnChallenges`, `sessions`, `pipelineSessions`,
 `signInRequests`, `machines`, `organizations`, `connectionRequests`, `codeRepositories`, `resourceImplementations`. Other
 components hold the rest:
-- `accountKeys` holds SSH keys, npm connections, signing passkeys and each organization's Convex server key.
+- `accountKeys` holds SSH keys, npm connections, signing passkeys and each self-hosted Convex server's admin key.
 - The npm connector holds each provisioned package and its claims.
 
 Challenges, sign-in requests and pipeline sessions are deleted by a scheduled function when they expire.

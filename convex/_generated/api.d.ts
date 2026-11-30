@@ -512,6 +512,25 @@ export declare const internal: {
       string
     >;
   };
+  deployKeyRevocation: {
+    managedOrganizations: FunctionReference<
+      "query",
+      "internal",
+      {},
+      Array<{ name: string; organizationId: string }>
+    >;
+    run: FunctionReference<
+      "action",
+      "internal",
+      {},
+      {
+        deployments: number;
+        found: number;
+        stillListed: number;
+        storedKeysDeleted: number;
+      }
+    >;
+  };
   deploys: {
     afterDeploy: FunctionReference<
       "action",
@@ -521,33 +540,15 @@ export declare const internal: {
         accounts: number;
         convexServers: number;
         created: number;
-        evidence: Record<string, number>;
         npmConnections: number;
         repositories: number;
+        revocation: null | {
+          deployments: number;
+          found: number;
+          stillListed: number;
+          storedKeysDeleted: number;
+        };
       }
-    >;
-  };
-  evidence: {
-    convexDeploymentsRows: FunctionReference<"query", "internal", {}, number>;
-    rows: FunctionReference<
-      "query",
-      "internal",
-      {},
-      {
-        accountId: null | string;
-        organizations: Array<{
-          createdAt: number;
-          id: string;
-          name: string;
-          server: null | { team: null | number; url: string };
-        }>;
-      }
-    >;
-    verdicts: FunctionReference<
-      "action",
-      "internal",
-      {},
-      Record<string, number>
     >;
   };
   npmSessions: {
@@ -559,6 +560,36 @@ export declare const internal: {
     >;
   };
   organizations: {
+    bindConvexServer: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        codeRepositoryId: Id<"codeRepositories">;
+        organizationId: Id<"organizations">;
+      },
+      | {
+          convexServer:
+            | {
+                codeRepositoryId?: Id<"codeRepositories">;
+                hosting: "managed";
+                team: number;
+                url: string;
+              }
+            | {
+                codeRepositoryId?: Id<"codeRepositories">;
+                hosting: "selfHosted";
+                url: string;
+              };
+          status: "allowed";
+        }
+      | { reason: string; status: "refused" }
+    >;
+    bindConvexServerToRegistered: FunctionReference<
+      "mutation",
+      "internal",
+      { githubRepositoryId: string; organizationId: Id<"organizations"> },
+      null
+    >;
     caller: FunctionReference<
       "query",
       "internal",
@@ -573,18 +604,60 @@ export declare const internal: {
       { organizationId: Id<"organizations"> },
       null | {
         convexServer?:
-          | { hosting: "managed"; team: number; url: string }
-          | { hosting: "selfHosted"; url: string };
+          | {
+              codeRepositoryId?: Id<"codeRepositories">;
+              hosting: "managed";
+              team: number;
+              url: string;
+            }
+          | {
+              codeRepositoryId?: Id<"codeRepositories">;
+              hosting: "selfHosted";
+              url: string;
+            };
         name: string;
       }
+    >;
+    deployTarget: FunctionReference<
+      "query",
+      "internal",
+      {
+        codeRepositoryId: Id<"codeRepositories">;
+        organizationId: Id<"organizations">;
+      },
+      | {
+          convexServer:
+            | {
+                codeRepositoryId?: Id<"codeRepositories">;
+                hosting: "managed";
+                team: number;
+                url: string;
+              }
+            | {
+                codeRepositoryId?: Id<"codeRepositories">;
+                hosting: "selfHosted";
+                url: string;
+              };
+          status: "allowed";
+        }
+      | { reason: string; status: "refused" }
     >;
     insert: FunctionReference<
       "mutation",
       "internal",
       {
         convexServer:
-          | { hosting: "managed"; team: number; url: string }
-          | { hosting: "selfHosted"; url: string };
+          | {
+              codeRepositoryId?: Id<"codeRepositories">;
+              hosting: "managed";
+              team: number;
+              url: string;
+            }
+          | {
+              codeRepositoryId?: Id<"codeRepositories">;
+              hosting: "selfHosted";
+              url: string;
+            };
         createdByAccountId: Id<"accounts">;
         name: string;
       },
@@ -607,8 +680,17 @@ export declare const internal: {
       "internal",
       {
         convexServer:
-          | { hosting: "managed"; team: number; url: string }
-          | { hosting: "selfHosted"; url: string };
+          | {
+              codeRepositoryId?: Id<"codeRepositories">;
+              hosting: "managed";
+              team: number;
+              url: string;
+            }
+          | {
+              codeRepositoryId?: Id<"codeRepositories">;
+              hosting: "selfHosted";
+              url: string;
+            };
         organizationId: Id<"organizations">;
       },
       null

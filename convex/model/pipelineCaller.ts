@@ -32,8 +32,11 @@ export interface PipelineJob {
 
 /**
  * The GitHub Actions job calling Jive, read from its verified ID token. Convex checked the signature, issuer and
- * audience before the function ran; this decides whether the job may sign in for a pipeline session (design doc §6, Alex's direction:
- * "the ID token includes things like the environment... some kind of protected branches setup").
+ * audience before the function ran; this decides whether the job may sign in for a pipeline session.
+ *
+ * Which claims decide is §6 of jive-sh/jive's docs/jive_api_v1_design.md: "Direction set (Alex, 2026-10-26)", quoted
+ * there, and "The checks his direction points to (my reading of it, to iterate on)", the list this file's checks come
+ * from, `ref_protected` among them.
  */
 export interface PipelineCaller {
   /** GitHub's immutable ids, which is how a registered code repository is found; names can be recycled. */

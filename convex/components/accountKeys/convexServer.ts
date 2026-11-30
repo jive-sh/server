@@ -1,12 +1,12 @@
 import { v } from "convex/values";
 import { Effect, pipe } from "effect";
 import { internal } from "./_generated/api";
-import { action, internalMutation, internalQuery } from "./_generated/server";
+import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { openWithDeploymentKey, sealWithDeploymentKey } from "../../model/sealing";
 
 /**
- * The key that deploys to an organization's Convex server: a managed server's deploy key, or a self-hosted server's
- * admin key. One per organization, sealed under `CONNECTION_KEY`. `credential` is what `provision` hands the
+ * The admin key of an organization's self-hosted Convex server. A managed server has none stored: its keys are minted
+ * per deploy. One per organization, sealed under `CONNECTION_KEY`. `credential` is what `provision` hands the
  * organization's deploy job; neither function checks a session, since the installing app resolves the organization
  * first and passes its id.
  */
@@ -36,6 +36,26 @@ export const save = action({
     const sealed = await Effect.runPromise(pipe(sealWithDeploymentKey(credential), Effect.mapError(credentialFailure)));
     await ctx.runMutation(internal.convexServer.store, { organizationId, sealedCredential: sealed.sealed, keyVersion: sealed.keyVersion });
     return null;
+  },
+});
+
+/** Whether the organization has a stored key. Never reads it. */
+export const isStored = query({
+  args: { organizationId: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, { organizationId }) =>
+    await ctx.db.query("convexServerCredentials").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).unique() !== null,
+});
+
+/** Deletes the organization's stored key, answering whether there was one. */
+export const remove = mutation({
+  args: { organizationId: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, { organizationId }) => {
+    const stored = await ctx.db.query("convexServerCredentials").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).unique();
+    if (stored === null) return false;
+    await ctx.db.delete(stored._id);
+    return true;
   },
 });
 
