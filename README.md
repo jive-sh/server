@@ -272,7 +272,8 @@ issuer, RS256, and `applicationID` `https://api.jive.sh`); the key set comes fro
 - a push or a manual run;
 - a GitHub-hosted runner;
 - a job that names a GitHub Actions environment;
-- a code repository registered with Jive, found by GitHub's immutable `repository_id` and `repository_owner_id`, or one
+- a code repository registered with Jive, found by GitHub's immutable `repository_id` and `repository_owner_id` (its
+  recorded owner and name become the ones the token gives), or one
   whose owner (`repository_owner_id`) is the GitHub account an organization is bound to (`organizations.githubOwner`),
   which joins that organization on its first sign-in (`convex/model/pipelineSessions.ts`). So a new repository of the
   GitHub organization jive-sh needs no registering.
@@ -350,7 +351,8 @@ server and the key that deploys to it. The instance is `{ name }`, the name of t
 belongs to; any other name is refused, so a repository deploys only its own organization's server.
 `convex/model/convexDeploymentOrganization.ts`, the implementation `jive-resource-convex-deployment-organization`, reads
 the organization's `convexServer` and answers `ready` with `outputs` `{ hosting: "managed", url, deployKey }`, a key
-minted for that call, expiring after an hour and never stored, or `{ hosting: "selfHosted", url, adminKey }`. A deploy
+minted for that call, expiring after an hour and never stored, or, to a deploy job only,
+`{ hosting: "selfHosted", url, adminKey }`: that key doesn't expire and the owner supplied it, so a person is refused it. A deploy
 job gets it only from Jive's shared pipeline on the default branch; a person, only as the organization's owner, decided
 again before the binding and inside it. Everything after that is the same for both: the repository is the one the server
 is bound to, which is the one the organization's registration names, or else the first provisioned for. All of that is
@@ -375,6 +377,11 @@ signing passkey (`npmSessions`, `signingPasskey`). An organization with no owner
 - A deploy records `fir-brick-lens` on each organization in `REGISTRATIONS` that has no owner
   (`organizations:recordRegisteredOwner`): `jive-sh` and `open-empires`. It writes no other organization, never replaces
   an owner, and refuses a row a person created.
+
+**What an owner's session can do.** With it, anyone who holds the token gets a one-hour deploy key for each managed
+server of the organizations that account owns, and so can deploy code to it: today jive-sh's and open-empires'. What they
+deploy outlasts the key's hour, and no further approval is asked. The session ends a day after its last use, or at once
+with `sessions:signOut`. The mint refuses this server's own deployment.
 
 Until 0.22.3 any account could act for any organization; 0.22.3 to 0.23 named the one account in code.
 

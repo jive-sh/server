@@ -56,7 +56,8 @@ export function repositoryRegistrationOf(input: {
 
 /**
  * Opens a session for the job's code repository, found by GitHub's immutable ids, never names, registering it to its
- * owner's organization first when `repositoryRegistrationOf` says so. Answers why when there is none. Callers reach it
+ * owner's organization first when `repositoryRegistrationOf` says so, and giving its row the owner and name the claims
+ * give it now. Answers why when there is none. Callers reach it
  * only with claims `authorizePipelineCaller` accepted.
  */
 export async function insertPipelineSession(db: DatabaseWriter, input: {
@@ -81,6 +82,10 @@ export async function insertPipelineSession(db: DatabaseWriter, input: {
     maybeOwnerOrganizationId: Option.fromNullishOr(ownerOrganization?._id),
   });
   if (registration._tag === "Unregistered") return { status: "unregistered", reason: registration.reason };
+  // GitHub's name for it can change and be reused by another repository; the id can't, so the row follows the claims.
+  if (registered !== null && (registered.owner !== caller.repository.owner || registered.name !== caller.repository.name)) {
+    await db.patch(registered._id, { owner: caller.repository.owner, name: caller.repository.name });
+  }
   const codeRepositoryId = registration._tag === "Registered"
     ? registration.codeRepositoryId
     : await db.insert("codeRepositories", {

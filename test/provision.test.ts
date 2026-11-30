@@ -1017,6 +1017,26 @@ describe("organizations and their Convex servers", () => {
       expect(JSON.parse(await convex(["run", "organizations:bindConvexServer", JSON.stringify({ ...target, askedByAccountId: ownerId })])).status).toBe("allowed");
     }, TIMEOUT);
 
+    test("a registered repository's row takes the owner and name its verified claims give it at each sign-in, so a name it gave up is no longer it", async () => {
+      const { name, repository } = await ownedOrganization("renamed");
+      const claims = (owner: string, repositoryName: string) => ({
+        repository_id: `${run}-p-renamed`, repository_owner_id: `${run}-po-renamed`, repository: `${owner}/${repositoryName}`,
+        workflow_ref: `${owner}/${repositoryName}/.github/workflows/pipeline.yml@refs/heads/main`,
+      });
+      const row = async () => JSON.parse(await convex(["run", "--inline-query", `const r = (await ctx.db.query("codeRepositories").collect()).filter((r) => r.repositoryId === "${run}-p-renamed"); return r.map(({ owner, name, organizationId }) => ({ owner, name, organizationId }))`]));
+      const organizationId = await organizationIdOf(name);
+      await signedIn(claims(repository.owner, repository.name));
+      expect(await row()).toEqual([{ owner: name, name: repository.name, organizationId }]);
+      await signedIn(claims("new-owner", "new-name"));
+      expect(await row()).toEqual([{ owner: "new-owner", name: "new-name", organizationId }]);
+      expect((await provisionServerFor(person.sessionToken, name, repository)).body.value).toEqual(notOwned(repository));
+      expect((await provisionServerFor(person.sessionToken, name, { owner: "new-owner", name: "new-name" })).body.value.status).toBe("ready");
+      // A token GitHub didn't sign, or a job that may not sign in, renames nothing.
+      await signIn(await idToken(claims("evil", "evil"), otherSigningKey));
+      await signIn(await idToken({ ...claims("evil", "evil"), event_name: "pull_request" }));
+      expect(await row()).toEqual([{ owner: "new-owner", name: "new-name", organizationId }]);
+    }, TIMEOUT);
+
     test("a name two registered repositories carry picks neither", async () => {
       const { name, repository } = await ownedOrganization("twice");
       await registerRepository(name, { repositoryId: `${run}-p-twice-again`, repositoryOwnerId: `${run}-po-twice-again`, ...repository });
@@ -1024,14 +1044,21 @@ describe("organizations and their Convex servers", () => {
       expect(await boundTo(name)).toBeUndefined();
     }, TIMEOUT);
 
-    test("the owner of a self-hosted organization gets the address and admin key they gave, and another account neither", async () => {
+    test("no person is handed a self-hosted organization's admin key, its owner included, and its deploy job still is", async () => {
       const name = `person-selfhosted-${run}`;
       await createOrganization(person.sessionToken, name, { hosting: "selfHosted", url: "https://own.example", adminKey: "own-admin-key" });
       const repository = await registered(name, "selfhosted");
       const answer = await provisionServerFor(other.sessionToken, name, repository);
       expect(answer.body.value).toEqual(notOwned(repository));
       expect(JSON.stringify(answer.body)).not.toContain("own-admin-key");
-      const { body } = await provisionServerFor(person.sessionToken, name, repository);
+      const owner = await provisionServerFor(person.sessionToken, name, repository);
+      expect(owner.body).toMatchObject({ status: "success", value: { status: "refused", reason: `the Convex server of ${name} is self-hosted: its owner supplied its admin key, so Jive hands it only to a deploy job` } });
+      expect(JSON.stringify(owner.body)).not.toContain("own-admin-key");
+      expect(await boundTo(name)).toBeUndefined();
+      const { body } = await provisionServer(await signedIn({
+        repository_id: `${run}-p-selfhosted`, repository_owner_id: `${run}-po-selfhosted`, repository: `${repository.owner}/${repository.name}`,
+        workflow_ref: `${repository.owner}/${repository.name}/.github/workflows/pipeline.yml@refs/heads/main`,
+      }), name);
       expect(body.value).toMatchObject({ status: "ready", outputs: { hosting: "selfHosted", url: "https://own.example", adminKey: "own-admin-key" } });
       expect(JSON.stringify(body.logLines)).not.toContain("own-admin-key");
     }, TIMEOUT);

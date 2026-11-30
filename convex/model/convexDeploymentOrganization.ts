@@ -23,7 +23,8 @@ const refused = (reason: string): ProvisionResult => ({ status: "refused", reaso
  * Only the first half of 1 differs between a deploy job and a person: 2 to 5 run the same for both.
  *
  * `ready` carries the outputs its deploy job pushes with, as strings: `{ hosting: "managed", url, deployKey }`, the key
- * minted for this call and expiring after an hour, or `{ hosting: "selfHosted", url, adminKey }`.
+ * minted for this call and expiring after an hour, or `{ hosting: "selfHosted", url, adminKey }`, for a deploy job only:
+ * the admin key doesn't expire and the organization's owner supplied it, so a person is handed none.
  */
 export const convexDeploymentOrganization: ResourceImplementation = {
   packageName: CONVEX_DEPLOYMENT_IMPLEMENTATION,
@@ -48,6 +49,9 @@ export const convexDeploymentOrganization: ResourceImplementation = {
     const ready = (outputs: Readonly<Record<string, string>>): ProvisionResult => ({ status: "ready", instanceId: caller.organizationId, instance: { name: organizationName }, outputs });
     const bind = async () => await ctx.runMutation(internal.organizations.bindConvexServer, target);
     if (server.hosting === "selfHosted") {
+      if (ProvisionActor.$is("Person")(caller.actor)) {
+        return refused(`the Convex server of ${organizationName} is self-hosted: its owner supplied its admin key, so Jive hands it only to a deploy job`);
+      }
       const stored = await ctx.runAction(components.accountKeys.convexServer.credential, { organizationId: caller.organizationId });
       if (stored === null) return refused(`the organization ${organizationName} has no Convex server yet`);
       const bound = await bind();
