@@ -184,6 +184,7 @@ export type DataModel = {
       createdByAccountId?: Id<"accounts">;
       githubOwner?: { id: string; login: string };
       name: string;
+      ownerAccountId?: Id<"accounts">;
       seeded?: boolean;
       _id: Id<"organizations">;
       _creationTime: number;
@@ -201,12 +202,14 @@ export type DataModel = {
       | "githubOwner.id"
       | "githubOwner.login"
       | "name"
+      | "ownerAccountId"
       | "seeded";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
       by_github_owner_id: ["githubOwner.id", "_creationTime"];
       by_name: ["name", "_creationTime"];
+      by_owner_account: ["ownerAccountId", "_creationTime"];
     };
     searchIndexes: {};
     vectorIndexes: {};

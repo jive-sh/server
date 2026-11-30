@@ -13,6 +13,31 @@ export async function registerAccount(client: ConvexHttpClient, passkey: Softwar
   return await client.action(api.auth.register, { challenge: options.challenge, response, ...(signInRequestId === undefined ? {} : { signInRequestId }) });
 }
 
+/** An organization the account with this handle owns, and one code repository of it, imported on the local deployment. */
+export async function organizationOwnedBy(username: string, input: {
+  readonly organizationName: string;
+  readonly repository: { readonly repositoryId: string; readonly repositoryOwnerId: string; readonly owner: string; readonly name: string };
+}): Promise<{ readonly organizationId: string }> {
+  await sessionOfAccountNamed(username);
+  const directory = resolve(SERVER_DIR, ".test-home", `organization-${crypto.randomUUID()}`);
+  mkdirSync(directory, { recursive: true });
+  const importRow = async (table: string, row: unknown) => {
+    const file = resolve(directory, `${table}.jsonl`);
+    writeFileSync(file, `${JSON.stringify(row)}\n`);
+    await convex(["import", "--table", table, "--append", "--yes", file]);
+  };
+  const idOf = async (query: string) => JSON.parse(await convex(["run", "--inline-query", `return (await ${query})._id`])) as string;
+  try {
+    const ownerAccountId = await idOf(`ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", "${username}")).first()`);
+    await importRow("organizations", { name: input.organizationName, seeded: true, ownerAccountId });
+    const organizationId = await idOf(`ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "${input.organizationName}")).first()`);
+    await importRow("codeRepositories", { organizationId, ...input.repository });
+    return { organizationId };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 /** A live session of the account with this handle on the local deployment, imported there (with the account, when it has none). */
 export async function sessionOfAccountNamed(username: string): Promise<string> {
   const directory = resolve(SERVER_DIR, ".test-home", `session-${crypto.randomUUID()}`);

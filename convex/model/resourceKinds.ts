@@ -1,7 +1,7 @@
 import type { ActionCtx } from "../_generated/server";
 import { convexDeploymentOrganization } from "./convexDeploymentOrganization";
 import { packageRegistryNpm } from "./packageRegistryNpm";
-import type { PipelineSession } from "./pipelineSessions";
+import type { ProvisionCaller } from "./provisionCaller";
 
 /**
  * The resource kinds this server provisions, and the implementations of each it has installed (design page:
@@ -25,7 +25,8 @@ export type ProvisionResult =
 export interface ProvisionRequest {
   /** The instance as the caller declared it, unchecked: the implementation validates it against its kind. */
   readonly instance: unknown;
-  readonly pipeline: PipelineSession;
+  /** Who asks, and the pipeline that will use the instance. */
+  readonly caller: ProvisionCaller;
   readonly organizationName: string;
 }
 

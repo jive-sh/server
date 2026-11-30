@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import { components, internal } from "./_generated/api";
 import { action, internalQuery, query } from "./_generated/server";
-import { NOT_THE_OWNER, organizationCallerOf } from "./model/organizationOwner";
+import { accountOfSession, NOT_THE_OWNER, ownedRepositoryNamed } from "./model/organizationOwner";
 import { NOT_SIGNED_IN } from "./model/sessions";
 
 /**
@@ -12,7 +12,8 @@ import { NOT_SIGNED_IN } from "./model/sessions";
  * removed in 0.18.0; nothing called them.
  */
 
-const NOT_REGISTERED = "This repository is not registered to an organization.";
+const NOT_REGISTERED = "This repository is not registered to an organization this account owns.";
+const AMBIGUOUS = "Several registered repositories have this name.";
 
 const repositoryArgs = {
   sessionToken: v.string(),
@@ -46,21 +47,25 @@ export const markPasskeyRegistered = action({
 /**
  * The signed-in account and the organization that owns this code repository, or null when the session is not live.
  * Refuses an account that doesn't own the organization (`model/organizationOwner.ts`).
- * A repository Jive has not registered is a setup failure, not a dead session.
+ * A repository that isn't registered to one the account owns is a setup failure, not a dead session.
  */
 export const callerForRepository = internalQuery({
   args: repositoryArgs,
   returns: v.union(v.null(), v.object({ organizationId: v.string(), accountId: v.string() })),
   handler: async (ctx, { sessionToken, repositoryOwner, repositoryName }) => {
-    // Before the repository is looked up: every caller of this acts for the organization.
-    const caller = await organizationCallerOf(ctx.db, sessionToken);
-    if (caller.status === "notSignedIn") return null;
-    if (caller.status === "notTheOwner") throw new ConvexError(NOT_THE_OWNER);
-    const repository = await ctx.db
-      .query("codeRepositories")
-      .filter((q) => q.and(q.eq(q.field("owner"), repositoryOwner), q.eq(q.field("name"), repositoryName)))
-      .unique();
-    if (repository === null) throw new ConvexError(NOT_REGISTERED);
-    return { organizationId: repository.organizationId, accountId: caller.account._id };
+    // The repository is looked up only in the account's own organizations: every caller of this acts for the organization.
+    const account = await accountOfSession(ctx.db, sessionToken);
+    if (account === null) return null;
+    const found = await ownedRepositoryNamed(ctx.db, { accountId: account._id, owner: repositoryOwner, name: repositoryName });
+    switch (found.status) {
+      case "ownsNone":
+        throw new ConvexError(NOT_THE_OWNER);
+      case "notOwned":
+        throw new ConvexError(NOT_REGISTERED);
+      case "ambiguous":
+        throw new ConvexError(AMBIGUOUS);
+      case "found":
+        return { organizationId: found.organization._id, accountId: account._id };
+    }
   },
 });

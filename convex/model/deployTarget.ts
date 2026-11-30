@@ -1,5 +1,5 @@
-import type { Doc } from "../_generated/dataModel";
-import { maySeedAdopt } from "./organizationOwner";
+import type { Doc, Id } from "../_generated/dataModel";
+import { maySeedAdopt, NOT_THE_OWNER } from "./organizationOwner";
 import { REGISTRATIONS } from "./registrations";
 import type { ConvexServer } from "./convexServers";
 
@@ -10,6 +10,7 @@ export type DeployTarget =
 /**
  * Whether a repository's deploy job may deploy to an organization's Convex server. Decided the same way before anything
  * is bound and again in the mutation that binds it:
+ * - for a person, the row names their account as its owner;
  * - the row was made by a registration, or by the account that may create one: a row nobody can account for gets no key;
  * - the repository is registered to that organization;
  * - a registered organization's server is deployed by the repository its registration names and no other, compared on
@@ -20,10 +21,13 @@ export function deployTargetOf(input: {
   readonly organization: Doc<"organizations"> | null;
   readonly repository: Doc<"codeRepositories"> | null;
   readonly boundRepository: Doc<"codeRepositories"> | null;
+  /** The account of the person asking; undefined when a deploy job asks. */
+  readonly askedByAccountId: Id<"accounts"> | undefined;
 }): DeployTarget {
-  const { organization, repository, boundRepository } = input;
+  const { organization, repository, boundRepository, askedByAccountId } = input;
   const refused = (reason: string): DeployTarget => ({ status: "refused", reason });
   if (organization === null) return refused("the organization is not registered with Jive");
+  if (askedByAccountId !== undefined && organization.ownerAccountId !== askedByAccountId) return refused(NOT_THE_OWNER);
   if (organization.convexServer === undefined) return refused(`the organization ${organization.name} has no Convex server yet`);
   if (!maySeedAdopt(organization) && organization.createdByAccountId === undefined) {
     return refused(`Jive has no record of who made the organization ${organization.name}, so nothing deploys to its Convex server`);

@@ -6,7 +6,7 @@ import { makeFunctionReference } from "convex/server";
 import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
 import { sha256Hex } from "../convex/model/tokens";
-import { registerAccount, sessionOfAccountNamed } from "./support/accounts";
+import { organizationOwnedBy, registerAccount, sessionOfAccountNamed } from "./support/accounts";
 import { SERVER_DIR, TEST_CONNECTION_KEY, TIMEOUT, convex, generateGithubActionsJwks, initLocalDeployment, startDevServer, type DevServer } from "./support/localBackend";
 import { createSoftwarePasskey } from "./support/softwareAuthenticator";
 import { concat, gitSignedData, keyBlobOf, runInDirectory, sshString, text, verifyGitSignature } from "./support/sshSignature";
@@ -155,18 +155,15 @@ describe("the organization's npm connection", () => {
   const seed = async (name: string) => {
     const unique = `${name}-${crypto.randomUUID()}`;
     const repository = { repositoryId: `repo-${unique}`, repositoryOwnerId: `owner-${unique}`, owner: "jive-sh", name: unique };
-    const seeded = JSON.parse(await convex(["run", "seed:organizationWithRepository", JSON.stringify({
-      organizationName: unique,
-      repository,
-    })])) as { organizationId: string };
-    return { organizationId: seeded.organizationId, repositoryOwner: repository.owner, repositoryName: repository.name };
+    const { organizationId } = await organizationOwnedBy("fir-brick-lens", { organizationName: unique, repository });
+    return { organizationId, repositoryOwner: repository.owner, repositoryName: repository.name };
   };
 
   /** Stores the organization's token the way the server does, through the component; no person's session can. */
   const saveToken = (organizationId: string) =>
     convex(["run", "npmConnection:save", JSON.stringify({ organizationId, token: "npm-token-value" }), "--component", "accountKeys"]);
 
-  /** The account that owns every organization until owners are recorded. */
+  /** The account `seed`'s organizations name as their owner. */
   const ownerSession = () => sessionOfAccountNamed("fir-brick-lens");
   const NOT_THE_OWNER = "This account doesn't own this organization.";
   const passkeysOf = async (organizationId: string) => JSON.parse(await convex(["run", "--component", "accountKeys", "--inline-query",
@@ -196,6 +193,27 @@ describe("the organization's npm connection", () => {
     expect(await refusal(client.action(api.npmSessions.markPasskeyRegistered, argsOf(other)))).toBe(NOT_THE_OWNER);
     expect(await refusal(client.query(api.npmSessions.status, argsOf(other)))).toBe(NOT_THE_OWNER);
     expect(await client.query(api.npmSessions.status, argsOf(await ownerSession()))).toEqual({ hasToken: true, passkeyRegistered: false });
+  }, TIMEOUT);
+
+  test("the owner of one organization is refused another's, and no account acts for an organization with no owner", async () => {
+    const seeded = await seed(`two-owners-${crypto.randomUUID().slice(0, 8)}`);
+    const argsOf = (sessionToken: string, repository: { repositoryOwner: string; repositoryName: string }) => ({ sessionToken, repositoryOwner: repository.repositoryOwner, repositoryName: repository.repositoryName });
+    const unique = `theirs-${crypto.randomUUID()}`;
+    const handle = `other-owner-${crypto.randomUUID().slice(0, 8)}`;
+    const theirs = { repositoryOwner: "jive-sh", repositoryName: unique };
+    await organizationOwnedBy(handle, { organizationName: unique, repository: { repositoryId: `repo-${unique}`, repositoryOwnerId: `owner-${unique}`, owner: "jive-sh", name: unique } });
+    const NOT_OWNED = "This repository is not registered to an organization this account owns.";
+    for (const { session, repository } of [{ session: await sessionOfAccountNamed(handle), repository: seeded }, { session: await ownerSession(), repository: theirs }]) {
+      expect(await refusal(client.query(api.npmSessions.status, argsOf(session, repository)))).toBe(NOT_OWNED);
+      expect(await refusal(client.action(api.npmSessions.markPasskeyRegistered, argsOf(session, repository)))).toBe(NOT_OWNED);
+      expect(await refusal(client.action(api.signingPasskey.ensure, argsOf(session, repository)))).toBe(NOT_OWNED);
+      expect(await refusal(client.action(api.signingPasskey.sign, { ...argsOf(session, repository), challenge: btoa("c") }))).toBe(NOT_OWNED);
+    }
+    expect(await client.query(api.npmSessions.status, argsOf(await sessionOfAccountNamed(handle), theirs))).toEqual({ hasToken: false, passkeyRegistered: false });
+
+    const ownerless = `ownerless-${crypto.randomUUID()}`;
+    await convex(["run", "seed:organizationWithRepository", JSON.stringify({ organizationName: ownerless, repository: { repositoryId: `repo-${ownerless}`, repositoryOwnerId: `owner-${ownerless}`, owner: "jive-sh", name: ownerless } })]);
+    expect(await refusal(client.query(api.npmSessions.status, argsOf(await ownerSession(), { repositoryOwner: "jive-sh", repositoryName: ownerless })))).toBe(NOT_OWNED);
   }, TIMEOUT);
 
   test("the owner is refused a passkey recorded as another account's", async () => {
@@ -331,6 +349,8 @@ describe("the organization's npm connection", () => {
   }, TIMEOUT);
 
   test("an unregistered repository is not a dead session", async () => {
+    // Owning an organization, since an account that owns none is refused before its repository matters.
+    await seed("unregistered");
     const sessionToken = await ownerSession();
     const reason = await refusal(client.query(api.npmSessions.status, {
       sessionToken,

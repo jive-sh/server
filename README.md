@@ -8,8 +8,8 @@ push the functions and publish the generated client. Design: the Jive API v1 des
 
 So far it does three things: **people sign in** with their `jive.sh` passkey and act through sessions, which a
 browser or a program (a CLI, the Jive daemon) holds alike; it **signs with each account's SSH key**, which it holds so
-no client has to; and **`provision`**, which a pipeline's deploy job calls, with the session it signed in for, to
-make sure a resource instance (an npm package) exists right before it uses it.
+no client has to; and **`provision`**, which a pipeline's deploy job, or the person who owns the organization, calls
+with their session to make sure a resource instance (an npm package) exists before the pipeline uses it.
 
 ## Signing in, and sessions
 
@@ -209,8 +209,8 @@ registered on that npm account. The connection is created once, in one of two wa
 `signingPasskey:ensure` and `signingPasskey:sign` act only on a passkey the caller's own account created: `ensure`
 records the creating account, and any other account is refused with "This organization's signing passkey belongs to
 another account.", a `ConvexError` like every other refusal here. A passkey created before 0.18.1 recorded no
-creator; nothing ties an organization to an account yet, so it belongs to `fir-brick-lens`, recorded as its creator
-on that account's first use. Until 0.18.1 any signed-in Jive account could sign with any organization's npm passkey.
+creator, so it belongs to `fir-brick-lens`, recorded as its creator on that account's first use. Both act only for an
+organization whose record names the caller's account as its owner (Who may act for an organization, below). Until 0.18.1 any signed-in Jive account could sign with any organization's npm passkey.
 No
 person's session reads or replaces the token: `npmSessions:token` and `npmSessions:save`, which let any Jive account
 read or replace any organization's token, were removed in 0.18.0, with no caller in the monorepo. `provision` reads the
@@ -258,7 +258,9 @@ branch or tag, and a connector's credential needs the shared pipeline's deploy j
 sign-in itself refused an unprotected ref; most jive-sh repositories leave `main` unprotected.
 
 **`provision`** is the default export of `convex/provision.ts`. So its path is `provision`, and from the typed client
-it is `api.provision.default`. It takes `{ sessionToken, kind, instance }` and answers:
+it is `api.provision.default`. It takes `{ sessionToken, kind, instance }`, and from a person also
+`pipeline: { repository: { owner, name }, environment? }`, the pipeline they provision for (What `provision` does, 1).
+It answers:
 
 | Answer | Meaning |
 | --- | --- |
@@ -275,8 +277,17 @@ calls. It is `provision` for kind `connector-package-registry`, in its older sha
 
 ## What `provision` does
 
-1. **Who asks** (`convex/provision.ts`): only a live pipeline session on a protected branch or tag may provision. A
-   person's session, a token that opens none, or a job on an unprotected ref is refused.
+1. **Who asks** (`convex/provision.ts`), read from the session token alone. Alex (2026-11-29): "I've told you 1k+ times
+   that jive provision APIs take a session token or a pipeline OIDC token".
+   - **A deploy job**, with the pipeline session its OIDC token was exchanged for. It must run on a protected branch or
+     tag. Its claims say which repository and environment it is, and it names none.
+   - **A person**, with their session (`model/provisionCaller.ts`). They name the pipeline that will use what is
+     provisioned: its repository, and its GitHub Actions environment when the kind needs one. The repository must be
+     registered to an organization whose record names their account as its owner (below). A repository registered to
+     none, and one of another account's organization, are refused with the same words. A person's session carries no
+     claims: passing a job's is an argument error.
+
+   A token that opens no live session of either kind is refused.
 2. **Which implementation:** the caller names the kind, never the implementation (Alex, 2026-11-01: "it should
    probably only be provisioning the abstract. so `jive provision connector-package-registry` and then it talks to
    the jive org which should have one impl configured"). The session's organization configures one implementation
@@ -298,6 +309,10 @@ calls. It is `provision` for kind `connector-package-registry`, in its older sha
 
    Its README has the details.
 
+For a person, the trusted publisher is the named pipeline's: npm admits the pipeline, never the person, so a person
+provisions what that pipeline will use. The environment is required, and never empty, since npm reads a publisher with no
+environment as one that admits every job. Neither asker is handed the npm token.
+
 npm asks for the account's second factor before publishing the placeholder or changing trusted publishers. The
 connector never answers it: it hands back npm's own page, where a person answers, so `provision` answers
 `personNeeded`. A provisioning that needs no write (the package exists and its publisher for the job has published)
@@ -310,10 +325,13 @@ server and the key that deploys to it. The instance is `{ name }`, the name of t
 belongs to; any other name is refused, so a repository deploys only its own organization's server.
 `convex/model/convexDeploymentOrganization.ts`, the implementation `jive-resource-convex-deployment-organization`, reads
 the organization's `convexServer` and answers `ready` with `outputs` `{ hosting: "managed", url, deployKey }`, a key
-minted for that deploy, expiring after an hour and never stored, or `{ hosting: "selfHosted", url, adminKey }`. Only a
-deploy job of Jive's shared pipeline on the default branch gets it, of the one repository the server is bound to: the
-one the organization's registration names, or else the first to provision it. All of that is decided before anything is
-bound or minted, and a key is never minted for this server's own project, whatever a row says. An organization with no server
+minted for that call, expiring after an hour and never stored, or `{ hosting: "selfHosted", url, adminKey }`. A deploy
+job gets it only from Jive's shared pipeline on the default branch; a person, only as the organization's owner, decided
+again before the binding and inside it. Everything after that is the same for both: the repository is the one the server
+is bound to, which is the one the organization's registration names, or else the first provisioned for. All of that is
+decided before anything is bound or minted, and a key is never minted for this server's own project, whatever a row
+says. A key minted for a person is named `jive-<owner>-<repository>-person-<time>` at Convex, and for a deploy job
+`jive-<owner>-<repository>-<time>`. An organization with no server
 is refused, naming it. `organizations:create` configures this implementation for every organization it creates.
 
 The Management API calls are in `convex/model/convexManagementApi.ts`, the same requests jive-abstract-backend-convex's
@@ -321,6 +339,19 @@ deploy makes. `CONVEX_MANAGEMENT_API_URL`, unset in production, points them at a
 
 Until 0.19.0 this kind created a deployment per name, bound to the repository that first asked. That is replaced: each
 organization has one server, created with the organization.
+
+## Who may act for an organization
+
+An organization's record names its owner, one account (`organizations.ownerAccountId`, `model/organizationOwner.ts`).
+Only that account's session provisions for it, reads its usage (`organizations:usage`), or uses its npm connection and
+signing passkey (`npmSessions`, `signingPasskey`). An organization with no owner belongs to no one.
+- `organizations:create` records the creating account. It stays limited to `fir-brick-lens` until Alex says who else may
+  create one, so owning an organization is no right to create another.
+- A deploy records `fir-brick-lens` on each organization in `REGISTRATIONS` that has no owner
+  (`organizations:recordRegisteredOwner`): `jive-sh` and `open-empires`. It writes no other organization, never replaces
+  an owner, and refuses a row a person created.
+
+Until 0.22.3 any account could act for any organization; 0.22.3 to 0.23 named the one account in code.
 
 ## Handing a connector's credential to a pipeline
 
@@ -412,7 +443,7 @@ anyone running the commands below. Today it lists `open-empires`, with `open-emp
 `convex-deployment`, and `jive-sh`, bound to the GitHub organization jive-sh (id 214628231), with its npm connection
 stored from the deployment variable `NPM_TOKEN` on every deploy. Each registration with `managedConvexServer` (both
 today) gets its managed server, the same way `organizations:create` makes one, when it has none. The same step gives every account without an SSH key
-one (`ssh:afterDeploy`).
+one (`ssh:afterDeploy`), and records the owner of each registered organization that has none.
 
 Until `codeRepositories.provision` and a CLI call that creates a connection exist, a deployment admin registers
 repositories and connections by hand.
@@ -487,7 +518,7 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
       expiry.
   - **`provision`, by its bare path**, against a fake npm registry that guards every write with npm's web
     second-factor challenge:
-    - refused: a made-up token, a person's session, a deleted pipeline session, an unknown kind, an instance that
+    - refused: a made-up token, a person's session naming no pipeline, a deleted pipeline session, an unknown kind, an instance that
       isn't `{ packageName }`, an organization with no implementation configured, one with no npm connection, and
       another repository asking for the same package;
     - a pipeline's token is refused by a person's call;
@@ -498,6 +529,18 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   - **Also:** an uninstalled implementation can't be configured, a connection request works once, and the stored
     token is sealed in `accountKeys`.
   - **`provision`** refuses a job on an unprotected branch, which signs in.
+  - **A person provisioning for a pipeline they name:**
+    - the owner gets the server's address and a key that expires in an hour, not logged or stored, and binds the
+      repository they named; the session's expiry moves on;
+    - refused, with nothing minted or bound: another account (owning no organization, or one of its own), a repository
+      registered to none or to another account's organization, an organization with no owner, a signed-out or expired
+      session, a name two repositories carry, a session passing a job's claims or asking for a connector's credential,
+      and a deploy job naming a pipeline;
+    - the target, the binding, the registration and what a key may be minted for are decided as for a deploy job;
+    - for npm, the trusted publisher is the named repository's and environment's, and a missing or malformed environment
+      is refused;
+    - `organizations:create` records the owner and stays limited to one account, a deploy records the registered
+      organizations' owner and no other, and `organizations:usage` lists only the caller's own.
   - **`connectorCredentials:issue`**, after the after-deploy step stored jive-sh's npm connection from the
     deployment's `NPM_TOKEN`:
     - a jive-sh repository nobody registered joins jive-sh on its first sign-in, once, and its deploy job gets that

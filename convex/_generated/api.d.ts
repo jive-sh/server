@@ -276,7 +276,15 @@ export declare const api: {
     default: FunctionReference<
       "action",
       "public",
-      { instance: any; kind: string; sessionToken: string },
+      {
+        instance: any;
+        kind: string;
+        pipeline?: {
+          environment?: string;
+          repository: { name: string; owner: string };
+        };
+        sessionToken: string;
+      },
       | {
           instance: any;
           instanceId: string;
@@ -590,6 +598,7 @@ export declare const internal: {
         convexServers: number;
         created: number;
         npmConnections: number;
+        ownersRecorded: number;
         repositories: number;
         revocation: null | {
           deployments: number;
@@ -641,6 +650,7 @@ export declare const internal: {
       "mutation",
       "internal",
       {
+        askedByAccountId?: Id<"accounts">;
         codeRepositoryId: Id<"codeRepositories">;
         organizationId: Id<"organizations">;
       },
@@ -667,14 +677,6 @@ export declare const internal: {
       { githubRepositoryId: string; organizationId: Id<"organizations"> },
       null
     >;
-    caller: FunctionReference<
-      "query",
-      "internal",
-      { sessionToken: string },
-      | { accountId: Id<"accounts">; status: "owner" }
-      | { status: "notTheOwner" }
-      | { status: "notSignedIn" }
-    >;
     convexServerOf: FunctionReference<
       "query",
       "internal",
@@ -695,10 +697,19 @@ export declare const internal: {
         name: string;
       }
     >;
+    creator: FunctionReference<
+      "query",
+      "internal",
+      { sessionToken: string },
+      | { accountId: Id<"accounts">; status: "mayCreate" }
+      | { status: "mayNotCreate" }
+      | { status: "notSignedIn" }
+    >;
     deployTarget: FunctionReference<
       "query",
       "internal",
       {
+        askedByAccountId?: Id<"accounts">;
         codeRepositoryId: Id<"codeRepositories">;
         organizationId: Id<"organizations">;
       },
@@ -746,11 +757,13 @@ export declare const internal: {
       { name: string },
       boolean
     >;
-    managedServers: FunctionReference<
+    ownedManagedServers: FunctionReference<
       "query",
       "internal",
-      { team: number },
-      Array<{ name: string; url: string }>
+      { sessionToken: string; team: number },
+      | { managed: Array<{ name: string; url: string }>; status: "owner" }
+      | { status: "ownsNone" }
+      | { status: "notSignedIn" }
     >;
     recordConvexServer: FunctionReference<
       "mutation",
@@ -771,6 +784,12 @@ export declare const internal: {
         organizationId: Id<"organizations">;
       },
       null
+    >;
+    recordRegisteredOwner: FunctionReference<
+      "mutation",
+      "internal",
+      { organizationName: string },
+      boolean
     >;
   };
   pipelineSessions: {
@@ -828,11 +847,25 @@ export declare const internal: {
       { kind: string; organizationId: Id<"organizations"> },
       { implementation: null | string; organizationName: string }
     >;
-    isPersonSession: FunctionReference<
-      "query",
+    personCaller: FunctionReference<
+      "mutation",
       "internal",
-      { sessionToken: string },
-      boolean
+      {
+        pipeline?: {
+          environment?: string;
+          repository: { name: string; owner: string };
+        };
+        sessionToken: string;
+      },
+      | {
+          accountId: Id<"accounts">;
+          codeRepositoryId: Id<"codeRepositories">;
+          environment?: string;
+          organizationId: Id<"organizations">;
+          repository: { name: string; owner: string };
+          status: "allowed";
+        }
+      | { reason: string; status: "refused" }
     >;
   };
   seed: {

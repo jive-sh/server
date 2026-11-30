@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
+import { sha256Hex } from "../convex/model/tokens";
 import { registerAccount, sessionOfAccountNamed } from "./support/accounts";
 import { createSoftwarePasskey } from "./support/softwareAuthenticator";
 import { LOCAL_ENV, SERVER_DIR, TEST_CONNECTION_KEY, TIMEOUT, convex, generateGithubActionsJwks, run, initLocalDeployment, startDevServer, type DevServer } from "./support/localBackend";
@@ -324,12 +325,14 @@ describe("signing a pipeline in", () => {
     expect(scheduled).toContain(`"scheduledTime": ${expiresAt}`);
   }, TIMEOUT);
 
-  test("provisioning refuses a made-up token, a person's session, and a pipeline session once it is deleted", async () => {
-    const noSession = () => ({ body: { value: { status: "refused", reason: "the session token opens no live session; sign the deploy job in with `jive login --cicd`" } } });
+  test("provisioning refuses a made-up token, a person naming no pipeline or one they don't own, and a pipeline session once it is deleted", async () => {
+    const noSession = () => ({ body: { value: { status: "refused", reason: "the session token opens no live session; sign in with `jive login`, or a deploy job with `jive login --cicd`" } } });
     expect(await provision("jive_not-a-token")).toMatchObject(noSession());
 
     const person = await registerAccount(new ConvexHttpClient(convexUrl), await createSoftwarePasskey("jive.sh"));
-    expect(await provision(person.sessionToken)).toMatchObject({ body: { value: { status: "refused", reason: expect.stringContaining("a person's session cannot provision") } } });
+    expect(await provision(person.sessionToken)).toMatchObject({ body: { value: { status: "refused", reason: expect.stringContaining("a person names the pipeline they provision for") } } });
+    const named = { sessionToken: person.sessionToken, kind: KIND, instance: { packageName: PACKAGE }, pipeline: { repository: { owner: REPOSITORY.owner, name: REPOSITORY.name }, environment: "latest" } };
+    expect(await callAction("provision", named)).toMatchObject({ body: { value: { status: "refused", reason: "chaine-dance/jive-test-package is not a code repository registered to an organization this account owns" } } });
 
     const sessionToken = await signedIn({});
     const rows = JSON.parse(await convex(["run", "--inline-query", `return (await ctx.db.query("pipelineSessions").collect()).map((row) => row._id)`]));
@@ -485,7 +488,7 @@ describe("organizations and their Convex servers", () => {
       workflow_ref: `${repository.owner}/${repository.name}/.github/workflows/pipeline.yml@refs/heads/main`,
     });
   };
-  /** The account that owns every organization until owners are recorded, and any other account. */
+  /** The account that may create organizations, and owns each one it creates, and any other account. */
   let person: { sessionToken: string };
   let other: { sessionToken: string };
 
@@ -834,11 +837,12 @@ describe("organizations and their Convex servers", () => {
 
   test("Jive's team token is never sent to a deployment recorded in another team, and a deployment's failure is reported without its text", async () => {
     const address = (name: string) => `http://127.0.0.1:${managementApi.port}/deployment/${name}`;
+    const ownerId = JSON.parse(await convex(["run", "--inline-query", `return (await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", "fir-brick-lens")).first())._id`]));
     mkdirSync(resolve(SERVER_DIR, ".test-home"), { recursive: true });
     const rows = resolve(SERVER_DIR, ".test-home", `usage-${run}.jsonl`);
     writeFileSync(rows, [
-      { name: `foreign-${run}`, seeded: true, convexServer: { hosting: "managed", url: address(`foreign-${run}`), team: CONVEX_TEAM + 1 } },
-      { name: `broken-${run}`, seeded: true, convexServer: { hosting: "managed", url: address(`broken-${run}`), team: CONVEX_TEAM } },
+      { name: `foreign-${run}`, seeded: true, ownerAccountId: ownerId, convexServer: { hosting: "managed", url: address(`foreign-${run}`), team: CONVEX_TEAM + 1 } },
+      { name: `broken-${run}`, seeded: true, ownerAccountId: ownerId, convexServer: { hosting: "managed", url: address(`broken-${run}`), team: CONVEX_TEAM } },
     ].map((row) => `${JSON.stringify(row)}\n`).join(""));
     await convex(["import", "--table", "organizations", "--append", "--yes", rows]);
     rmSync(rows);
@@ -895,7 +899,7 @@ describe("organizations and their Convex servers", () => {
     const first = JSON.parse(await convex(["run", "deploys:afterDeploy", args]));
     const second = JSON.parse(await convex(["run", "deploys:afterDeploy", args]));
     expect(first.repositories).toBe(1);
-    expect(second).toEqual({ ...first, created: 0, convexServers: 0, revocation: { deployments: expect.any(Number), found: 0, stillListed: 0, storedKeysDeleted: 0 } });
+    expect(second).toEqual({ ...first, created: 0, convexServers: 0, ownersRecorded: 0, revocation: { deployments: expect.any(Number), found: 0, stillListed: 0, storedKeysDeleted: 0 } });
     const listed = await new ConvexHttpClient(convexUrl).query(api.organizations.list, { sessionToken: person.sessionToken });
     // The local deployment keeps each server from an earlier run, made by that run's fake, so only its shape is checked.
     for (const organizationName of ["jive-sh", "open-empires"]) {
@@ -907,6 +911,322 @@ describe("organizations and their Convex servers", () => {
     const jiveShRows = await convex(["run", "--inline-query", `return await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "jive-sh")).collect()`]);
     expect(jiveShRows.match(/214628231/g)).toHaveLength(1);
   }, TIMEOUT);
+
+  describe("a person provisioning for a pipeline they name", () => {
+    interface Repository { readonly owner: string; readonly name: string }
+    /** `provision` with a pipeline named, as `jive provision --repository` calls it. */
+    const provisionFor = (sessionToken: string, input: { kind: string; instance: unknown; repository: Repository; environment?: string; extra?: Record<string, unknown> }) =>
+      callAction("provision", {
+        sessionToken, kind: input.kind, instance: input.instance,
+        pipeline: { repository: input.repository, ...(input.environment === undefined ? {} : { environment: input.environment }), ...input.extra },
+      });
+    const provisionServerFor = (sessionToken: string, name: string, repository: Repository) =>
+      provisionFor(sessionToken, { kind: KIND_CONVEX, instance: { name }, repository });
+    const notOwned = ({ owner, name }: Repository) => ({ status: "refused", reason: `${owner}/${name} is not a code repository registered to an organization this account owns` });
+    const NO_SESSION = { status: "refused", reason: "the session token opens no live session; sign in with `jive login`, or a deploy job with `jive login --cicd`" };
+    const keyCount = () => convexCloud.deployKeys.length;
+    const accountIdOf = async (sessionToken: string) => {
+      const { username } = (await new ConvexHttpClient(convexUrl).query(api.accounts.me, { sessionToken }))!;
+      return JSON.parse(await convex(["run", "--inline-query", `return (await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", "${username}")).first())._id`])) as string;
+    };
+    const rowOf = async (name: string) => JSON.parse(await convex(["run", "--inline-query", `return await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "${name}")).first()`])) as Record<string, unknown>;
+    /** A repository registered to the organization as a row, and what a person names it by. */
+    const registered = async (organizationName: string, suffix: string): Promise<Repository> => {
+      const repository = { repositoryId: `${run}-p-${suffix}`, repositoryOwnerId: `${run}-po-${suffix}`, owner: organizationName, name: `app-${suffix}` };
+      await registerRepository(organizationName, repository);
+      return { owner: repository.owner, name: repository.name };
+    };
+    /** A managed organization the owner created, unbound, with a repository registered to it. */
+    const ownedOrganization = async (suffix: string) => {
+      const name = `person-${suffix}-${run}`;
+      expect((await createOrganization(person.sessionToken, name, { hosting: "managed" })).body.status).toBe("success");
+      return { name, repository: await registered(name, suffix) };
+    };
+    let ownerId: string;
+    let otherId: string;
+
+    beforeAll(async () => {
+      ownerId = await accountIdOf(person.sessionToken);
+      otherId = await accountIdOf(other.sessionToken);
+      await convex(["run", "deploys:afterDeploy", JSON.stringify({ sourceCommitSha: "a1b2c3d", environment: "latest" })]);
+    }, TIMEOUT);
+
+    test("the owner gets the server's address and a key of its own that expires in an hour, not logged or stored, and the server is bound to the repository they named", async () => {
+      const { name, repository } = await ownedOrganization("owner");
+      const before = Date.now();
+      const { body } = await provisionServerFor(person.sessionToken, name, repository);
+      const key = convexCloud.deployKeys.at(-1)!;
+      expect(body.value).toEqual({ status: "ready", instanceId: expect.any(String), instance: { name }, outputs: { hosting: "managed", url: expect.any(String), deployKey: key.value } });
+      expect(key.name).toStartWith(`jive-${repository.owner}-${repository.name}-person-`);
+      expect(typeof key.expiresAt).toBe("number");
+      expect(key.expiresAt!).toBeGreaterThanOrEqual(before + 60 * 60 * 1000);
+      expect(key.expiresAt!).toBeLessThanOrEqual(Date.now() + 60 * 60 * 1000);
+      expect(JSON.stringify(body.logLines)).not.toContain(key.value);
+      expect(await storedKeyOf(await organizationIdOf(name))).toEqual([]);
+      expect(await boundTo(name)).toBe(`${run}-p-owner`);
+    }, TIMEOUT);
+
+    test("a use of the session by provisioning extends it", async () => {
+      const { name, repository } = await ownedOrganization("extends");
+      const sessionToken = `jive_soon-${crypto.randomUUID()}`;
+      await importRows("sessions", [{ accountId: ownerId, tokenHash: await sha256Hex(sessionToken), origin: "browser", createdAt: Date.now(), expiresAt: Date.now() + 2 * 60 * 1000 }]);
+      expect((await provisionServerFor(sessionToken, name, repository)).body.value.status).toBe("ready");
+      const me = await new ConvexHttpClient(convexUrl).query(api.accounts.me, { sessionToken });
+      expect(me!.sessionExpiresAt).toBeGreaterThan(Date.now() + 23 * 60 * 60 * 1000);
+    }, TIMEOUT);
+
+    test("another account gets no key and binds nothing, whether it owns no organization or one of its own", async () => {
+      const { name, repository } = await ownedOrganization("another");
+      const keys = keyCount();
+      expect((await provisionServerFor(other.sessionToken, name, repository)).body.value).toEqual(notOwned(repository));
+      await importRows("organizations", [{ name: `others-own-${run}`, seeded: true, ownerAccountId: otherId }]);
+      expect((await provisionServerFor(other.sessionToken, name, repository)).body.value).toEqual(notOwned(repository));
+      expect(keyCount()).toBe(keys);
+      expect(await boundTo(name)).toBeUndefined();
+    }, TIMEOUT);
+
+    test("a person naming a repository of an organization another account owns, or one registered to none, is refused the same way", async () => {
+      // Theirs is whole, so nothing but the owner check stands between it and its admin key.
+      const theirName = `others-whole-${run}`;
+      await importRows("organizations", [{ name: theirName, seeded: true, ownerAccountId: otherId, convexServer: { hosting: "selfHosted", url: "https://theirs.example" } }]);
+      await convex(["run", "seed:resourceImplementation", JSON.stringify({ organizationName: theirName, kind: KIND_CONVEX, implementation: "jive-resource-convex-deployment-organization" })]);
+      await convex(["run", "--component", "accountKeys", "convexServer:store", JSON.stringify({ organizationId: await organizationIdOf(theirName), sealedCredential: "a.b", keyVersion: 1 })]);
+      const theirs = await registered(theirName, "theirs");
+      const unregistered = { owner: "chaine-dance", name: `unregistered-${run}` };
+      const keys = keyCount();
+      for (const repository of [theirs, unregistered]) {
+        expect((await provisionServerFor(person.sessionToken, repository.owner, repository)).body.value).toEqual(notOwned(repository));
+      }
+      expect(keyCount()).toBe(keys);
+    }, TIMEOUT);
+
+    test("an organization with no owner is no one's, even its creator's or the registered owner's", async () => {
+      const server = { hosting: "selfHosted", url: "https://ownerless.example" };
+      await importRows("organizations", [
+        { name: `ownerless-seeded-${run}`, seeded: true, convexServer: server },
+        { name: `ownerless-created-${run}`, createdByAccountId: ownerId, convexServer: server },
+      ]);
+      for (const kind of ["seeded", "created"]) {
+        const repository = await registered(`ownerless-${kind}-${run}`, `ownerless-${kind}`);
+        expect((await provisionServerFor(person.sessionToken, `ownerless-${kind}-${run}`, repository)).body.value).toEqual(notOwned(repository));
+      }
+    }, TIMEOUT);
+
+    test("a signed-out session, an expired one and a made-up token are refused", async () => {
+      const { name, repository } = await ownedOrganization("dead");
+      const signedOut = await sessionOfAccountNamed("fir-brick-lens");
+      await new ConvexHttpClient(convexUrl).mutation(api.sessions.signOut, { sessionToken: signedOut });
+      const expired = `jive_expired-${crypto.randomUUID()}`;
+      await importRows("sessions", [{ accountId: ownerId, tokenHash: await sha256Hex(expired), origin: "browser", createdAt: Date.now() - 2000, expiresAt: Date.now() - 1000 }]);
+      const keys = keyCount();
+      for (const sessionToken of [signedOut, expired, "jive_not-a-token"]) {
+        expect((await provisionServerFor(sessionToken, name, repository)).body.value).toEqual(NO_SESSION);
+      }
+      expect(keyCount()).toBe(keys);
+      expect(await boundTo(name)).toBeUndefined();
+    }, TIMEOUT);
+
+    test("a person's session can't act as a pipeline: it names one, carries no claims, and is handed no connector's credential", async () => {
+      const { name, repository } = await ownedOrganization("pose");
+      const keys = keyCount();
+      expect((await provision(person.sessionToken, { kind: KIND_CONVEX, instance: { name } })).body).toMatchObject({ status: "success", value: { status: "refused", reason: expect.stringContaining("a person names the pipeline they provision for") } });
+      for (const { sessionToken } of [person, other]) {
+        expect(await packagesProvision(sessionToken)).toMatchObject({ body: { value: { status: "refused", reason: expect.stringContaining("a person names the pipeline they provision for") } } });
+      }
+      const job = { ref: "refs/heads/main", refProtected: true, eventName: "push", jobWorkflowRef: "jive-sh/jive/.github/workflows/reusable-pipeline.yml@refs/heads/main" };
+      for (const extra of [{ job }, { organizationId: await organizationIdOf(name) }, { workflowFile: "evil.yml" }]) {
+        expect((await provisionFor(person.sessionToken, { kind: KIND_CONVEX, instance: { name }, repository, extra })).body.status).toBe("error");
+      }
+      const issued = await callAction("connectorCredentials:issue", { sessionToken: person.sessionToken, variables: ["NPM_TOKEN"] });
+      expect(issued.body).toMatchObject({ status: "success", value: { issued: {}, refused: [{ variable: "NPM_TOKEN", reason: expect.stringContaining("no live pipeline session") }] } });
+      expect(keyCount()).toBe(keys);
+      expect(await boundTo(name)).toBeUndefined();
+    }, TIMEOUT);
+
+    test("a deploy job names no pipeline, its own or another's: its claims say which it is", async () => {
+      const { name, repository } = await ownedOrganization("jobnames");
+      const job = await jobOfRepository(name, `${run}-jobnames`);
+      const keys = keyCount();
+      expect((await provisionServerFor(job, name, repository)).body.value).toEqual({ status: "refused", reason: "a deploy job provisions for its own pipeline and names none" });
+      expect(keyCount()).toBe(keys);
+      expect(await boundTo(name)).toBeUndefined();
+    }, TIMEOUT);
+
+    test("a person's deploy target is decided as a deploy job's is: the instance, the binding and the registration", async () => {
+      const { name, repository } = await ownedOrganization("target");
+      const second = await registered(name, "target-second");
+      expect((await provisionServerFor(person.sessionToken, name, repository)).body.value.status).toBe("ready");
+      const keys = keyCount();
+      expect((await provisionServerFor(person.sessionToken, name, second)).body.value)
+        .toEqual({ status: "refused", reason: `the Convex server of ${name} is deployed by ${name}/app-target, which it is bound to` });
+      expect((await provisionServerFor(person.sessionToken, "jive-sh", repository)).body.value)
+        .toMatchObject({ status: "refused", reason: expect.stringContaining(`naming the repository's organization, ${name}`) });
+      const intruder = await registered("open-empires", "open-empires-intruder");
+      expect((await provisionServerFor(person.sessionToken, "open-empires", intruder)).body.value)
+        .toEqual({ status: "refused", reason: "the Convex server of open-empires is deployed by the repository its registration names" });
+      expect(keyCount()).toBe(keys);
+      expect(await boundTo(name)).toBe(`${run}-p-target`);
+      expect(await boundTo("open-empires")).toBe("1475377365");
+    }, TIMEOUT);
+
+    test("a person is minted no key for a row nobody can account for, another team's server, a moved one, or this server's own, though they own the row", async () => {
+      const names = { unaccounted: `p-unaccounted-${run}`, foreign: `p-foreign-${run}`, moved: `p-moved-${run}`, alias: `p-alias-${run}` };
+      const server = (slug: string, team = CONVEX_TEAM) => ({ hosting: "managed", url: `https://${slug}.convex.cloud`, team });
+      for (const { slug, url, deployment } of [
+        { slug: names.unaccounted, url: `https://${names.unaccounted}.convex.cloud`, deployment: undefined },
+        { slug: names.foreign, url: `https://${names.foreign}.convex.cloud`, deployment: undefined },
+        { slug: names.moved, url: "https://elsewhere.convex.cloud", deployment: undefined },
+        { slug: names.alias, url: "https://jive-server.convex.cloud", deployment: "d-jive-server" },
+      ]) {
+        const id = convexCloud.projects.length + 1;
+        convexCloud.projects.push({ id, slug, team: CONVEX_TEAM });
+        convexCloud.deployments.push({ projectId: id, name: deployment ?? `d-${slug}`, deploymentType: "prod", deploymentUrl: url, kind: "cloud" });
+      }
+      await importRows("organizations", [
+        { name: names.unaccounted, ownerAccountId: ownerId, convexServer: server(names.unaccounted) },
+        { name: names.foreign, seeded: true, ownerAccountId: ownerId, convexServer: server(names.foreign, CONVEX_TEAM + 1) },
+        { name: names.moved, seeded: true, ownerAccountId: ownerId, convexServer: server(names.moved) },
+        { name: names.alias, seeded: true, ownerAccountId: ownerId, convexServer: server("jive-server") },
+      ]);
+      const keys = keyCount();
+      for (const { name, reason } of [
+        { name: names.unaccounted, reason: "no record of who made" },
+        { name: names.foreign, reason: "is not in Jive's Convex team" },
+        { name: names.moved, reason: "whose production deployment is the one recorded" },
+        { name: names.alias, reason: "this server's own deployment is no organization's" },
+      ]) {
+        await convex(["run", "seed:resourceImplementation", JSON.stringify({ organizationName: name, kind: KIND_CONVEX, implementation: "jive-resource-convex-deployment-organization" })]);
+        const repository = await registered(name, name);
+        expect({ name, value: (await provisionServerFor(person.sessionToken, name, repository)).body.value }).toEqual({ name, value: { status: "refused", reason: expect.stringContaining(reason) } });
+        expect({ name, bound: await boundTo(name) }).toEqual({ name, bound: undefined });
+      }
+      expect(keyCount()).toBe(keys);
+    }, TIMEOUT);
+
+    test("whether the person still owns the organization is decided again before and inside the binding", async () => {
+      const { name } = await ownedOrganization("again");
+      const codeRepositoryId = JSON.parse(await convex(["run", "--inline-query", `return (await ctx.db.query("codeRepositories").collect()).find((r) => r.repositoryId === "${run}-p-again")._id`]));
+      const target = { organizationId: await organizationIdOf(name), codeRepositoryId };
+      for (const path of ["organizations:deployTarget", "organizations:bindConvexServer"]) {
+        expect(JSON.parse(await convex(["run", path, JSON.stringify({ ...target, askedByAccountId: otherId })]))).toEqual({ status: "refused", reason: "This account doesn't own this organization." });
+      }
+      expect(await boundTo(name)).toBeUndefined();
+      expect(JSON.parse(await convex(["run", "organizations:bindConvexServer", JSON.stringify({ ...target, askedByAccountId: ownerId })])).status).toBe("allowed");
+    }, TIMEOUT);
+
+    test("a name two registered repositories carry picks neither", async () => {
+      const { name, repository } = await ownedOrganization("twice");
+      await registerRepository(name, { repositoryId: `${run}-p-twice-again`, repositoryOwnerId: `${run}-po-twice-again`, ...repository });
+      expect((await provisionServerFor(person.sessionToken, name, repository)).body.value).toEqual({ status: "refused", reason: `several registered code repositories are named ${name}/app-twice, so Jive picks none` });
+      expect(await boundTo(name)).toBeUndefined();
+    }, TIMEOUT);
+
+    test("the owner of a self-hosted organization gets the address and admin key they gave, and another account neither", async () => {
+      const name = `person-selfhosted-${run}`;
+      await createOrganization(person.sessionToken, name, { hosting: "selfHosted", url: "https://own.example", adminKey: "own-admin-key" });
+      const repository = await registered(name, "selfhosted");
+      const answer = await provisionServerFor(other.sessionToken, name, repository);
+      expect(answer.body.value).toEqual(notOwned(repository));
+      expect(JSON.stringify(answer.body)).not.toContain("own-admin-key");
+      const { body } = await provisionServerFor(person.sessionToken, name, repository);
+      expect(body.value).toMatchObject({ status: "ready", outputs: { hosting: "selfHosted", url: "https://own.example", adminKey: "own-admin-key" } });
+      expect(JSON.stringify(body.logLines)).not.toContain("own-admin-key");
+    }, TIMEOUT);
+
+    test("for an npm package the trusted publisher is the named pipeline's, its environment is required, and another account changes nothing on npm", async () => {
+      const { name, repository } = await ownedOrganization("npm");
+      await configureNpm(name);
+      await convex(["run", "npmConnection:save", JSON.stringify({ organizationId: await organizationIdOf(name), token: NPM_TOKEN }), "--component", "accountKeys"]);
+      const packageName = `@chaine.dance/person-${run}`;
+      const ask = (sessionToken: string, environment?: string) => provisionFor(sessionToken, { kind: KIND, instance: { packageName }, repository, ...(environment === undefined ? {} : { environment }) });
+      npm.packages.set(packageName, { maintainers: ["jive-test-account"], publishedBy: ["trust-p"] });
+      const kept = npm.trust;
+      npm.trust = [{ id: "trust-p", type: "github", claims: { repository: `${repository.owner}/${repository.name}`, workflow_ref: { file: "pipeline.yml" }, environment: "release" } }];
+      const publishes = npm.publishes.length;
+      const written = npm.trustRequests;
+      try {
+        expect((await ask(other.sessionToken, "release")).body.value).toEqual(notOwned(repository));
+        expect((await ask(person.sessionToken)).body.value).toMatchObject({ status: "refused", reason: expect.stringContaining("registered for a GitHub Actions environment") });
+        for (const environment of ["", "has space", "a/b"]) {
+          expect((await ask(person.sessionToken, environment)).body.value).toMatchObject({ status: "refused", reason: expect.stringContaining("is named with 1 to 255") });
+        }
+        const ready = await ask(person.sessionToken, "release");
+        expect(ready.body.value).toEqual({ status: "ready", instanceId: expect.any(String), instance: { packageName } });
+        expect(JSON.stringify(ready.body)).not.toContain(NPM_TOKEN);
+        // Another environment isn't the publisher npm has, so it has to be written, which npm asks a person for.
+        expect((await ask(person.sessionToken, "latest")).body.value).toMatchObject({ status: "personNeeded", url: SECOND_FACTOR_PAGE });
+        const sibling = await registered(name, "npm-sibling");
+        expect((await provisionFor(person.sessionToken, { kind: KIND, instance: { packageName }, repository: sibling, environment: "release" })).body.value)
+          .toEqual({ status: "refused", reason: `${packageName} is provisioned for another code repository` });
+        expect(npm.publishes.length).toBe(publishes);
+        expect(npm.trustRequests).toBe(written);
+      } finally {
+        npm.trust = kept;
+      }
+    }, TIMEOUT);
+
+    test("an organization a person creates names them its owner, and an account's own ownership lets it create none", async () => {
+      const { name } = await ownedOrganization("record");
+      expect((await rowOf(name)).ownerAccountId).toBe(ownerId);
+      // `other` owns an organization by now, which doesn't make it an account that may create one.
+      expect((await createOrganization(other.sessionToken, `others-second-${run}`, { hosting: "managed" })).body).toMatchObject({ status: "error", errorData: "This account may not create an organization." });
+    }, TIMEOUT);
+
+    test("a deploy records fir-brick-lens as the owner of the registered organizations and of no other, and never over a recorded owner or on a row a person made", async () => {
+      for (const name of ["jive-sh", "open-empires"]) expect((await rowOf(name)).ownerAccountId).toBe(ownerId);
+      const unregistered = await run_(["bunx", "convex", "run", "organizations:recordRegisteredOwner", JSON.stringify({ organizationName: `ownerless-seeded-${run}` })]);
+      expect(unregistered.exitCode).not.toBe(0);
+      expect(unregistered.stderr).toContain("is not a registered organization");
+      expect((await rowOf(`ownerless-seeded-${run}`)).ownerAccountId).toBeUndefined();
+
+      // The whole table, with open-empires changed, as `convex import` keeps ids: no function can write these rows.
+      const all = JSON.parse(await convex(["run", "--inline-query", `return await ctx.db.query("organizations").collect()`])) as Array<Record<string, unknown>>;
+      const replace = async (rows: ReadonlyArray<unknown>) => {
+        const file = resolve(SERVER_DIR, ".test-home", `organizations-${crypto.randomUUID()}.jsonl`);
+        writeFileSync(file, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+        await convex(["import", "--table", "organizations", "--replace", "--yes", file]);
+        rmSync(file);
+      };
+      const withOpenEmpires = (change: Record<string, unknown>) => all.map((row) => {
+        if (row.name !== "open-empires") return row;
+        const { ownerAccountId: _owner, ...rest } = row;
+        return { ...rest, ...change };
+      });
+      const record = () => run_(["bunx", "convex", "run", "organizations:recordRegisteredOwner", JSON.stringify({ organizationName: "open-empires" })]);
+      try {
+        await replace(withOpenEmpires({ ownerAccountId: otherId }));
+        expect((await record()).stdout.trim()).toBe("false");
+        expect((await rowOf("open-empires")).ownerAccountId).toBe(otherId);
+
+        await replace(withOpenEmpires({ createdByAccountId: otherId }));
+        const made = await record();
+        expect(made.exitCode).not.toBe(0);
+        expect(made.stderr).toContain("was created by a person");
+        expect((await rowOf("open-empires")).ownerAccountId).toBeUndefined();
+
+        await replace(withOpenEmpires({}));
+        expect((await record()).stdout.trim()).toBe("true");
+        expect((await rowOf("open-empires")).ownerAccountId).toBe(ownerId);
+      } finally {
+        await replace(all);
+      }
+    }, TIMEOUT);
+
+    test("usage lists only the caller's own organizations", async () => {
+      const usage = await new ConvexHttpClient(convexUrl).action(api.organizations.usage, { sessionToken: person.sessionToken });
+      expect(usage.some(({ name }) => name === `person-owner-${run}`)).toBe(true);
+      // Another account's organization, in Jive's team, and one with no owner.
+      await importRows("organizations", [
+        { name: `theirs-managed-${run}`, seeded: true, ownerAccountId: otherId, convexServer: { hosting: "managed", url: `http://127.0.0.1:${managementApi.port}/deployment/theirs`, team: CONVEX_TEAM } },
+        { name: `ownerless-managed-${run}`, seeded: true, convexServer: { hosting: "managed", url: `http://127.0.0.1:${managementApi.port}/deployment/ownerless`, team: CONVEX_TEAM } },
+      ]);
+      usageRequests.length = 0;
+      const again = await new ConvexHttpClient(convexUrl).action(api.organizations.usage, { sessionToken: person.sessionToken });
+      expect(again.map(({ name }) => name)).toEqual(usage.map(({ name }) => name));
+      expect(usageRequests).not.toContain("theirs");
+      expect(usageRequests).not.toContain("ownerless");
+    }, TIMEOUT);
+  });
 });
 
 describe("handing a connector's credential to a deploy job", () => {
