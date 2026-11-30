@@ -305,7 +305,13 @@ export const claimWithToken = internalMutation({
     // The account is read again at claim time: one deleted since approving gets no session.
     if (await ctx.db.get(request.approvedAccountId) === null) return { status: "gone" } as const;
     const accountId = request.approvedAccountId;
+    // So is the passkey that approved it, and for a phone link the session that opened it: the link ends with either.
     const maybePasskeyId = request.approvedPasskeyId ?? request.addsPasskeyAuthorizedBy;
+    if (maybePasskeyId !== undefined && (await ctx.db.get(maybePasskeyId))?.accountId !== accountId) return { status: "gone" } as const;
+    if (request.addsPasskeyAuthorizedBy !== undefined) {
+      const opener = request.openedBySessionId === undefined ? null : await ctx.db.get(request.openedBySessionId);
+      if (opener === null || opener.accountId !== accountId || opener.revokedAt !== undefined || opener.expiresAt <= now) return { status: "gone" } as const;
+    }
     await ctx.db.patch(request._id, { claimedAt: now });
     const deviceId = await deviceClaiming(ctx.db, { request, accountId, now });
     const { sessionId, expiresAt } = await insertAccountSession(ctx.db, {
