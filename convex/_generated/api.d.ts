@@ -572,16 +572,10 @@ export declare const internal: {
       { name: string },
       boolean
     >;
-    isSignedIn: FunctionReference<
-      "query",
-      "internal",
-      { sessionToken: string },
-      boolean
-    >;
     managedServers: FunctionReference<
       "query",
       "internal",
-      {},
+      { team: number },
       Array<{ name: string; url: string }>
     >;
     recordConvexServer: FunctionReference<

@@ -3,7 +3,7 @@ import { components, internal } from "./_generated/api";
 import { action, internalMutation, internalQuery, query } from "./_generated/server";
 import { CONVEX_DEPLOYMENT_IMPLEMENTATION, convexServer, convexServerChoice, convexServerFor, ORGANIZATION_NAME, publicConvexServer, publicConvexServerOf } from "./model/convexServers";
 import { currentMonthUsage, readCurrentMonthUsage } from "./model/convexDeploymentUsage";
-import { organizationCallerOf } from "./model/organizationOwner";
+import { NOT_THE_OWNER, organizationCallerOf } from "./model/organizationOwner";
 import { NOT_SIGNED_IN, resolveSession } from "./model/sessions";
 
 /**
@@ -60,12 +60,6 @@ export const create = action({
     await ctx.runAction(components.accountKeys.convexServer.save, { organizationId, credential: created.credential });
     return { name, convexServer: publicConvexServerOf(created.server) };
   },
-});
-
-export const isSignedIn = internalQuery({
-  args: { sessionToken: v.string() },
-  returns: v.boolean(),
-  handler: async (ctx, { sessionToken }) => await resolveSession(ctx.db, sessionToken) !== null,
 });
 
 /** Whether the session's account may act for an organization, and which account it is. */
@@ -139,10 +133,10 @@ export const convexServerUrl = query({
 
 /**
  * Each managed organization's Convex usage this calendar month (UTC), as its deployment reports it
- * (`model/convexDeploymentUsage.ts`), for any signed-in account: Convex bills Jive's team as one bill, so this is what
- * each organization costs. Read with Jive's team access token, since every managed server is in Jive's team. A
- * self-hosted organization, or one with no server, is not listed. An organization whose deployment does not answer is
- * listed as `unavailable`, with Convex's reason, beside the others.
+ * (`model/convexDeploymentUsage.ts`), for the account that owns the organizations: Convex bills Jive's team as one bill,
+ * so this is what each organization costs. Read with Jive's team access token, so only from a server recorded in Jive's
+ * own team: the token never goes to another team's deployment. A self-hosted organization, or one with no server, is
+ * not listed. One whose deployment does not answer is listed as `unavailable`, never with what it answered.
  */
 export const usage = action({
   args: { sessionToken: v.string() },
@@ -154,26 +148,31 @@ export const usage = action({
     ),
   })),
   handler: async (ctx, { sessionToken }) => {
-    if (!await ctx.runQuery(internal.organizations.isSignedIn, { sessionToken })) throw new ConvexError(NOT_SIGNED_IN);
+    const caller = await ctx.runQuery(internal.organizations.caller, { sessionToken });
+    if (caller.status === "notSignedIn") throw new ConvexError(NOT_SIGNED_IN);
+    if (caller.status === "notTheOwner") throw new ConvexError(NOT_THE_OWNER);
     const token = process.env.CONVEX_TEAM_ACCESS_TOKEN;
-    if (token === undefined || token.trim() === "") throw new ConvexError("This Jive server has no Convex team token to read usage with.");
-    const managed = await ctx.runQuery(internal.organizations.managedServers, {});
+    const team = Number(process.env.CONVEX_TEAM_ID);
+    if (token === undefined || token.trim() === "" || !Number.isInteger(team) || team <= 0) {
+      throw new ConvexError("This Jive server has no Convex team to read usage from.");
+    }
+    const managed = await ctx.runQuery(internal.organizations.managedServers, { team });
     return await Promise.all(managed.map(async ({ name, url }) => {
       try {
         return { name, usage: { status: "measured" as const, ...await readCurrentMonthUsage({ deploymentUrl: url, token: token.trim() }) } };
-      } catch (error) {
-        return { name, usage: { status: "unavailable" as const, reason: error instanceof Error ? error.message : String(error) } };
+      } catch {
+        return { name, usage: { status: "unavailable" as const, reason: "Its Convex deployment did not report its usage." } };
       }
     }));
   },
 });
 
-/** Every organization with a managed server, by name, and the server's address. */
+/** Every organization whose managed server is in `team`, by name, and the server's address. */
 export const managedServers = internalQuery({
-  args: {},
+  args: { team: v.number() },
   returns: v.array(v.object({ name: v.string(), url: v.string() })),
-  handler: async (ctx) => {
+  handler: async (ctx, { team }) => {
     const organizations = await ctx.db.query("organizations").withIndex("by_name").collect();
-    return organizations.flatMap(({ name, convexServer }) => convexServer !== undefined && convexServer.hosting === "managed" ? [{ name, url: convexServer.url }] : []);
+    return organizations.flatMap(({ name, convexServer }) => convexServer !== undefined && convexServer.hosting === "managed" && convexServer.team === team ? [{ name, url: convexServer.url }] : []);
   },
 });

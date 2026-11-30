@@ -51,6 +51,8 @@ const convexCloud = {
   deployKeys: [] as Array<{ deployment: string; name: string; expiresAt: number | undefined; allowedActions: Array<string> }>,
   unauthorized: 0,
 };
+/** Each deployment asked for its usage, by name. */
+const usageRequests: Array<string> = [];
 let managementApi: ReturnType<typeof Bun.serve>;
 
 let signingKey: CryptoKey;
@@ -181,6 +183,8 @@ beforeAll(async () => {
       // A deployment created here lives on this fake too, at /deployment/<name>, and reports its usage with a team token.
       const usagePath = new URL(request.url).pathname.match(/^\/deployment\/([^/]+)\/api\/v1\/get_current_usage$/);
       if (usagePath !== null) {
+        usageRequests.push(usagePath[1]!);
+        if (usagePath[1]!.startsWith("broken")) return new Response("internal detail", { status: 500 });
         if (request.headers.get("authorization") !== `Convex ${CONVEX_TEAM_TOKEN}`) return new Response("unauthorized", { status: 401 });
         return Response.json({ seedStatus: "complete", metrics: {
           functionCalls: { unit: "calls", usage: { current_day: 12, current_month: 340 } },
@@ -557,6 +561,31 @@ describe("organizations and their Convex servers", () => {
     expect(usage.find((organization) => organization.name === `selfhosted-${run}`)).toBeUndefined();
     expect(JSON.stringify(usage)).not.toContain(CONVEX_TEAM_TOKEN);
     await expect(new ConvexHttpClient(convexUrl).action(api.organizations.usage, { sessionToken: "jive_session_unknown" })).rejects.toThrow("The session token opens no live session");
+  }, TIMEOUT);
+
+  test("another account reads no organization's usage, and no deployment is asked", async () => {
+    usageRequests.length = 0;
+    await expect(new ConvexHttpClient(convexUrl).action(api.organizations.usage, { sessionToken: other.sessionToken })).rejects.toThrow("This account doesn't own this organization.");
+    expect(usageRequests).toEqual([]);
+  }, TIMEOUT);
+
+  test("Jive's team token is never sent to a deployment recorded in another team, and a deployment's failure is reported without its text", async () => {
+    const address = (name: string) => `http://127.0.0.1:${managementApi.port}/deployment/${name}`;
+    mkdirSync(resolve(SERVER_DIR, ".test-home"), { recursive: true });
+    const rows = resolve(SERVER_DIR, ".test-home", `usage-${run}.jsonl`);
+    writeFileSync(rows, [
+      { name: `foreign-${run}`, seeded: true, convexServer: { hosting: "managed", url: address(`foreign-${run}`), team: CONVEX_TEAM + 1 } },
+      { name: `broken-${run}`, seeded: true, convexServer: { hosting: "managed", url: address(`broken-${run}`), team: CONVEX_TEAM } },
+    ].map((row) => `${JSON.stringify(row)}\n`).join(""));
+    await convex(["import", "--table", "organizations", "--append", "--yes", rows]);
+    rmSync(rows);
+    usageRequests.length = 0;
+    const usage = await new ConvexHttpClient(convexUrl).action(api.organizations.usage, { sessionToken: person.sessionToken });
+    expect(usage.some(({ name }) => name === `foreign-${run}`)).toBe(false);
+    expect(usageRequests).not.toContain(`foreign-${run}`);
+    expect(usageRequests).toContain(`broken-${run}`);
+    expect(usage.find(({ name }) => name === `broken-${run}`)!.usage).toEqual({ status: "unavailable", reason: "Its Convex deployment did not report its usage." });
+    expect(JSON.stringify(usage)).not.toContain("internal detail");
   }, TIMEOUT);
 
   test("a project already in Jive's team is refused, never adopted: no deployment, no deploy key, no organization", async () => {

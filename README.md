@@ -127,8 +127,8 @@ address, or null, with no session: an organization package's `deploy-plan` runs 
 in. Jive records no membership yet, so nothing names members or roles.
 
 **What each managed organization costs.** Convex bills Jive's team as one bill, so `organizations:usage({ sessionToken })`
-returns, to any signed-in account, each managed organization's usage this calendar month (UTC), read from its deployment
-with Jive's team access token (`GET <deployment URL>/api/v1/get_current_usage`, a beta Convex endpoint,
+returns, to the account that owns the organizations, each managed organization's usage this calendar month (UTC), read
+from its deployment with Jive's team access token, only when that deployment is recorded in Jive's own team (`GET <deployment URL>/api/v1/get_current_usage`, a beta Convex endpoint,
 `convex/model/convexDeploymentUsage.ts`): `{ name, usage }`, where `usage` is `{ status: "measured", seedStatus, metrics }`,
 each metric `{ metric, unit, currentMonth }` (a `dollars` unit is money), or `{ status: "unavailable", reason }` when
 the deployment does not answer. Below `seedStatus` `complete`, Convex has not loaded all earlier usage, so figures may
