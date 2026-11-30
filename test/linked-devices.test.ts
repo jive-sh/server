@@ -24,6 +24,8 @@ const TORONTO = { city: "Toronto", region: "Ontario", countryCode: "CA", latitud
 
 let fakes: ReturnType<typeof Bun.serve>;
 let lookups = 0;
+/** The push tokens the fake push service was sent to. */
+let pushed: Array<string> = [];
 let devServer: DevServer | undefined;
 let client: ConvexHttpClient;
 
@@ -37,7 +39,8 @@ beforeAll(async () => {
         lookups += 1;
         return Response.json({ city: "Toronto", region: "Ontario", country: { short_name: "CA" }, latitude: 43.70011, longitude: -79.4163 });
       }
-      const messages = await request.json() as Array<unknown>;
+      const messages = await request.json() as Array<{ readonly to: string }>;
+      pushed.push(...messages.map(({ to }) => to));
       return Response.json({ data: messages.map(() => ({ status: "ok", id: crypto.randomUUID() })) });
     },
   });
@@ -573,6 +576,78 @@ describe("a phone", () => {
     const account = await newAccount();
     await client.mutation(api.approvalDevices.enable, { sessionToken: account.sessionToken, expoPushToken: pushToken(), label: "Pixel 10 Pro" });
     expect(await devicesOf(account.sessionToken)).toMatchObject([{ kind: "phone", name: "Pixel 10 Pro", thisDevice: true, remoteApproval: "on" }]);
+  }, TIMEOUT);
+});
+
+describe("a push token another account learned", () => {
+  const ANOTHER_ACCOUNT = "This phone already gets another account's sign-in requests. Turn phone approval off in that account first.";
+  const enable = async (sessionToken: string, expoPushToken: string) => await client.mutation(api.approvalDevices.enable, { sessionToken, expoPushToken, label: "Theirs" });
+  const registrationOf = async (token: string) =>
+    await inlineQuery(`return (await ctx.db.query("approvalDevices").withIndex("by_expo_push_token", (q) => q.eq("expoPushToken", "${token}")).collect()).map(({ accountId, label, deviceId }) => ({ accountId, label, deviceId: deviceId ?? null }))`);
+
+  /** Another account tries to take the registration: it is refused, nothing of it changes, and the owner's request still rings that phone and no other account's does. */
+  async function refusedToEveryoneElse(input: { readonly owner: { readonly sessionToken: string }; readonly token: string }): Promise<void> {
+    const before = await registrationOf(input.token);
+    expect(before).toHaveLength(1);
+    const stranger = await newAccount();
+    const identified = await newAccount();
+    await phone(identified.sessionToken, randomSecret(), { osName: "Thief" });
+    for (const { sessionToken } of [stranger, identified]) {
+      const answer = await enable(sessionToken, input.token).then(() => "it was enabled", (error: unknown) => error instanceof ConvexError ? String(error.data) : String(error));
+      expect(answer).toBe(ANOTHER_ACCOUNT);
+      expect((await client.action(api.signInRequests.open, { previousSessionToken: sessionToken })).approvalDevices).toBe(0);
+    }
+    expect(await registrationOf(input.token)).toEqual(before);
+    pushed = [];
+    expect((await client.action(api.signInRequests.open, { previousSessionToken: input.owner.sessionToken })).approvalDevices).toBe(1);
+    for (let waited = 0; waited < 20 && pushed.length === 0; waited += 1) await Bun.sleep(250);
+    expect(pushed).toEqual([input.token]);
+  }
+
+  test("takes nothing from a phone in use, identified or not", async () => {
+    const owner = await newAccount();
+    const token = pushToken();
+    await enable(owner.sessionToken, token);
+    await refusedToEveryoneElse({ owner, token });
+    await phone(owner.sessionToken, randomSecret());
+    await refusedToEveryoneElse({ owner, token });
+  }, TIMEOUT);
+
+  test("takes nothing from a registration from before, whose phone row has no session", async () => {
+    const owner = await newAccount();
+    const token = pushToken();
+    await importRows("approvalDevices", [{ accountId: await accountIdOf(owner.username), expoPushToken: token, label: "Pixel 10 Pro", createdAt: Date.now() - 1000 }]);
+    await convex(["run", "linkedDevices:backfill", "{}"]);
+    const [registration] = await registrationOf(token) as Array<{ readonly deviceId: string }>;
+    expect((await devicesOf(owner.sessionToken)).find(({ deviceId }) => deviceId === registration!.deviceId)).toMatchObject({ kind: "phone", signedIn: false, remoteApproval: "on" });
+    await refusedToEveryoneElse({ owner, token });
+  }, TIMEOUT);
+
+  test("takes nothing from a registration with no device, nor from a phone signed out of its account", async () => {
+    const owner = await newAccount();
+    const token = pushToken();
+    await importRows("approvalDevices", [{ accountId: await accountIdOf(owner.username), expoPushToken: token, label: "Pixel 10 Pro", createdAt: Date.now() - 1000 }]);
+    await refusedToEveryoneElse({ owner, token });
+    const phoneSession = await signIn(owner.passkey);
+    const other = pushToken();
+    await enable(phoneSession, other);
+    await client.mutation(api.sessions.signOut, { sessionToken: phoneSession });
+    await client.mutation(api.approvalDevices.disable, { sessionToken: owner.sessionToken, expoPushToken: token });
+    await refusedToEveryoneElse({ owner, token: other });
+  }, TIMEOUT);
+
+  test("the account itself turns it on again from any of its sessions, and another account once it is off", async () => {
+    const owner = await newAccount();
+    const token = pushToken();
+    await enable(owner.sessionToken, token);
+    const again = await signIn(owner.passkey);
+    await enable(again, token);
+    expect(await thisDevice(again)).toMatchObject({ remoteApproval: "on" });
+    const next = await newAccount();
+    expect(await refusal(enable(next.sessionToken, token))).toBe(ANOTHER_ACCOUNT);
+    await client.mutation(api.approvalDevices.disable, { sessionToken: again, expoPushToken: token });
+    await enable(next.sessionToken, token);
+    expect(await thisDevice(next.sessionToken)).toMatchObject({ remoteApproval: "on" });
   }, TIMEOUT);
 });
 

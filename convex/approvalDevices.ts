@@ -34,7 +34,12 @@ async function callerOf(db: DatabaseWriter, sessionToken: string): Promise<Doc<"
   return session;
 }
 
-/** Turns phone approval on for this phone. A token already registered moves to this account. */
+const ANOTHER_ACCOUNT = "This phone already gets another account's sign-in requests. Turn phone approval off in that account first.";
+
+/**
+ * Turns phone approval on for this phone. A push token proves nothing of who holds the phone, so one registered to another
+ * account is refused whatever device it is on: only that account turns it off (`disable`).
+ */
 export const enable = mutation({
   args: { sessionToken: v.string(), expoPushToken: v.string(), label: v.string() },
   returns: v.null(),
@@ -42,11 +47,12 @@ export const enable = mutation({
     const { accountId, deviceId } = await callerOf(ctx.db, sessionToken);
     if (!EXPO_PUSH_TOKEN.test(expoPushToken)) throw new ConvexError("That is not an Expo push token.");
     const existing = await ctx.db.query("approvalDevices").withIndex("by_expo_push_token", (q) => q.eq("expoPushToken", expoPushToken)).unique();
+    if (existing !== null && existing.accountId !== accountId) throw new ConvexError(ANOTHER_ACCOUNT);
     const trimmedLabel = label.trim().slice(0, 80) || "Phone";
     if (existing === null) {
       await ctx.db.insert("approvalDevices", { accountId, expoPushToken, label: trimmedLabel, createdAt: Date.now(), ...(deviceId === undefined ? {} : { deviceId }) });
     } else {
-      await ctx.db.patch(existing._id, { accountId, label: trimmedLabel, deviceId });
+      await ctx.db.patch(existing._id, { label: trimmedLabel, deviceId });
     }
     // Only the Jive app on a phone has a push token, so the device that gave one is a phone.
     const phone = deviceId === undefined ? null : await ctx.db.get(deviceId);

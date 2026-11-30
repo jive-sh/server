@@ -188,7 +188,8 @@ it as `unidentifiedMachine`. The Jive app's own requests name no session and get
 **Phone approval.** Alex (2026-11-01): "once an account is registered someone can enable phone approval such that
 authn requests from cli will come to a signed in phone and if i approve on my phone then the session token will be
 granted to the requestor". The Jive app on a phone, signed in with the account's passkey, calls
-`approvalDevices:enable` with its Expo push token. A program names the account by passing its last session token,
+`approvalDevices:enable` with its Expo push token; one registered to another account is refused until that account turns it
+off. A program names the account by passing its last session token,
 expired or not, as `signInRequests:open({ previousSessionToken })`; a revoked or unknown token names nobody. `open`
 then pushes the request to that account's phones through Expo's push service (`approvalDevices:pushSignInRequest`,
 scheduled from the same transaction), with a sentence naming the programs, the machine, its trust label and its address
