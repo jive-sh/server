@@ -5,8 +5,11 @@ import type { Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
 import { allowedOrigins } from "./model/androidApps";
 import { relyingParty, run } from "./model/ceremony";
+import { nicknameOf } from "./model/machines";
 import { usernameFor } from "./model/naming";
-import { insertAccountSession, resolveAndExtendSession, resolveSession } from "./model/sessions";
+import { recordEvent } from "./model/deviceEvents";
+import { insertDevice } from "./model/linkedDevices";
+import { addPasskeyPermission, insertAccountSession, resolveAndExtendSession, resolveSession } from "./model/sessions";
 import { approveSignInRequest } from "./model/signInRequests";
 import { ensureAccountKey } from "./ssh";
 import { challengePurpose } from "./schema";
@@ -122,6 +125,7 @@ export const signIn = action({
     const sessionToken = mintSecret(SESSION_TOKEN_PREFIX);
     const opened = await ctx.runMutation(internal.auth.openSession, {
       accountId: passkey.accountId,
+      passkeyId: passkey.passkeyId,
       tokenHash: await sha256Hex(sessionToken),
       signInRequestId,
       trustedMachineName,
@@ -171,9 +175,9 @@ export const addPasskeyOptions = action({
  * of the session those options were issued to.
  */
 export const addPasskey = action({
-  args: { sessionToken: v.string(), challenge: v.string(), response: v.any() },
+  args: { sessionToken: v.string(), challenge: v.string(), response: v.any(), name: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx, { sessionToken, challenge, response }) => {
+  handler: async (ctx, { sessionToken, challenge, response, name }) => {
     const party = await relyingParty();
     const account = await ctx.runMutation(internal.auth.accountOfSession, { sessionToken });
     if (account === null) throw new ConvexError(SESSION_ENDED);
@@ -183,7 +187,7 @@ export const addPasskey = action({
     if (account.accountId !== spent.accountId || account.sessionId !== spent.sessionId) throw new ConvexError(SESSION_ENDED);
     const expectedOrigins = await run(allowedOrigins({ relyingParty: party, response }));
     const passkey = await run(verifyRegistration({ relyingParty: party, expectedOrigins, challenge, response: response as RegistrationResponseJSON }));
-    await ctx.runMutation(internal.auth.attachPasskey, { sessionToken, authorizedBy: spent.authorizedBy, phoneLink: spent.phoneLink === true, ...passkey });
+    await ctx.runMutation(internal.auth.attachPasskey, { sessionToken, authorizedBy: spent.authorizedBy, phoneLink: spent.phoneLink === true, ...(name === undefined ? {} : { name }), ...passkey });
     return null;
   },
 });
@@ -212,22 +216,23 @@ export const accountOfSession = internalMutation({
  * it. A phone link's session spends its one permission here, so options it asked for twice add one passkey.
  */
 export const attachPasskey = internalMutation({
-  args: { sessionToken: v.string(), authorizedBy: v.id("passkeys"), phoneLink: v.boolean(), credentialId: v.string(), publicKey: v.string() },
+  args: { sessionToken: v.string(), authorizedBy: v.id("passkeys"), phoneLink: v.boolean(), credentialId: v.string(), publicKey: v.string(), name: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx, { sessionToken, authorizedBy, phoneLink, credentialId, publicKey }) => {
+  handler: async (ctx, { sessionToken, authorizedBy, phoneLink, credentialId, publicKey, name }) => {
     const session = await resolveSession(ctx.db, sessionToken);
     if (session === null) throw new ConvexError(SESSION_ENDED);
     const accountId = session.accountId;
     const authorizing = await ctx.db.get(authorizedBy);
     if (authorizing === null || authorizing.accountId !== accountId) throw new ConvexError(ADDING_TAKES_A_PASSKEY);
     if (phoneLink) {
-      if (session.addsPasskey === undefined || session.addsPasskey.until <= Date.now()) throw new ConvexError(ADDING_TAKES_A_PASSKEY);
+      if (addPasskeyPermission(session, Date.now()) === undefined) throw new ConvexError(ADDING_TAKES_A_PASSKEY);
       await ctx.db.patch(session._id, { addsPasskey: undefined });
     }
     if (await ctx.db.query("passkeys").withIndex("by_credential_id", (q) => q.eq("credentialId", credentialId)).first() !== null) {
       throw new ConvexError("That passkey is already registered.");
     }
-    await ctx.db.insert("passkeys", { accountId, credentialId, publicKey, createdAt: Date.now() });
+    const typed = name === undefined ? "" : nicknameOf({ typed: name, fallback: "" });
+    await ctx.db.insert("passkeys", { accountId, credentialId, publicKey, createdAt: Date.now(), ...(typed === "" ? {} : { name: typed }) });
     return null;
   },
 });
@@ -297,23 +302,31 @@ export const spendChallenge = internalMutation({
 
 export const passkeyByCredentialId = internalQuery({
   args: { credentialId: v.string() },
-  returns: v.union(v.null(), v.object({ accountId: v.id("accounts"), credentialId: v.string(), publicKey: v.string() })),
+  returns: v.union(v.null(), v.object({ passkeyId: v.id("passkeys"), accountId: v.id("accounts"), credentialId: v.string(), publicKey: v.string() })),
   handler: async (ctx, { credentialId }) => {
     const passkey = await ctx.db.query("passkeys").withIndex("by_credential_id", (q) => q.eq("credentialId", credentialId)).unique();
-    return passkey === null ? null : { accountId: passkey.accountId, credentialId: passkey.credentialId, publicKey: passkey.publicKey };
+    return passkey === null ? null : { passkeyId: passkey._id, accountId: passkey.accountId, credentialId: passkey.credentialId, publicKey: passkey.publicKey };
   },
 });
 
+/** The session a passkey ceremony opens, on a device not yet known: its check-in says which it is (`linkedDevices.ts`). */
 async function insertSession(ctx: MutationCtx, input: {
   readonly accountId: Id<"accounts">;
+  readonly passkeyId: Id<"passkeys">;
   readonly tokenHash: string;
   readonly signInRequestId: string | undefined;
   readonly trustedMachineName: string | undefined;
 }): Promise<{ readonly expiresAt: number }> {
+  const { accountId, passkeyId, tokenHash } = input;
+  const now = Date.now();
+  await ctx.db.patch(passkeyId, { lastUsedAt: now });
+  const deviceId = await insertDevice(ctx.db, { accountId, kind: "unknown", trusted: false, firstSeenAt: now, lastSignedInAt: now });
+  const { sessionId, expiresAt } = await insertAccountSession(ctx.db, { accountId, tokenHash, origin: "browser", deviceId, passkeyId });
+  await recordEvent(ctx.db, { accountId, deviceId, at: now, event: "signIn", outcome: "signedIn", sessionId });
   if (input.signInRequestId !== undefined) {
-    await approveSignInRequest(ctx, { requestId: input.signInRequestId, accountId: input.accountId, maybeTrustedMachineName: input.trustedMachineName });
+    await approveSignInRequest(ctx, { requestId: input.signInRequestId, accountId, passkeyId, sessionId, maybeTrustedMachineName: input.trustedMachineName });
   }
-  return await insertAccountSession(ctx.db, { accountId: input.accountId, tokenHash: input.tokenHash, origin: "browser" });
+  return { expiresAt };
 }
 
 /** Account, passkey and session in one transaction: an account without its passkey could never be signed in to. */
@@ -337,19 +350,21 @@ export const createAccount = internalMutation({
     }
     const now = Date.now();
     const accountId = await ctx.db.insert("accounts", { username, webAuthnUserId, createdAt: now });
-    await ctx.db.insert("passkeys", { accountId, credentialId, publicKey, createdAt: now });
-    const { expiresAt } = await insertSession(ctx, { accountId, tokenHash, signInRequestId, trustedMachineName });
+    const passkeyId = await ctx.db.insert("passkeys", { accountId, credentialId, publicKey, createdAt: now });
+    const { expiresAt } = await insertSession(ctx, { accountId, passkeyId, tokenHash, signInRequestId, trustedMachineName });
     return { expiresAt, accountId };
   },
 });
 
 export const openSession = internalMutation({
-  args: { accountId: v.id("accounts"), tokenHash: v.string(), signInRequestId: v.optional(v.string()), trustedMachineName: v.optional(v.string()) },
+  args: { accountId: v.id("accounts"), passkeyId: v.id("passkeys"), tokenHash: v.string(), signInRequestId: v.optional(v.string()), trustedMachineName: v.optional(v.string()) },
   returns: v.object({ expiresAt: v.number(), username: v.string() }),
-  handler: async (ctx, { accountId, tokenHash, signInRequestId, trustedMachineName }) => {
+  handler: async (ctx, { accountId, passkeyId, tokenHash, signInRequestId, trustedMachineName }) => {
     const account = await ctx.db.get(accountId);
-    if (account === null) throw new ConvexError("That passkey is not registered with Jive.");
-    const { expiresAt } = await insertSession(ctx, { accountId, tokenHash, signInRequestId, trustedMachineName });
+    // The passkey was verified in the action; one removed since opens nothing.
+    const passkey = await ctx.db.get(passkeyId);
+    if (account === null || passkey === null || passkey.accountId !== accountId) throw new ConvexError("That passkey is not registered with Jive.");
+    const { expiresAt } = await insertSession(ctx, { accountId, passkeyId, tokenHash, signInRequestId, trustedMachineName });
     return { expiresAt, username: account.username };
   },
 });

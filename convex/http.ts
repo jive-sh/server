@@ -2,6 +2,7 @@ import { httpRouter } from "convex/server";
 import { Schema } from "effect";
 import { internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
+import { relyingParty } from "./model/ceremony";
 
 /**
  * `POST /sign-in-requests` on the deployment's site URL: how `jive-daemon` opens a sign-in request for its machine
@@ -27,7 +28,65 @@ export function clientAddressOf(headers: Headers): string | undefined {
   return real === null || real.trim() === "" ? undefined : real.trim().slice(0, 64);
 }
 
+const CheckInBody = Schema.Struct({
+  sessionToken: Schema.String,
+  deviceSecret: Schema.String,
+  kind: Schema.Literals(["phone", "browser"]),
+  osName: Schema.String,
+  expoPushToken: Schema.optionalKey(Schema.String),
+});
+const decodeCheckIn = Schema.decodeUnknownOption(CheckInBody);
+
+const ComputerCheckInBody = Schema.Struct({
+  sessionToken: Schema.String,
+  machine: Schema.Struct({ publicKey: Schema.String, osName: Schema.String, keyStorage: Schema.String }),
+  signedAt: Schema.Number,
+  signature: Schema.String,
+});
+const decodeComputerCheckIn = Schema.decodeUnknownOption(ComputerCheckInBody);
+
+/** Only the website's pages call `/device-check-in` from a browser; the app and `jive-daemon` are not browsers. */
+const websiteHeaders = async (): Promise<Record<string, string>> => ({
+  "access-control-allow-origin": (await relyingParty()).origin,
+  "access-control-allow-methods": "POST",
+  "access-control-allow-headers": "content-type",
+  vary: "origin",
+});
+
 const http = httpRouter();
+
+/** `POST /device-check-in`: a phone's app or a browser says which device its session is on (`linkedDevices.ts`). */
+http.route({
+  path: "/device-check-in",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const headers = await websiteHeaders();
+    const maybeBody = decodeCheckIn(await request.json().catch(() => null));
+    if (maybeBody._tag === "None") return Response.json({ status: "refused", reason: "that is not a check-in of this server's shape" }, { status: 400, headers });
+    const ipAddress = clientAddressOf(request.headers);
+    const outcome = await ctx.runAction(internal.linkedDevices.checkInWithSecret, { ...maybeBody.value, ...(ipAddress === undefined ? {} : { ipAddress }) });
+    return Response.json(outcome, { status: outcome.status === "recorded" ? 200 : 403, headers });
+  }),
+});
+
+http.route({
+  path: "/device-check-in",
+  method: "OPTIONS",
+  handler: httpAction(async () => new Response(null, { status: 204, headers: await websiteHeaders() })),
+});
+
+/** `POST /computer-check-in`: `jive-daemon` says which computer its session is on, signed with the machine's key. */
+http.route({
+  path: "/computer-check-in",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const maybeBody = decodeComputerCheckIn(await request.json().catch(() => null));
+    if (maybeBody._tag === "None") return Response.json({ status: "refused", reason: "that is not a check-in of this server's shape; upgrade jive" }, { status: 400 });
+    const ipAddress = clientAddressOf(request.headers);
+    const outcome = await ctx.runAction(internal.linkedDevices.checkInWithKey, { ...maybeBody.value, ...(ipAddress === undefined ? {} : { ipAddress }) });
+    return Response.json(outcome, { status: outcome.status === "recorded" ? 200 : 403 });
+  }),
+});
 
 http.route({
   path: "/sign-in-requests",

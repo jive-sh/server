@@ -57,7 +57,7 @@ export declare const api: {
     addPasskey: FunctionReference<
       "action",
       "public",
-      { challenge: string; response: any; sessionToken: string },
+      { challenge: string; name?: string; response: any; sessionToken: string },
       null
     >;
     addPasskeyOptions: FunctionReference<
@@ -128,6 +128,21 @@ export declare const api: {
       { challenge: string; response: any; sessionToken: string },
       { options: any }
     >;
+    list: FunctionReference<
+      "query",
+      "public",
+      { sessionToken: string },
+      {
+        passkeys: Array<{
+          addedAt: number;
+          lastUsedAt?: number;
+          name?: string;
+          passkeyId: string;
+          usedByThisDevice: boolean;
+        }>;
+        sshPublicKey: string;
+      }
+    >;
     openPhoneLink: FunctionReference<
       "action",
       "public",
@@ -139,6 +154,83 @@ export declare const api: {
       "public",
       { sessionToken: string },
       { options: any }
+    >;
+    renamePasskey: FunctionReference<
+      "mutation",
+      "public",
+      { name: string; passkeyId: string; sessionToken: string },
+      null
+    >;
+  };
+  linkedDevices: {
+    history: FunctionReference<
+      "query",
+      "public",
+      { deviceId: string; sessionToken: string },
+      Array<{
+        approvedBy?: { deviceId: string; name?: string };
+        at: number;
+        event: "signIn" | "request" | "phoneLink";
+        ipAddress?: string;
+        location?: {
+          city?: string;
+          countryCode?: string;
+          latitude: number;
+          longitude: number;
+          region?: string;
+        };
+        outcome: "signedIn" | "pending" | "approved" | "refused" | "expired";
+        programs?: Array<Array<string>>;
+      }>
+    >;
+    list: FunctionReference<
+      "query",
+      "public",
+      { sessionToken: string },
+      {
+        activeWithinMs: number;
+        devices: Array<{
+          activeNow: boolean;
+          deviceId: string;
+          ipAddress?: string;
+          keyName?: string;
+          kind: "computer" | "phone" | "browser" | "unknown";
+          lastActiveAt?: number;
+          location?: {
+            city?: string;
+            countryCode?: string;
+            latitude: number;
+            longitude: number;
+            region?: string;
+          };
+          name?: string;
+          osName?: string;
+          phoneLinkedAt?: number;
+          remoteApproval?: "on" | "off";
+          signedIn: boolean;
+          signedInAt?: number;
+          thisDevice: boolean;
+          trusted?: boolean;
+        }>;
+      }
+    >;
+    rename: FunctionReference<
+      "mutation",
+      "public",
+      { deviceId: string; name: string; sessionToken: string },
+      null
+    >;
+    trust: FunctionReference<
+      "mutation",
+      "public",
+      { deviceId: string; nickname: string; sessionToken: string },
+      null
+    >;
+    untrust: FunctionReference<
+      "mutation",
+      "public",
+      { deviceId: string; sessionToken: string },
+      null
     >;
   };
   machines: {
@@ -448,6 +540,7 @@ export declare const internal: {
       {
         authorizedBy: Id<"passkeys">;
         credentialId: string;
+        name?: string;
         phoneLink: boolean;
         publicKey: string;
         sessionToken: string;
@@ -479,6 +572,7 @@ export declare const internal: {
       "internal",
       {
         accountId: Id<"accounts">;
+        passkeyId: Id<"passkeys">;
         signInRequestId?: string;
         tokenHash: string;
         trustedMachineName?: string;
@@ -492,6 +586,7 @@ export declare const internal: {
       null | {
         accountId: Id<"accounts">;
         credentialId: string;
+        passkeyId: Id<"passkeys">;
         publicKey: string;
       }
     >;
@@ -578,6 +673,11 @@ export declare const internal: {
         accounts: number;
         convexServers: number;
         created: number;
+        devices: {
+          approvalDevices: number;
+          machines: number;
+          sessions: number;
+        };
         npmConnections: number;
         ownersRecorded: number;
         repositories: number;
@@ -611,6 +711,84 @@ export declare const internal: {
       },
       { expiresAt: number; requestId: string }
     >;
+  };
+  linkedDevices: {
+    backfill: FunctionReference<
+      "mutation",
+      "internal",
+      {},
+      { approvalDevices: number; machines: number; sessions: number }
+    >;
+    checkIn: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        device:
+          | {
+              keyStorage: string;
+              kind: "computer";
+              osName: string;
+              publicKey: string;
+            }
+          | {
+              expoPushToken?: string;
+              kind: "phone" | "browser";
+              osName: string;
+              secretHash: string;
+            };
+        ipAddress?: string;
+        location?: {
+          city?: string;
+          countryCode?: string;
+          latitude: number;
+          longitude: number;
+          region?: string;
+        };
+        sessionToken: string;
+      },
+      { status: "recorded" } | { reason: string; status: "refused" }
+    >;
+    checkInWithKey: FunctionReference<
+      "action",
+      "internal",
+      {
+        ipAddress?: string;
+        machine: { keyStorage: string; osName: string; publicKey: string };
+        sessionToken: string;
+        signature: string;
+        signedAt: number;
+      },
+      { status: "recorded" } | { reason: string; status: "refused" }
+    >;
+    checkInWithSecret: FunctionReference<
+      "action",
+      "internal",
+      {
+        deviceSecret: string;
+        expoPushToken?: string;
+        ipAddress?: string;
+        kind: "phone" | "browser";
+        osName: string;
+        sessionToken: string;
+      },
+      { status: "recorded" } | { reason: string; status: "refused" }
+    >;
+    lastSeenBySession: FunctionReference<
+      "query",
+      "internal",
+      { sessionToken: string },
+      null | {
+        ipAddress?: string;
+        location?: {
+          city?: string;
+          countryCode?: string;
+          latitude: number;
+          longitude: number;
+          region?: string;
+        };
+      }
+    >;
+    prune: FunctionReference<"mutation", "internal", { cursor?: string }, null>;
   };
   npmSessions: {
     callerForRepository: FunctionReference<

@@ -7,7 +7,7 @@ import { REGISTRATIONS } from "./model/registrations";
 
 /**
  * Run by the deploy after the push (`backend-convex.afterDeploy`), with the commit and the environment the hook
- * passes: gives every account without an SSH key one (`ssh:afterDeploy`), then registers `REGISTRATIONS`, storing each
+ * passes: gives every account without an SSH key one (`ssh:afterDeploy`) and every session, machine and phone from before linked devices a row (`linkedDevices:backfill`), then registers `REGISTRATIONS`, storing each
  * organization's npm connection from the deployment variable its registration names, and creating the managed Convex
  * server, in Jive's own team, of each organization whose registration asks for one and which has none yet, and binding
  * it to the repository its registration names, and recording the owner of each one that has none
@@ -15,10 +15,11 @@ import { REGISTRATIONS } from "./model/registrations";
  */
 export const afterDeploy = internalAction({
   args: { sourceCommitSha: v.string(), environment: v.string() },
-  returns: v.object({ accounts: v.number(), created: v.number(), repositories: v.number(), npmConnections: v.number(), convexServers: v.number(), ownersRecorded: v.number() }),
+  returns: v.object({ accounts: v.number(), created: v.number(), repositories: v.number(), npmConnections: v.number(), convexServers: v.number(), ownersRecorded: v.number(), devices: v.object({ sessions: v.number(), machines: v.number(), approvalDevices: v.number() }) }),
   handler: async (ctx, args) => {
     const hasTeamToken = (process.env.CONVEX_TEAM_ACCESS_TOKEN ?? "").trim() !== "";
     const keys = await ctx.runAction(internal.ssh.afterDeploy, args);
+    const devices = await ctx.runMutation(internal.linkedDevices.backfill, {});
     let repositories = 0;
     let npmConnections = 0;
     let convexServers = 0;
@@ -60,6 +61,6 @@ export const afterDeploy = internalAction({
         await ctx.runMutation(internal.organizations.bindConvexServerToRegistered, { organizationId, githubRepositoryId: registration.convexServerRepositoryId });
       }
     }
-    return { ...keys, repositories, npmConnections, convexServers, ownersRecorded };
+    return { ...keys, repositories, npmConnections, convexServers, ownersRecorded, devices };
   },
 });

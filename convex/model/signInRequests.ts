@@ -2,6 +2,8 @@ import { ConvexError } from "convex/values";
 import type { Id } from "../_generated/dataModel";
 import type { DatabaseReader, MutationCtx } from "../_generated/server";
 import { placeNameOf, type CoarseLocation } from "./ipLocation";
+import { changeEvent, eventOfRequest, recordEvent } from "./deviceEvents";
+import { deviceWithKey, insertDevice, nameOf } from "./linkedDevices";
 import { nicknameOf } from "./machines";
 
 /** How long a program's sign-in request can be approved and claimed. */
@@ -16,6 +18,9 @@ export const UNUSABLE_SIGN_IN_REQUEST = "This sign-in request has expired or was
 export async function approveSignInRequest(ctx: MutationCtx, input: {
   readonly requestId: string;
   readonly accountId: Id<"accounts">;
+  /** The passkey that approves it, and the session its ceremony opened. */
+  readonly passkeyId: Id<"passkeys">;
+  readonly sessionId: Id<"sessions">;
   /** The name the person gave the machine when ticking "Trust this machine"; absent when they left it unticked. */
   readonly maybeTrustedMachineName: string | undefined;
 }): Promise<void> {
@@ -24,51 +29,68 @@ export async function approveSignInRequest(ctx: MutationCtx, input: {
   if (request === null || request.approvedAccountId !== undefined || request.claimedAt !== undefined || request.expiresAt <= Date.now()) {
     throw new ConvexError(UNUSABLE_SIGN_IN_REQUEST);
   }
-  await ctx.db.patch(request._id, { approvedAccountId: input.accountId });
-  if (request.machine !== undefined) {
-    await recordApprovedMachine(ctx, { accountId: input.accountId, machine: request.machine, maybeLocation: request.location, maybeTrustedMachineName: input.maybeTrustedMachineName });
+  await ctx.db.patch(request._id, { approvedAccountId: input.accountId, approvedPasskeyId: input.passkeyId });
+  const maybeDeviceId = request.machine === undefined ? undefined : await recordApprovedMachine(ctx, {
+    accountId: input.accountId,
+    machine: request.machine,
+    maybeIpAddress: request.ipAddress,
+    maybeLocation: request.location,
+    maybeTrustedMachineName: input.maybeTrustedMachineName,
+  });
+  const decision = { outcome: "approved" as const, decidedBySessionId: input.sessionId, ...(maybeDeviceId === undefined ? {} : { deviceId: maybeDeviceId }) };
+  const event = await eventOfRequest(ctx.db, { requestId: request._id, accountId: input.accountId });
+  if (event !== null) await changeEvent(ctx.db, { event, change: decision });
+  else {
+    await recordEvent(ctx.db, {
+      accountId: input.accountId,
+      at: request._creationTime,
+      event: "request",
+      requestId: request._id,
+      ...(request.callers === undefined ? {} : { callers: request.callers }),
+      ...(request.ipAddress === undefined ? {} : { ipAddress: request.ipAddress }),
+      ...(request.location === undefined ? {} : { location: request.location }),
+      ...decision,
+    });
   }
 }
 
 /**
- * Adds the machine to the account's machines, or updates it: ticking "Trust this machine" trusts it under the name
+ * Adds the machine to the account's linked devices, or updates it: ticking "Trust this machine" trusts it under the name
  * given; leaving it unticked keeps whatever the account already set, so one approval never untrusts a machine. Each
- * approval also records the OS name and the rough location of this request, which the account's machine list shows
- * (`machines:list`); a request whose address could not be placed clears the location, so it never shows a stale one.
+ * approval also records the OS name and the rough location of this request, which the account's device list shows
+ * (`linkedDevices:list`); a request whose address could not be placed clears the location, so it never shows a stale one.
  */
 async function recordApprovedMachine(ctx: MutationCtx, input: {
   readonly accountId: Id<"accounts">;
   readonly machine: { readonly publicKey: string; readonly osName: string; readonly keyStorage: string };
+  readonly maybeIpAddress: string | undefined;
   readonly maybeLocation: CoarseLocation | undefined;
   readonly maybeTrustedMachineName: string | undefined;
-}): Promise<void> {
+}): Promise<Id<"linkedDevices">> {
   const now = Date.now();
   const trustedName = input.maybeTrustedMachineName === undefined ? undefined : nicknameOf({ typed: input.maybeTrustedMachineName, fallback: input.machine.osName });
-  const known = await ctx.db.query("machines")
-    .withIndex("by_account_and_public_key", (q) => q.eq("accountId", input.accountId).eq("publicKey", input.machine.publicKey))
-    .unique();
-  if (known === null) {
-    await ctx.db.insert("machines", {
-      accountId: input.accountId,
-      publicKey: input.machine.publicKey,
-      name: trustedName ?? input.machine.osName,
-      trusted: trustedName !== undefined,
-      keyStorage: input.machine.keyStorage,
-      osName: input.machine.osName,
-      ...(input.maybeLocation === undefined ? {} : { lastLocation: input.maybeLocation }),
-      firstApprovedAt: now,
-      lastApprovedAt: now,
-    });
-    return;
-  }
-  await ctx.db.patch(known._id, {
-    lastApprovedAt: now,
+  const known = await deviceWithKey(ctx.db, { accountId: input.accountId, publicKey: input.machine.publicKey });
+  const seen = {
     keyStorage: input.machine.keyStorage,
     osName: input.machine.osName,
-    // Patching a field to undefined removes it.
-    lastLocation: input.maybeLocation,
-    ...(trustedName === undefined ? {} : { name: trustedName, trusted: true }),
-  });
+    lastSignedInAt: now,
+    ...(trustedName === undefined ? {} : { nickname: trustedName, trusted: true }),
+    ...(input.maybeIpAddress === undefined ? {} : { lastIpAddress: input.maybeIpAddress }),
+  };
+  if (known === null) {
+    return await insertDevice(ctx.db, {
+      accountId: input.accountId,
+      kind: "computer",
+      publicKey: input.machine.publicKey,
+      trusted: false,
+      firstSeenAt: now,
+      ...(input.maybeLocation === undefined ? {} : { lastLocation: input.maybeLocation }),
+      ...seen,
+    });
+  }
+  // Patching a field to undefined removes it, so a place that could not be found leaves no stale one.
+  await ctx.db.patch(known._id, { lastIpAddress: input.maybeIpAddress, lastLocation: input.maybeLocation, ...seen });
+  return known._id;
 }
 
 /**
@@ -119,11 +141,9 @@ export async function describeMachine(db: DatabaseReader, input: {
   readonly machine: { readonly publicKey: string; readonly osName: string; readonly keyStorage: string; readonly keyName?: string };
 }): Promise<{ readonly name: string; readonly osName: string; readonly trusted: boolean; readonly keyStorage: string; readonly keyName?: string }> {
   const accountId = input.accountId;
-  const known = accountId === undefined ? null : await db.query("machines")
-    .withIndex("by_account_and_public_key", (q) => q.eq("accountId", accountId).eq("publicKey", input.machine.publicKey))
-    .unique();
+  const known = accountId === undefined ? null : await deviceWithKey(db, { accountId, publicKey: input.machine.publicKey });
   return {
-    name: known === null ? input.machine.osName : known.name,
+    name: known === null ? input.machine.osName : nameOf(known) ?? input.machine.osName,
     osName: input.machine.osName,
     trusted: known !== null && known.trusted,
     keyStorage: input.machine.keyStorage,

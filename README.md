@@ -63,6 +63,8 @@ its account and passkey.
 | `sessions:signOut` | mutation | Revokes the presented session |
 | `signInRequests:open`, `:describe`, `:claim`, `:addCaller` | action, query, action, action | Sign a program in (below) |
 | `POST <site>/sign-in-requests` | HTTP action | Open a sign-in request for a machine, signed with the machine's key (below) |
+| `linkedDevices:list`, `:history`, `:rename`, `:trust`, `:untrust` | queries, mutations | The account's devices and their login history (below) |
+| `keychain:list`, `keychain:renamePasskey` | query, mutation | The account's SSH public key and passkeys |
 | `approvalDevices:enable`, `:disable`, `:list` | mutation, mutation, query | Turn phone approval on or off for a phone's Expo push token, and list the account's phones (below) |
 
 **Changing which passkeys open an account takes a passkey it already has** (`convex/keychain.ts`). A session alone changes
@@ -95,7 +97,7 @@ no address. A program that asks while the request waits joins it (`signInRequest
 secret), so one prompt names every program. `claim` on such a request needs the key's signature of
 `jive-sign-in-claim\n<requestId>`, so only that machine gets the session.
 
-The account's `machines` are the machines it approved sign-ins from, keyed by public key. Approving with "Trust this
+A machine is one of the account's linked devices (below), keyed by its public key. Approving with "Trust this
 machine" (`trustedMachineName` on `auth:signIn` or `auth:register`) trusts the machine under that nickname, which
 starts as the operating system's name. Trust is a label only: every sign-in still needs a passkey. Its job is to make a
 fake machine stand out (Alex, 2026-11-28: "if it shows up as not trusted then it'll immediately be sus"), so
@@ -108,12 +110,35 @@ fake machine stand out (Alex, 2026-11-28: "if it shows up as not trusted then it
   made to match a name still shows as untrusted;
 - the programs, the address, and roughly where it is.
 
-**The account's machine list.** Each approval also records the machine's OS name and roughly where that request came
-from (cleared when its address could not be placed). `machines:list` returns the account's machines, the one that
-signed in last first: nickname, OS name, key name, trust, where the key is kept, when it first and last signed in, and
-that location. `machines:trust` trusts a machine under a nickname (a blank one keeps the OS name), `machines:rename`
-changes the nickname, and `machines:untrust` stops trusting it, keeping the nickname; each refuses a machine of
-another account. jive.sh's home page lists them under Machines.
+**The account's linked devices** (`convex/linkedDevices.ts`) are every phone, browser and computer signed in to it, one row
+each however many sessions it opens. A device is recognised again by what it proves, within the account: a computer by its
+machine key, a phone's app or a browser profile by a secret only it holds (stored as its SHA-256). It says what it is with
+a check-in, over HTTP so the server sees its address:
+
+- `POST <site>/device-check-in` `{ sessionToken, deviceSecret, kind: "phone" | "browser", osName, expoPushToken? }`;
+- `POST <site>/computer-check-in` `{ sessionToken, machine: { publicKey, osName, keyStorage }, signedAt, signature }`, where
+  the machine key signs
+  `jive-device-check-in\n<publicKey>\n<signedAt>\n<SHA-256 of sessionToken, hex>\n<keyStorage>\n<osName>`.
+
+A check-in lets nobody in, trusts nothing and leaves the session's end where it is. A session whose device nothing
+identifies yet becomes the reported one; a session of an identified device is refused any other identity, so a copied
+token can't move to another row or rename one. What a device was never told of is absent, never made up: a sign-in from
+before 0.26.0, or from a client that doesn't check in, is a row with its dates and no name, and leaves the list when its
+session ends. A machine's claimed request needs no check-in: its key names the row.
+
+`linkedDevices:list` gives each device's name, kind, trust, last use, place and remote approval; a device is **active now**
+when it is signed in and was used within 15 minutes (a check-in, or any call that moves its session's end).
+`linkedDevices:history` gives its newest entries, at most 50 of each outcome: each passkey sign-in, phone link and program's request, with when,
+where, the program chain, whether it was approved, refused or expired, and by which device. History is kept 90 days
+(`convex/crons.ts` deletes older entries daily), and limited per outcome (100 sign-ins and 100 approvals, 50 each of the rest),
+so requests nobody answered never push out a sign-in or a decision; it starts with 0.26.0. A request from a machine the
+account never let in is in no device's history until it is approved. The place is found from the address the request
+reported (`x-forwarded-for`): what was reported, not proof of where a device is. `:rename`,
+`:trust` and `:untrust` change one device and refuse another account's. `machines:*` are the same for computers only,
+for apps that came before. The deploy's `linkedDevices:backfill` gives every session, machine and phone from before a row.
+
+`keychain:list` gives the account's SSH public key and its passkeys: each one's name, when it was added and last used, and
+whether it opened the caller's session; `keychain:renamePasskey` names one.
 
 **Organizations.** An organization is a Convex server: the Convex app its organization package
 (`jive-abstract-organization`) deploys. `organizations:create({ sessionToken, name, convexServer })` creates one for a
@@ -424,7 +449,7 @@ The pipeline needs no change.
 ## Records
 
 `convex/schema.ts`: `accounts`, `passkeys`, `webAuthnChallenges`, `sessions`, `pipelineSessions`,
-`signInRequests`, `machines`, `organizations`, `connectionRequests`, `codeRepositories`, `resourceImplementations`. Other
+`signInRequests`, `linkedDevices`, `deviceEvents`, `approvalDevices`, `organizations`, `connectionRequests`, `codeRepositories`, `resourceImplementations`. Other
 components hold the rest:
 - `accountKeys` holds SSH keys, npm connections, signing passkeys and each self-hosted Convex server's admin key.
 - The npm connector holds each provisioned package and its claims.
@@ -499,6 +524,9 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   "Trust this machine" names and trusts it for the next request. `machines:list` shows every approved machine with its
   key name, trust, location and last sign-in; trust, rename and untrust change it; another account can neither see nor
   change it, and a dead session is refused.
+- `test/linked-devices.test.ts`: one row a device, check-ins and what each is refused, active and signed out, history and
+  its limits, the backfill, names and trust, remote approval, the keychain, what no answer holds, and a second account
+  refused everywhere.
 - `test/organizations.test.ts`: a signed-in account reads each organization with its code repositories; a dead
   session is refused.
 - `test/ssh.test.ts`: a signed-in account's key is created once, read by `ssh-keygen -l` as ED25519, and stored

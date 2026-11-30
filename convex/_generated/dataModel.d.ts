@@ -49,6 +49,7 @@ export type DataModel = {
     document: {
       accountId: Id<"accounts">;
       createdAt: number;
+      deviceId?: Id<"linkedDevices">;
       expoPushToken: string;
       label: string;
       _id: Id<"approvalDevices">;
@@ -59,12 +60,14 @@ export type DataModel = {
       | "_id"
       | "accountId"
       | "createdAt"
+      | "deviceId"
       | "expoPushToken"
       | "label";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
       by_account: ["accountId", "_creationTime"];
+      by_device: ["deviceId", "_creationTime"];
       by_expo_push_token: ["expoPushToken", "_creationTime"];
     };
     searchIndexes: {};
@@ -117,6 +120,122 @@ export type DataModel = {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
       by_request_hash: ["requestHash", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
+  deviceEvents: {
+    document: {
+      accountId: Id<"accounts">;
+      at: number;
+      callers?: Array<{ programs: Array<string> }>;
+      decidedBySessionId?: Id<"sessions">;
+      deviceId?: Id<"linkedDevices">;
+      event: "signIn" | "request" | "phoneLink";
+      ipAddress?: string;
+      location?: {
+        city?: string;
+        countryCode?: string;
+        latitude: number;
+        longitude: number;
+        region?: string;
+      };
+      outcome: "signedIn" | "pending" | "approved" | "refused" | "expired";
+      requestId?: Id<"signInRequests">;
+      sessionId?: Id<"sessions">;
+      _id: Id<"deviceEvents">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "accountId"
+      | "at"
+      | "callers"
+      | "decidedBySessionId"
+      | "deviceId"
+      | "event"
+      | "ipAddress"
+      | "location"
+      | "location.city"
+      | "location.countryCode"
+      | "location.latitude"
+      | "location.longitude"
+      | "location.region"
+      | "outcome"
+      | "requestId"
+      | "sessionId";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_account_device_and_outcome: [
+        "accountId",
+        "deviceId",
+        "outcome",
+        "at",
+        "_creationTime",
+      ];
+      by_device: ["deviceId", "at", "_creationTime"];
+      by_request: ["requestId", "_creationTime"];
+      by_session: ["sessionId", "_creationTime"];
+      by_time: ["at", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
+  linkedDevices: {
+    document: {
+      accountId: Id<"accounts">;
+      firstSeenAt: number;
+      keyStorage?: string;
+      kind: "computer" | "phone" | "browser" | "unknown";
+      lastCheckInAt?: number;
+      lastIpAddress?: string;
+      lastLocation?: {
+        city?: string;
+        countryCode?: string;
+        latitude: number;
+        longitude: number;
+        region?: string;
+      };
+      lastSignedInAt?: number;
+      nickname?: string;
+      osName?: string;
+      phoneLinkedAt?: number;
+      publicKey?: string;
+      secretHash?: string;
+      trusted: boolean;
+      _id: Id<"linkedDevices">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "accountId"
+      | "firstSeenAt"
+      | "keyStorage"
+      | "kind"
+      | "lastCheckInAt"
+      | "lastIpAddress"
+      | "lastLocation"
+      | "lastLocation.city"
+      | "lastLocation.countryCode"
+      | "lastLocation.latitude"
+      | "lastLocation.longitude"
+      | "lastLocation.region"
+      | "lastSignedInAt"
+      | "nickname"
+      | "osName"
+      | "phoneLinkedAt"
+      | "publicKey"
+      | "secretHash"
+      | "trusted";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_account: ["accountId", "_creationTime"];
+      by_account_and_public_key: ["accountId", "publicKey", "_creationTime"];
+      by_account_and_secret_hash: ["accountId", "secretHash", "_creationTime"];
     };
     searchIndexes: {};
     vectorIndexes: {};
@@ -219,6 +338,8 @@ export type DataModel = {
       accountId: Id<"accounts">;
       createdAt: number;
       credentialId: string;
+      lastUsedAt?: number;
+      name?: string;
       publicKey: string;
       _id: Id<"passkeys">;
       _creationTime: number;
@@ -229,6 +350,8 @@ export type DataModel = {
       | "accountId"
       | "createdAt"
       | "credentialId"
+      | "lastUsedAt"
+      | "name"
       | "publicKey";
     indexes: {
       by_id: ["_id"];
@@ -305,8 +428,10 @@ export type DataModel = {
       accountId: Id<"accounts">;
       addsPasskey?: { authorizedBy: Id<"passkeys">; until: number };
       createdAt: number;
+      deviceId?: Id<"linkedDevices">;
       expiresAt: number;
       origin: "browser" | "signInRequest";
+      passkeyId?: Id<"passkeys">;
       revokedAt?: number;
       tokenHash: string;
       _id: Id<"sessions">;
@@ -320,14 +445,18 @@ export type DataModel = {
       | "addsPasskey.authorizedBy"
       | "addsPasskey.until"
       | "createdAt"
+      | "deviceId"
       | "expiresAt"
       | "origin"
+      | "passkeyId"
       | "revokedAt"
       | "tokenHash";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
       by_account: ["accountId", "_creationTime"];
+      by_device_and_expiry: ["deviceId", "expiresAt", "_creationTime"];
+      by_expiry: ["expiresAt", "_creationTime"];
       by_token_hash: ["tokenHash", "_creationTime"];
     };
     searchIndexes: {};
@@ -337,6 +466,7 @@ export type DataModel = {
     document: {
       addsPasskeyAuthorizedBy?: Id<"passkeys">;
       approvedAccountId?: Id<"accounts">;
+      approvedPasskeyId?: Id<"passkeys">;
       callers?: Array<{ programs: Array<string> }>;
       claimSecretHash: string;
       claimedAt?: number;
@@ -356,6 +486,8 @@ export type DataModel = {
         osName: string;
         publicKey: string;
       };
+      openedBySessionId?: Id<"sessions">;
+      previousDeviceId?: Id<"linkedDevices">;
       previousSignInAt?: number;
       _id: Id<"signInRequests">;
       _creationTime: number;
@@ -365,6 +497,7 @@ export type DataModel = {
       | "_id"
       | "addsPasskeyAuthorizedBy"
       | "approvedAccountId"
+      | "approvedPasskeyId"
       | "callers"
       | "claimedAt"
       | "claimSecretHash"
@@ -382,6 +515,8 @@ export type DataModel = {
       | "machine.keyStorage"
       | "machine.osName"
       | "machine.publicKey"
+      | "openedBySessionId"
+      | "previousDeviceId"
       | "previousSignInAt";
     indexes: {
       by_id: ["_id"];

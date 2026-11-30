@@ -28,14 +28,20 @@ export async function insertAccountSession(db: DatabaseWriter, input: {
   readonly accountId: Id<"accounts">;
   readonly tokenHash: string;
   readonly origin: Doc<"sessions">["origin"];
+  readonly deviceId: Id<"linkedDevices">;
+  readonly passkeyId?: Id<"passkeys">;
   /** Only for a session a phone link opened: what lets it add one passkey. */
   readonly addsPasskey?: NonNullable<Doc<"sessions">["addsPasskey"]>;
-}): Promise<{ readonly expiresAt: number }> {
+}): Promise<{ readonly sessionId: Id<"sessions">; readonly expiresAt: number }> {
   const now = Date.now();
   const expiresAt = now + SESSION_MS;
-  await db.insert("sessions", { ...input, createdAt: now, expiresAt });
-  return { expiresAt };
+  const sessionId = await db.insert("sessions", { ...input, createdAt: now, expiresAt });
+  return { sessionId, expiresAt };
 }
+
+/** What lets a session a phone link opened add its one passkey; undefined when nothing does, or it was used or ran out. */
+export const addPasskeyPermission = (session: Pick<Doc<"sessions">, "addsPasskey">, now: number): Doc<"sessions">["addsPasskey"] =>
+  session.addsPasskey === undefined || session.addsPasskey.until <= now ? undefined : session.addsPasskey;
 
 /**
  * The live session a presented token opens, or null when it is unknown, expired or revoked; the three are

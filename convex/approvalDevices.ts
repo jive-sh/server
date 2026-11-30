@@ -2,7 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { Effect, Schema, pipe } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import type { Doc } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, mutation, query, type DatabaseWriter } from "./_generated/server";
 import { resolveAndExtendSession, resolveSession } from "./model/sessions";
 import { describeMachine, isUnidentifiedMachine, signInRequestNotification } from "./model/signInRequests";
@@ -28,10 +28,10 @@ export const SIGN_IN_REQUEST_CHANNEL = "sign-in-requests";
 
 const device = v.object({ expoPushToken: v.string(), label: v.string(), createdAt: v.number() });
 
-async function accountOf(db: DatabaseWriter, sessionToken: string): Promise<Id<"accounts">> {
+async function callerOf(db: DatabaseWriter, sessionToken: string): Promise<Doc<"sessions">> {
   const session = await resolveAndExtendSession(db, sessionToken);
   if (session === null) throw new ConvexError("Sign in again: this session has expired or was signed out.");
-  return session.accountId;
+  return session;
 }
 
 /** Turns phone approval on for this phone. A token already registered moves to this account. */
@@ -39,14 +39,19 @@ export const enable = mutation({
   args: { sessionToken: v.string(), expoPushToken: v.string(), label: v.string() },
   returns: v.null(),
   handler: async (ctx, { sessionToken, expoPushToken, label }) => {
-    const accountId = await accountOf(ctx.db, sessionToken);
+    const { accountId, deviceId } = await callerOf(ctx.db, sessionToken);
     if (!EXPO_PUSH_TOKEN.test(expoPushToken)) throw new ConvexError("That is not an Expo push token.");
     const existing = await ctx.db.query("approvalDevices").withIndex("by_expo_push_token", (q) => q.eq("expoPushToken", expoPushToken)).unique();
     const trimmedLabel = label.trim().slice(0, 80) || "Phone";
     if (existing === null) {
-      await ctx.db.insert("approvalDevices", { accountId, expoPushToken, label: trimmedLabel, createdAt: Date.now() });
+      await ctx.db.insert("approvalDevices", { accountId, expoPushToken, label: trimmedLabel, createdAt: Date.now(), ...(deviceId === undefined ? {} : { deviceId }) });
     } else {
-      await ctx.db.patch(existing._id, { accountId, label: trimmedLabel });
+      await ctx.db.patch(existing._id, { accountId, label: trimmedLabel, deviceId });
+    }
+    // Only the Jive app on a phone has a push token, so the device that gave one is a phone.
+    const phone = deviceId === undefined ? null : await ctx.db.get(deviceId);
+    if (phone !== null && phone.kind === "unknown") {
+      await ctx.db.patch(phone._id, { kind: "phone", ...(phone.osName === undefined ? { osName: trimmedLabel } : {}) });
     }
     return null;
   },
@@ -57,7 +62,7 @@ export const disable = mutation({
   args: { sessionToken: v.string(), expoPushToken: v.string() },
   returns: v.null(),
   handler: async (ctx, { sessionToken, expoPushToken }) => {
-    const accountId = await accountOf(ctx.db, sessionToken);
+    const { accountId } = await callerOf(ctx.db, sessionToken);
     const existing = await ctx.db.query("approvalDevices").withIndex("by_expo_push_token", (q) => q.eq("expoPushToken", expoPushToken)).unique();
     if (existing !== null && existing.accountId === accountId) await ctx.db.delete(existing._id);
     return null;

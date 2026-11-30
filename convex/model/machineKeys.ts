@@ -16,6 +16,13 @@ export const OPEN_SIGNATURE_WINDOW_MS = 5 * 60 * 1000;
 export const openMessage = (input: { readonly publicKey: string; readonly signedAt: number }): string =>
   `jive-sign-in-open\n${input.publicKey}\n${input.signedAt}`;
 
+/**
+ * A computer reporting itself over a session it already has signs the session too, so a signature seen elsewhere names no
+ * other session's computer, and the name it goes by, so that can't be changed on the way.
+ */
+export const checkInMessage = (input: { readonly publicKey: string; readonly signedAt: number; readonly sessionTokenHash: string; readonly keyStorage: string; readonly osName: string }): string =>
+  `jive-device-check-in\n${input.publicKey}\n${input.signedAt}\n${input.sessionTokenHash}\n${input.keyStorage}\n${input.osName}`;
+
 export const claimMessage = (requestId: string): string => `jive-sign-in-claim\n${requestId}`;
 
 /** Whether `signature` is the key's signature of `message`; false for a malformed key or signature as well. */

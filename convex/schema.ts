@@ -20,6 +20,10 @@ export const challengePurpose = v.union(
   v.literal("linkPhone"),
 );
 
+export const deviceKind = v.union(v.literal("computer"), v.literal("phone"), v.literal("browser"), v.literal("unknown"));
+export const deviceEventKind = v.union(v.literal("signIn"), v.literal("request"), v.literal("phoneLink"));
+export const deviceEventOutcome = v.union(v.literal("signedIn"), v.literal("pending"), v.literal("approved"), v.literal("refused"), v.literal("expired"));
+
 /** A pipeline job's claims, kept on its session (`model/pipelineCaller.ts`'s `PipelineJob`). */
 export const pipelineJob = v.object({
   ref: v.string(),
@@ -53,6 +57,10 @@ export default defineSchema({
     credentialId: v.string(),
     publicKey: v.string(),
     createdAt: v.number(),
+    /** What the person called it; absent until they name it. */
+    name: v.optional(v.string()),
+    /** When it last signed in or authorized a change; absent until it first does since 0.26.0. */
+    lastUsedAt: v.optional(v.number()),
   }).index("by_credential_id", ["credentialId"]).index("by_account", ["accountId"]),
 
   /**
@@ -85,9 +93,64 @@ export default defineSchema({
     createdAt: v.number(),
     expiresAt: v.number(),
     revokedAt: v.optional(v.number()),
+    /** The device that holds it (`linkedDevices`). Absent only on sessions opened before 0.26.0 that had ended by then. */
+    deviceId: v.optional(v.id("linkedDevices")),
+    /** The passkey that opened it, or approved the request it was claimed from; absent on one opened before 0.26.0 when more than one could have. */
+    passkeyId: v.optional(v.id("passkeys")),
     /** Present on a session a phone link opened (`keychain:openPhoneLink`): it may add one passkey until then. */
     addsPasskey: v.optional(v.object({ authorizedBy: v.id("passkeys"), until: v.number() })),
-  }).index("by_token_hash", ["tokenHash"]).index("by_account", ["accountId"]),
+  }).index("by_token_hash", ["tokenHash"]).index("by_account", ["accountId"])
+    .index("by_device_and_expiry", ["deviceId", "expiresAt"]).index("by_expiry", ["expiresAt"]),
+
+  /**
+   * A device signed in to an account (`model/linkedDevices.ts`): a computer by the machine key `jive-daemon` proves, a
+   * phone or browser by a secret only it holds, and any sign-in that proves neither as a row of its own. Everything but
+   * the dates is absent until the device reports it.
+   */
+  linkedDevices: defineTable({
+    accountId: v.id("accounts"),
+    kind: deviceKind,
+    /** The name the person gave it. */
+    nickname: v.optional(v.string()),
+    /** What it calls itself (`Alex's MacBook Pro`, `Pixel 10 Pro`, `Chrome on macOS`). */
+    osName: v.optional(v.string()),
+    /** A computer's machine key, base64url of the raw P-256 point. */
+    publicKey: v.optional(v.string()),
+    /** Where that key's private half lives: `secure-enclave`, `tpm` or `file`. */
+    keyStorage: v.optional(v.string()),
+    /** Whether the person trusts the computer: a label only. Every sign-in still needs their approval. */
+    trusted: v.boolean(),
+    /** The SHA-256 of the secret a phone's app or a browser profile keeps. */
+    secretHash: v.optional(v.string()),
+    /** When an account's passkey let this phone in through a phone link (`keychain:openPhoneLink`). */
+    phoneLinkedAt: v.optional(v.number()),
+    firstSeenAt: v.number(),
+    lastSignedInAt: v.optional(v.number()),
+    lastCheckInAt: v.optional(v.number()),
+    lastIpAddress: v.optional(v.string()),
+    lastLocation: v.optional(coarseLocation),
+  }).index("by_account", ["accountId"])
+    .index("by_account_and_public_key", ["accountId", "publicKey"])
+    .index("by_account_and_secret_hash", ["accountId", "secretHash"]),
+
+  /** An entry of a device's login history (`model/deviceEvents.ts`). */
+  deviceEvents: defineTable({
+    accountId: v.id("accounts"),
+    /** Absent while a request waits from a device the account has never let in. */
+    deviceId: v.optional(v.id("linkedDevices")),
+    at: v.number(),
+    event: deviceEventKind,
+    outcome: deviceEventOutcome,
+    /** Present on a sign-in: the session it opened. */
+    sessionId: v.optional(v.id("sessions")),
+    /** Present on a request. The request itself is deleted when it expires, so what the history shows is kept here. */
+    requestId: v.optional(v.id("signInRequests")),
+    callers: v.optional(v.array(v.object({ programs: v.array(v.string()) }))),
+    ipAddress: v.optional(v.string()),
+    location: v.optional(coarseLocation),
+    /** The session the approving passkey opened or acted in, whose device approved it. */
+    decidedBySessionId: v.optional(v.id("sessions")),
+  }).index("by_device", ["deviceId", "at"]).index("by_account_device_and_outcome", ["accountId", "deviceId", "outcome", "at"]).index("by_request", ["requestId"]).index("by_session", ["sessionId"]).index("by_time", ["at"]),
 
   /**
    * A code repository's pipeline session, opened by exchanging a deploy job's GitHub Actions ID token
@@ -117,6 +180,12 @@ export default defineSchema({
     approvedAccountId: v.optional(v.id("accounts")),
     /** The passkey that opened this request as a phone link: the session claimed with it may add one passkey. */
     addsPasskeyAuthorizedBy: v.optional(v.id("passkeys")),
+    /** The session that opened this request as a phone link. */
+    openedBySessionId: v.optional(v.id("sessions")),
+    /** The passkey that approved it. */
+    approvedPasskeyId: v.optional(v.id("passkeys")),
+    /** The device whose session the opener named as its last one. */
+    previousDeviceId: v.optional(v.id("linkedDevices")),
     claimedAt: v.optional(v.number()),
     expiresAt: v.number(),
     /**
@@ -152,11 +221,7 @@ export default defineSchema({
     forAccountId: v.optional(v.id("accounts")),
   }),
 
-  /**
-   * A machine an account has approved a sign-in from, keyed by the machine's public key. `name` starts as the name its
-   * operating system gives and the person can change it when trusting the machine. `trusted` is a label only: every
-   * sign-in still needs the person's approval (Alex decides what more it does).
-   */
+  /** Where machines were kept before 0.26.0; the deploy moves every row to `linkedDevices` and nothing writes here. */
   machines: defineTable({
     accountId: v.id("accounts"),
     publicKey: v.string(),
@@ -183,7 +248,9 @@ export default defineSchema({
     /** What the phone calls itself (`Pixel 9`), shown in the account's device list. */
     label: v.string(),
     createdAt: v.number(),
-  }).index("by_account", ["accountId"]).index("by_expo_push_token", ["expoPushToken"]),
+    /** The phone it is. Absent only until the 0.26.0 deploy gives the row one. */
+    deviceId: v.optional(v.id("linkedDevices")),
+  }).index("by_account", ["accountId"]).index("by_expo_push_token", ["expoPushToken"]).index("by_device", ["deviceId"]),
 
   /**
    * An organization. `githubOwner` is the GitHub organization or user it is bound to, by GitHub's immutable id: a

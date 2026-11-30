@@ -50,6 +50,9 @@ export const caller = internalMutation({
     const session = await resolveAndExtendSession(ctx.db, sessionToken);
     const account = session === null ? null : await ctx.db.get(session.accountId);
     if (account === null) return null;
+    // Only a computer signs with the account's SSH key, so a device not yet known that does is one.
+    const device = session?.deviceId === undefined ? null : await ctx.db.get(session.deviceId);
+    if (device !== null && device.kind === "unknown") await ctx.db.patch(device._id, { kind: "computer" });
     return { accountId: account._id, username: account.username };
   },
 });

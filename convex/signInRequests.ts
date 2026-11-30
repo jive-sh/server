@@ -1,11 +1,13 @@
 import { v } from "convex/values";
 import { Effect } from "effect";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
-import { action, internalAction, internalMutation, internalQuery, query, type DatabaseReader } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
+import { action, internalAction, internalMutation, internalQuery, query, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
 import { coarseLocationOf } from "./model/ipLocation";
 import { OPEN_SIGNATURE_WINDOW_MS, claimMessage, openMessage, verifyMachineSignature } from "./model/machineKeys";
 import { machineKeyNameOf } from "./model/naming";
+import { changeEvent, expireRequestEvents, eventOfRequest, recordEvent } from "./model/deviceEvents";
+import { deviceWithKey, insertDevice, isUnnamedComputer, joinDevices } from "./model/linkedDevices";
 import { insertAccountSession } from "./model/sessions";
 import { SIGN_IN_REQUEST_MS, describeMachine, isUnidentifiedMachine } from "./model/signInRequests";
 import { CLAIM_SECRET_PREFIX, SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
@@ -92,10 +94,28 @@ export const store = internalMutation({
       ...(ipAddress === undefined ? {} : { ipAddress }),
       ...(where === undefined ? {} : { location: where }),
       ...(maybePrevious === undefined ? {} : { forAccountId: maybePrevious.accountId, previousSignInAt: maybePrevious.createdAt }),
+      ...(maybePrevious?.deviceId === undefined ? {} : { previousDeviceId: maybePrevious.deviceId }),
     });
     // Anyone may open a request, so each is deleted when it expires. An unclaimed one granted nothing.
     await ctx.scheduler.runAt(expiresAt, internal.signInRequests.deleteRequest, { id });
     if (maybeAccountId === undefined) return { requestId: id, expiresAt, approvalDevices: 0 };
+    const machineDevice = machine === undefined ? null : await deviceWithKey(ctx.db, { accountId: maybeAccountId, publicKey: machine.publicKey });
+    // Whoever holds a session's token can name it as their last one, so it says which device asks only when the token is
+    // all that device has. A machine's key says it, once the account has let that machine in.
+    const maybePreviousDevice = machine !== undefined || maybePrevious?.deviceId === undefined ? null : await ctx.db.get(maybePrevious.deviceId);
+    const askingDevice = machineDevice ?? (maybePreviousDevice !== null && isUnnamedComputer(maybePreviousDevice) ? maybePreviousDevice : null);
+    const maybeDeviceId = askingDevice?._id;
+    await recordEvent(ctx.db, {
+      accountId: maybeAccountId,
+      at: Date.now(),
+      event: "request",
+      outcome: "pending",
+      requestId: id,
+      ...(maybeDeviceId === undefined ? {} : { deviceId: maybeDeviceId }),
+      ...(callers === undefined ? {} : { callers }),
+      ...(ipAddress === undefined ? {} : { ipAddress }),
+      ...(where === undefined ? {} : { location: where }),
+    });
     const devices = await ctx.db.query("approvalDevices").withIndex("by_account", (q) => q.eq("accountId", maybeAccountId)).collect();
     if (devices.length > 0) {
       await ctx.scheduler.runAfter(0, internal.approvalDevices.pushSignInRequest, { accountId: maybeAccountId, requestId: id, expiresAt });
@@ -105,9 +125,9 @@ export const store = internalMutation({
 });
 
 /** The account a session token was issued to and when, expired or not; undefined when it is unknown or was revoked. */
-async function previousSessionOf(db: DatabaseReader, tokenHash: string): Promise<{ readonly accountId: Id<"accounts">; readonly createdAt: number } | undefined> {
+async function previousSessionOf(db: DatabaseReader, tokenHash: string): Promise<{ readonly accountId: Id<"accounts">; readonly createdAt: number; readonly deviceId: Id<"linkedDevices"> | undefined } | undefined> {
   const session = await db.query("sessions").withIndex("by_token_hash", (q) => q.eq("tokenHash", tokenHash)).unique();
-  return session === null || session.revokedAt !== undefined ? undefined : { accountId: session.accountId, createdAt: session.createdAt };
+  return session === null || session.revokedAt !== undefined ? undefined : { accountId: session.accountId, createdAt: session.createdAt, deviceId: session.deviceId };
 }
 
 export const deleteRequest = internalMutation({
@@ -115,6 +135,7 @@ export const deleteRequest = internalMutation({
   returns: v.null(),
   handler: async (ctx, { id }) => {
     if (await ctx.db.get(id) !== null) await ctx.db.delete(id);
+    await expireRequestEvents(ctx.db, id);
     return null;
   },
 });
@@ -189,7 +210,11 @@ export const appendCaller = internalMutation({
     const request = id === null ? null : await ctx.db.get(id);
     if (request === null || request.claimSecretHash !== claimSecretHash || request.claimedAt !== undefined || request.expiresAt <= Date.now()) return "gone";
     const callers = request.callers ?? [];
-    if (callers.length < MAX_CALLERS) await ctx.db.patch(request._id, { callers: [...callers, joining] });
+    if (callers.length < MAX_CALLERS) {
+      await ctx.db.patch(request._id, { callers: [...callers, joining] });
+      const event = request.forAccountId === undefined ? null : await eventOfRequest(ctx.db, { requestId: request._id, accountId: request.forAccountId });
+      if (event !== null) await ctx.db.patch(event._id, { callers: [...callers, joining] });
+    }
     return "added";
   },
 });
@@ -279,16 +304,64 @@ export const claimWithToken = internalMutation({
     if (request.approvedAccountId === undefined) return { status: "pending" } as const;
     // The account is read again at claim time: one deleted since approving gets no session.
     if (await ctx.db.get(request.approvedAccountId) === null) return { status: "gone" } as const;
+    const accountId = request.approvedAccountId;
+    const maybePasskeyId = request.approvedPasskeyId ?? request.addsPasskeyAuthorizedBy;
     await ctx.db.patch(request._id, { claimedAt: now });
-    const { expiresAt } = await insertAccountSession(ctx.db, {
-      accountId: request.approvedAccountId,
+    const deviceId = await deviceClaiming(ctx.db, { request, accountId, now });
+    const { sessionId, expiresAt } = await insertAccountSession(ctx.db, {
+      accountId,
       tokenHash,
       origin: "signInRequest",
+      deviceId,
+      ...(maybePasskeyId === undefined ? {} : { passkeyId: maybePasskeyId }),
       ...(request.addsPasskeyAuthorizedBy === undefined ? {} : { addsPasskey: { authorizedBy: request.addsPasskeyAuthorizedBy, until: now + ADD_PASSKEY_MS } }),
     });
+    if (request.addsPasskeyAuthorizedBy !== undefined) {
+      await recordEvent(ctx.db, {
+        accountId, deviceId, at: now, event: "phoneLink", outcome: "signedIn", sessionId,
+        ...(request.openedBySessionId === undefined ? {} : { decidedBySessionId: request.openedBySessionId }),
+      });
+    } else {
+      const event = await eventOfRequest(ctx.db, { requestId: request._id, accountId });
+      if (event !== null && event.deviceId === undefined) await changeEvent(ctx.db, { event, change: { deviceId } });
+    }
     return { status: "approved", expiresAt } as const;
   },
 });
+
+/**
+ * The device a claimed request's session belongs to. A machine's request names it by its key, and brings along the row its
+ * last session had if that one is an unnamed computer. A program naming no machine but its last session (jive 0.12 or
+ * older) is the device of that session, again only an unnamed computer: naming a token proves nothing of a device a key or
+ * secret identifies, nor of a browser or a phone. Anything else is a device not yet known.
+ */
+async function deviceClaiming(db: DatabaseWriter, input: {
+  readonly request: Doc<"signInRequests">;
+  readonly accountId: Id<"accounts">;
+  readonly now: number;
+}): Promise<Id<"linkedDevices">> {
+  const { request, accountId, now } = input;
+  const named = request.previousDeviceId === undefined ? null : await db.get(request.previousDeviceId);
+  const maybePrevious = named !== null && named.accountId === accountId && isUnnamedComputer(named) ? named : null;
+  const machine = request.machine === undefined ? null : await deviceWithKey(db, { accountId, publicKey: request.machine.publicKey });
+  if (machine !== null) {
+    if (maybePrevious !== null) await joinDevices(db, { from: maybePrevious, into: machine });
+    return machine._id;
+  }
+  if (maybePrevious !== null && request.machine === undefined) {
+    await db.patch(maybePrevious._id, { lastSignedInAt: now });
+    return maybePrevious._id;
+  }
+  return await insertDevice(db, {
+    accountId,
+    // Only jive names a last session.
+    kind: isUnidentifiedMachine(request) ? "computer" : "unknown",
+    trusted: false,
+    firstSeenAt: now,
+    lastSignedInAt: now,
+    ...(request.addsPasskeyAuthorizedBy === undefined ? {} : { phoneLinkedAt: now }),
+  });
+}
 
 /** The public key a request was opened with; null for one with no machine key or no such request. */
 export const machineKeyOf = internalQuery({
