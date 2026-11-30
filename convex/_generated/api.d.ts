@@ -521,9 +521,33 @@ export declare const internal: {
         accounts: number;
         convexServers: number;
         created: number;
+        evidence: Record<string, number>;
         npmConnections: number;
         repositories: number;
       }
+    >;
+  };
+  evidence: {
+    convexDeploymentsRows: FunctionReference<"query", "internal", {}, number>;
+    rows: FunctionReference<
+      "query",
+      "internal",
+      {},
+      {
+        accountId: null | string;
+        organizations: Array<{
+          createdAt: number;
+          id: string;
+          name: string;
+          server: null | { team: null | number; url: string };
+        }>;
+      }
+    >;
+    verdicts: FunctionReference<
+      "action",
+      "internal",
+      {},
+      Record<string, number>
     >;
   };
   npmSessions: {

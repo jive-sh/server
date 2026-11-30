@@ -14,7 +14,7 @@ import { REGISTRATIONS } from "./model/registrations";
  */
 export const afterDeploy = internalAction({
   args: { sourceCommitSha: v.string(), environment: v.string() },
-  returns: v.object({ accounts: v.number(), created: v.number(), repositories: v.number(), npmConnections: v.number(), convexServers: v.number() }),
+  returns: v.object({ accounts: v.number(), created: v.number(), repositories: v.number(), npmConnections: v.number(), convexServers: v.number(), evidence: v.record(v.string(), v.number()) }),
   handler: async (ctx, args) => {
     const keys = await ctx.runAction(internal.ssh.afterDeploy, args);
     let repositories = 0;
@@ -56,6 +56,10 @@ export const afterDeploy = internalAction({
         convexServers += 1;
       }
     }
-    return { ...keys, repositories, npmConnections, convexServers };
+    let evidence: Record<string, number> = {};
+    try {
+      evidence = await ctx.runAction(internal.evidence.verdicts, {});
+    } catch { /* This is printed in a public log: a failure answers nothing, and never its text. */ }
+    return { ...keys, repositories, npmConnections, convexServers, evidence };
   },
 });

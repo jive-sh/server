@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
@@ -51,6 +51,13 @@ const convexCloud = {
   deployKeys: [] as Array<{ deployment: string; name: string; expiresAt: number | undefined; allowedActions: Array<string> }>,
   unauthorized: 0,
 };
+/** What the fake answers the evidence step, when a test plants something for it to find. */
+let evidencePlanted: {
+  readonly projects: ReadonlyArray<{ id: number; slug: string; createTime: number }>;
+  readonly keys: ReadonlyArray<{ project: number; name: string; creationTime: number; lastUsedTime: number | null }>;
+  readonly audit: ReadonlyArray<{ action: string }>;
+  readonly cutShort?: boolean;
+} | undefined;
 /** Each deployment asked for its usage, by name. */
 const usageRequests: Array<string> = [];
 let managementApi: ReturnType<typeof Bun.serve>;
@@ -191,6 +198,20 @@ beforeAll(async () => {
           databaseStorage: { unit: "GB", usage: { current_day: 0.01, current_month: 0.02 } },
           aiGatewaySpend: { unit: "dollars", usage: { current_day: 0.5, current_month: 1.25 } },
         } });
+      }
+      if (evidencePlanted !== undefined) {
+        const url = new URL(request.url);
+        const page = (items: ReadonlyArray<unknown>) => {
+          if (evidencePlanted!.cutShort === true) return Response.json({ items, pagination: { hasMore: true } });
+          const from = Number(url.searchParams.get("cursor") ?? "0");
+          return Response.json({ items: items.slice(from, from + 1), pagination: { hasMore: from + 1 < items.length, nextCursor: String(from + 1) } });
+        };
+        if (url.pathname === `/teams/${CONVEX_TEAM}/projects`) return page(evidencePlanted.projects);
+        if (url.pathname === `/teams/${CONVEX_TEAM}/list_audit_log_events`) return page(evidencePlanted.audit);
+        const deployments = url.pathname.match(/^\/projects\/(\d+)\/list_deployments$/);
+        if (deployments !== null) return Response.json([{ kind: "cloud", name: `d-${deployments[1]}`, deploymentUrl: `https://d-${deployments[1]}.convex.cloud` }]);
+        const keys = url.pathname.match(/^\/deployments\/d-(\d+)\/list_deploy_keys$/);
+        if (keys !== null) return Response.json(evidencePlanted.keys.filter(({ project }) => project === Number(keys[1])));
       }
       const team = TEAM_OF_TOKEN.get((request.headers.get("authorization") ?? "").replace(/^Bearer /, ""));
       if (team === undefined) {
@@ -469,6 +490,8 @@ describe("organizations and their Convex servers", () => {
     other = await registerAccount(new ConvexHttpClient(convexUrl), await createSoftwarePasskey("jive.sh"));
   }, TIMEOUT);
 
+  const organizationIdOf = async (name: string) => JSON.parse(await convex(["run", "--inline-query", `return (await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "${name}")).first())._id`])) as string;
+
   test("another account may create no organization, managed or self-hosted, and nothing is created in Convex or here", async () => {
     const projects = convexCloud.projects.length;
     for (const { name, convexServer } of [
@@ -588,6 +611,91 @@ describe("organizations and their Convex servers", () => {
     expect(JSON.stringify(usage)).not.toContain("internal detail");
   }, TIMEOUT);
 
+  test("every verdict of the evidence step finds what is planted for it, and names nothing", async () => {
+    const verdicts = async () => JSON.parse(await convex(["run", "evidence:verdicts", "{}"])) as Record<string, number>;
+    const inside = Date.UTC(2026, 10, 29, 22, 30);
+    const outside = Date.UTC(2026, 10, 28);
+    evidencePlanted = { projects: [], keys: [], audit: [] };
+    const before = await verdicts();
+    // Every part was read; only the two projects nothing has planted yet are unknown.
+    expect(Object.entries(before).filter(([, count]) => count === -1).map(([verdict]) => verdict).sort()).toEqual(["jive_sh_project_created_while_exposed", "open_empires_project_created_while_exposed"]);
+
+    const importRows = async (table: string, planted: ReadonlyArray<unknown>, component: ReadonlyArray<string> = []) => {
+      mkdirSync(resolve(SERVER_DIR, ".test-home"), { recursive: true });
+      const file = resolve(SERVER_DIR, ".test-home", `evidence-${table}-${run}.jsonl`);
+      writeFileSync(file, planted.map((row) => `${JSON.stringify(row)}\n`).join(""));
+      await convex(["import", ...component, "--table", table, "--append", "--yes", file]);
+      rmSync(file);
+    };
+    const planted = { seeded: true };
+    await importRows("organizations", [
+      { ...planted, name: `evidence-foreign-${run}`, convexServer: { hosting: "managed", url: "https://elsewhere.convex.cloud", team: CONVEX_TEAM + 7 } },
+      { ...planted, name: `evidence-self-${run}`, convexServer: { hosting: "selfHosted", url: "https://self.example" } },
+      { ...planted, name: "jive-server", convexServer: { hosting: "managed", url: "https://d-3.convex.cloud", team: CONVEX_TEAM } },
+    ]);
+    await importRows("signingPasskeys", [
+      { organizationId: await organizationIdOf("jive-server"), connector: "npm", credentialId: "x", publicKeySpki: "x", sealedPrivateKey: "x.x", keyVersion: 1, createdAt: 1, createdByAccountId: "someone-else" },
+      { organizationId: await organizationIdOf(`evidence-self-${run}`), connector: "npm", credentialId: "y", publicKeySpki: "y", sealedPrivateKey: "y.y", keyVersion: 1, createdAt: 1 },
+    ], ["--component", "accountKeys"]);
+    await convex(["run", "npmConnection:save", JSON.stringify({ organizationId: await organizationIdOf(`evidence-self-${run}`), token: "npm-value" }), "--component", "accountKeys"]);
+    await importRows("convexDeployments", [{ name: "a removed row" }]);
+    evidencePlanted = {
+      projects: [
+        { id: 1, slug: "jive-sh", createTime: inside },
+        { id: 2, slug: "open-empires", createTime: outside },
+        { id: 3, slug: "jive-server", createTime: outside },
+        { id: 4, slug: "a-stranger", createTime: inside },
+      ],
+      keys: [
+        { project: 3, name: "jive-organization-jive-server", creationTime: inside, lastUsedTime: inside },
+        { project: 4, name: "a stranger's key", creationTime: inside, lastUsedTime: null },
+        { project: 4, name: "an old key", creationTime: outside, lastUsedTime: null },
+      ],
+      audit: [{ action: "project:create" }, { action: "deployment:token:create" }, { action: "deployment:token:create" }, { action: "member:invite" }],
+    };
+    const after = await verdicts();
+    const change = (verdict: string) => after[verdict]! - before[verdict]!;
+    for (const { verdict, found } of [
+      { verdict: "organizations_total", found: 3 },
+      { verdict: "organizations_not_registered", found: 3 },
+      { verdict: "organizations_recorded_in_another_team", found: 1 },
+      { verdict: "organizations_self_hosted", found: 1 },
+      { verdict: "convexDeployments_rows", found: 1 },
+      { verdict: "organizations_at_this_servers_own_address", found: 1 },
+      { verdict: "organizations_named_this_servers_project", found: 1 },
+      { verdict: "projects_total", found: 4 },
+      { verdict: "projects_created_while_exposed", found: 2 },
+      { verdict: "projects_created_while_exposed_other_than_registered", found: 1 },
+      { verdict: "projects_with_no_registration_nor_this_server", found: 1 },
+      { verdict: "deploy_keys_created_while_exposed", found: 2 },
+      { verdict: "deploy_keys_created_while_exposed_jive_did_not_name", found: 1 },
+      { verdict: "deploy_keys_named_by_create_on_an_unregistered_project", found: 1 },
+      { verdict: "deploy_keys_named_by_create_ever_used", found: 1 },
+      { verdict: "audit_projects_created_while_exposed", found: 1 },
+      { verdict: "audit_deploy_keys_created_while_exposed", found: 2 },
+      { verdict: "organizations_with_a_passkey", found: 2 },
+      { verdict: "passkeys_created_by_another_account", found: 1 },
+      { verdict: "passkeys_with_no_recorded_creator", found: 1 },
+      { verdict: "organizations_other_than_jive_sh_with_an_npm_token", found: 1 },
+    ]) expect({ verdict, found: change(verdict) }).toEqual({ verdict, found });
+    expect(after.jive_sh_project_created_while_exposed).toBe(1);
+    expect(after.open_empires_project_created_while_exposed).toBe(0);
+    expect(after.organizations_at_a_project_not_their_own).toBeGreaterThan(0);
+    expect(Object.values(after).every((count) => Number.isInteger(count))).toBe(true);
+  }, TIMEOUT);
+
+  test("a list that says there is more but not where is unreadable, never a complete list", async () => {
+    evidencePlanted = { projects: [], keys: [], audit: [], cutShort: true };
+    const verdicts = JSON.parse(await convex(["run", "evidence:verdicts", "{}"])) as Record<string, number>;
+    for (const verdict of ["projects_total", "projects_created_while_exposed", "deploy_keys_created_while_exposed", "organizations_at_this_servers_own_address", "audit_projects_created_while_exposed"]) {
+      expect({ verdict, count: verdicts[verdict] }).toEqual({ verdict, count: -1 });
+    }
+  }, TIMEOUT);
+
+  afterEach(() => {
+    evidencePlanted = undefined;
+  });
+
   test("a project already in Jive's team is refused, never adopted: no deployment, no deploy key, no organization", async () => {
     const taken = `taken-${run}`;
     convexCloud.projects.push({ id: convexCloud.projects.length + 1, slug: taken, team: CONVEX_TEAM });
@@ -632,7 +740,8 @@ describe("organizations and their Convex servers", () => {
     const first = JSON.parse(await convex(["run", "deploys:afterDeploy", args]));
     const second = JSON.parse(await convex(["run", "deploys:afterDeploy", args]));
     expect(first.repositories).toBe(1);
-    expect(second).toEqual({ ...first, created: 0, convexServers: 0 });
+    expect(second).toEqual({ ...first, created: 0, convexServers: 0, evidence: expect.any(Object) });
+    for (const [verdict, count] of Object.entries(second.evidence)) expect({ verdict, integer: Number.isInteger(count) }).toEqual({ verdict, integer: true });
     const listed = await new ConvexHttpClient(convexUrl).query(api.organizations.list, { sessionToken: person.sessionToken });
     // The local deployment keeps each server from an earlier run, made by that run's fake, so only its shape is checked.
     for (const organizationName of ["jive-sh", "open-empires"]) {
