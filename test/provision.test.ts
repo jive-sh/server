@@ -1037,6 +1037,21 @@ describe("organizations and their Convex servers", () => {
       expect(await row()).toEqual([{ owner: "new-owner", name: "new-name", organizationId }]);
     }, TIMEOUT);
 
+    test("a deploy that registers a renamed repository again leaves the owner and name its verified claims gave it", async () => {
+      const organizationName = `reseeded-${run}`;
+      const repository = { repositoryId: `${run}-reseeded`, repositoryOwnerId: `${run}-reseeded-owner`, owner: organizationName, name: "before" };
+      const seed = async () => { await convex(["run", "seed:organizationWithRepository", JSON.stringify({ organizationName, repository })]); };
+      const row = async () => JSON.parse(await convex(["run", "--inline-query", `const r = (await ctx.db.query("codeRepositories").collect()).filter((r) => r.repositoryId === "${repository.repositoryId}"); return r.map(({ owner, name }) => ({ owner, name }))`]));
+      await seed();
+      expect(await row()).toEqual([{ owner: organizationName, name: "before" }]);
+      await signedIn({
+        repository_id: repository.repositoryId, repository_owner_id: repository.repositoryOwnerId, repository: `${organizationName}/after`,
+        workflow_ref: `${organizationName}/after/.github/workflows/pipeline.yml@refs/heads/main`,
+      });
+      await seed();
+      expect(await row()).toEqual([{ owner: organizationName, name: "after" }]);
+    }, TIMEOUT);
+
     test("a name two registered repositories carry picks neither", async () => {
       const { name, repository } = await ownedOrganization("twice");
       await registerRepository(name, { repositoryId: `${run}-p-twice-again`, repositoryOwnerId: `${run}-po-twice-again`, ...repository });

@@ -11,7 +11,8 @@ const createdByAPerson = (name: string) => `the organization ${name} was created
  * Scaffolding until `organizations.create` and `codeRepositories.provision` exist (design doc §3, §12 step 3):
  * registers one organization and one GitHub repository by hand with `convex run seed:organizationWithRepository`.
  * Listed in skill-sync's `docs/lacking-durable-workflows.md`. Idempotent: an existing organization of that name,
- * and a repository already registered by the same ids, are reused.
+ * and a repository already registered by the same ids, are reused. A reused repository keeps its owner and name, which
+ * follow its pipeline's verified claims (`model/pipelineSessions.ts`).
  */
 export const organizationWithRepository = internalMutation({
   args: {
@@ -31,7 +32,6 @@ export const organizationWithRepository = internalMutation({
       if (existingRepository.organizationId !== organizationId) {
         throw new Error(`${repository.owner}/${repository.name} is already registered to another organization`);
       }
-      await ctx.db.patch(existingRepository._id, { owner: repository.owner, name: repository.name });
       return { organizationId, codeRepositoryId: existingRepository._id };
     }
     const codeRepositoryId = await ctx.db.insert("codeRepositories", { organizationId, ...repository });
