@@ -126,10 +126,11 @@ export const store = internalMutation({
   },
 });
 
-/** The account a session token was issued to and when, expired or not; undefined when it is unknown, was revoked, or its device was signed out since. */
+/** The account a session token was issued to and when, expired or not; undefined when it is unknown, was revoked, its device was signed out since, or the passkey that opened it was removed. */
 async function previousSessionOf(db: DatabaseReader, tokenHash: string): Promise<{ readonly accountId: Id<"accounts">; readonly createdAt: number; readonly deviceId: Id<"linkedDevices"> | undefined } | undefined> {
   const session = await db.query("sessions").withIndex("by_token_hash", (q) => q.eq("tokenHash", tokenHash)).unique();
   const device = session?.deviceId === undefined ? null : await db.get(session.deviceId);
+  if (session?.passkeyId !== undefined && await db.get(session.passkeyId) === null) return undefined;
   return session === null || session.revokedAt !== undefined || signedOutSince(device, session.createdAt) ? undefined : { accountId: session.accountId, createdAt: session.createdAt, deviceId: session.deviceId };
 }
 

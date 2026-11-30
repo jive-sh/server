@@ -3,7 +3,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
 import { registerAccount } from "./support/accounts";
-import { TEST_CONNECTION_KEY, TIMEOUT, generateGithubActionsJwks, initLocalDeployment, startDevServer, type DevServer } from "./support/localBackend";
+import { TEST_CONNECTION_KEY, TIMEOUT, convex, generateGithubActionsJwks, initLocalDeployment, startDevServer, type DevServer } from "./support/localBackend";
 import { createSoftwarePasskey, type SoftwarePasskey } from "./support/softwareAuthenticator";
 
 /**
@@ -152,6 +152,184 @@ describe("adding a passkey on this device", () => {
       ]) expect(await refusal(call())).toContain("Sign in again");
     }
     expect(await passkeyCount(account.sessionToken)).toBe(1);
+  }, TIMEOUT);
+});
+
+describe("removing a passkey", () => {
+  const ANOTHER = "Removing a passkey takes another of this account's passkeys.";
+  const NO_SUCH = "That passkey is not one of this account's passkeys.";
+  const LAST = "This is the account's only passkey. Add another before removing it.";
+
+  async function addPasskey(account: { readonly sessionToken: string; readonly passkey: SoftwarePasskey }) {
+    const { options: asked } = await client.action(api.keychain.addPasskeyChallenge, { sessionToken: account.sessionToken });
+    const { options } = await client.action(api.keychain.authorizeAddPasskey, { sessionToken: account.sessionToken, challenge: asked.challenge, response: await account.passkey.signIn(asked) });
+    const added = await createSoftwarePasskey("jive.sh");
+    await client.action(api.auth.addPasskey, { sessionToken: account.sessionToken, challenge: options.challenge, response: await added.register(options) });
+    return added;
+  }
+  const passkeyIdOf = async (credentialId: string) => JSON.parse(await convex(["run", "--inline-query", `return (await ctx.db.query("passkeys").withIndex("by_credential_id", (q) => q.eq("credentialId", "${credentialId}")).unique())._id`])) as string;
+  /** An account with two passkeys, signed in with each; `old` is the one a test removes. */
+  async function twoPasskeys() {
+    const account = await newAccount();
+    const kept = await addPasskey(account);
+    const keptSession = (await signIn(kept)).sessionToken;
+    return { account, old: account.passkey, oldSession: account.sessionToken, kept, keptSession, oldId: await passkeyIdOf(account.passkey.credentialId), keptId: await passkeyIdOf(kept.credentialId) };
+  }
+  const remove = async (input: { readonly sessionToken: string; readonly passkeyId: string; readonly answering: SoftwarePasskey }) => {
+    const { options } = await client.action(api.keychain.removePasskeyChallenge, { sessionToken: input.sessionToken, passkeyId: input.passkeyId });
+    return await client.action(api.keychain.removePasskey, { sessionToken: input.sessionToken, passkeyId: input.passkeyId, challenge: options.challenge, response: await input.answering.signIn(options) });
+  };
+  const isLive = async (sessionToken: string) => await client.query(api.accounts.me, { sessionToken }) !== null;
+  const opened = async (passkey: SoftwarePasskey) => {
+    const request = await client.action(api.signInRequests.open, {});
+    const { options } = await client.action(api.auth.signInOptions, {});
+    await client.action(api.auth.signIn, { challenge: options.challenge, response: await passkey.signIn(options), signInRequestId: request.requestId });
+    return request;
+  };
+  const answerOf = async (request: { readonly requestId: string; readonly claimSecret: string }) =>
+    await client.action(api.signInRequests.claim, { requestId: request.requestId, claimSecret: request.claimSecret });
+
+  test("says which devices it ends, ends every session the passkey opened or approved, and leaves the rest", async () => {
+    const { old, oldSession, kept, keptSession, oldId } = await twoPasskeys();
+    const claimed = await answerOf(await opened(old));
+    if (claimed.status !== "approved") throw new Error("not approved");
+    const alsoKept = (await signIn(kept)).sessionToken;
+    const { options, endsSessions } = await client.action(api.keychain.removePasskeyChallenge, { sessionToken: keptSession, passkeyId: oldId });
+    expect(options.allowCredentials).toEqual([expect.objectContaining({ id: kept.credentialId })]);
+    expect(options.userVerification).toBe("required");
+    const ending = (await client.query(api.linkedDevices.list, { sessionToken: oldSession })).devices.filter(({ thisDevice }) => thisDevice);
+    expect(endsSessions.map(({ deviceId }) => deviceId)).toContain(ending[0]!.deviceId);
+    expect(endsSessions.some(({ thisDevice }) => thisDevice)).toBe(false);
+    // Three sessions: the account's first, the approving sign-in's, and the program's.
+    expect(endsSessions).toHaveLength(3);
+    expect(await client.action(api.keychain.removePasskey, { sessionToken: keptSession, passkeyId: oldId, challenge: options.challenge, response: await kept.signIn(options) })).toEqual({ sessionsEnded: 3 });
+    for (const sessionToken of [oldSession, claimed.sessionToken]) expect(await isLive(sessionToken)).toBe(false);
+    expect(await isLive(keptSession)).toBe(true);
+    expect(await isLive(alsoKept)).toBe(true);
+    expect(await passkeyCount(keptSession)).toBe(1);
+    const { options: again } = await client.action(api.auth.signInOptions, {});
+    expect(await refusal(client.action(api.auth.signIn, { challenge: again.challenge, response: await old.signIn(again) }))).toContain("not registered");
+    expect(await isLive((await signIn(kept)).sessionToken)).toBe(true);
+  }, TIMEOUT);
+
+  test("the caller's session stays, and is the answering passkey's from then on", async () => {
+    const { account, old, oldSession, kept, oldId, keptId } = await twoPasskeys();
+    const { endsSessions } = await client.action(api.keychain.removePasskeyChallenge, { sessionToken: oldSession, passkeyId: oldId });
+    expect(endsSessions).toEqual([]);
+    expect(await remove({ sessionToken: oldSession, passkeyId: oldId, answering: kept })).toEqual({ sessionsEnded: 0 });
+    expect(await isLive(oldSession)).toBe(true);
+    expect((await client.query(api.keychain.list, { sessionToken: oldSession })).passkeys).toMatchObject([{ passkeyId: keptId, usedByThisDevice: true }]);
+    // Removing that one from another session ends it.
+    const third = await addPasskey({ sessionToken: oldSession, passkey: kept });
+    const other = (await signIn(third)).sessionToken;
+    expect((await remove({ sessionToken: other, passkeyId: keptId, answering: third })).sessionsEnded).toBeGreaterThan(0);
+    expect(await isLive(oldSession)).toBe(false);
+    expect(account.passkey).toBe(old);
+  }, TIMEOUT);
+
+  test("a session alone, the passkey being removed, and one nobody registered remove nothing", async () => {
+    const { old, kept, keptSession, oldSession, oldId, keptId } = await twoPasskeys();
+    const unregistered = await createSoftwarePasskey("jive.sh");
+    for (const { answering, refused } of [{ answering: old, refused: ANOTHER }, { answering: unregistered, refused: NOT_OURS }]) {
+      for (const sessionToken of [keptSession, oldSession]) expect(await refusal(remove({ sessionToken, passkeyId: oldId, answering }))).toBe(refused);
+    }
+    const { options } = await client.action(api.keychain.removePasskeyChallenge, { sessionToken: keptSession, passkeyId: oldId });
+    expect(await refusal(client.action(api.keychain.removePasskey, { sessionToken: keptSession, passkeyId: oldId, challenge: options.challenge, response: null }))).toBe(NOT_OURS);
+    const { options: own } = await client.action(api.keychain.removePasskeyChallenge, { sessionToken: keptSession, passkeyId: oldId });
+    const forSignIn = await kept.signIn((await client.action(api.auth.signInOptions, {})).options);
+    expect(await refusal(client.action(api.keychain.removePasskey, { sessionToken: keptSession, passkeyId: oldId, challenge: own.challenge, response: forSignIn }))).toContain("could not be verified");
+    expect(await passkeyCount(keptSession)).toBe(2);
+    expect(await refusal(remove({ sessionToken: keptSession, passkeyId: keptId, answering: kept }))).toBe(ANOTHER);
+  }, TIMEOUT);
+
+  test("an answer removes the one passkey it was asked for, once, in the session it was asked in, and makes no other change", async () => {
+    const { account, kept, keptSession, oldId } = await twoPasskeys();
+    const third = await addPasskey(account);
+    const thirdId = await passkeyIdOf(third.credentialId);
+    const answer = async () => {
+      const { options } = await client.action(api.keychain.removePasskeyChallenge, { sessionToken: keptSession, passkeyId: oldId });
+      return { challenge: options.challenge as string, response: await kept.signIn(options) };
+    };
+    const stranger = await newAccount();
+    expect(await refusal(client.action(api.keychain.removePasskey, { sessionToken: keptSession, passkeyId: thirdId, ...await answer() }))).toBe(PROMPT_EXPIRED);
+    expect(await refusal(client.action(api.keychain.removePasskey, { sessionToken: account.sessionToken, passkeyId: oldId, ...await answer() }))).toBe(PROMPT_EXPIRED);
+    expect(await refusal(client.action(api.keychain.removePasskey, { sessionToken: stranger.sessionToken, passkeyId: oldId, ...await answer() }))).toBe(PROMPT_EXPIRED);
+    expect(await refusal(client.action(api.keychain.authorizeAddPasskey, { sessionToken: keptSession, ...await answer() }))).toBe(PROMPT_EXPIRED);
+    expect(await refusal(client.action(api.keychain.openPhoneLink, { sessionToken: keptSession, ...await answer() }))).toBe(PROMPT_EXPIRED);
+    const { options: adding } = await client.action(api.keychain.addPasskeyChallenge, { sessionToken: keptSession });
+    expect(await refusal(client.action(api.keychain.removePasskey, { sessionToken: keptSession, passkeyId: oldId, challenge: adding.challenge, response: await kept.signIn(adding) }))).toBe(PROMPT_EXPIRED);
+    expect(await passkeyCount(keptSession)).toBe(3);
+    const used = await answer();
+    await client.action(api.keychain.removePasskey, { sessionToken: keptSession, passkeyId: oldId, ...used });
+    expect(await refusal(client.action(api.keychain.removePasskey, { sessionToken: keptSession, passkeyId: oldId, ...used }))).toBe(PROMPT_EXPIRED);
+    expect(await passkeyCount(keptSession)).toBe(2);
+  }, TIMEOUT);
+
+  test("the last passkey, another account's and an unknown one are refused, and so is every session that is not live", async () => {
+    const account = await newAccount();
+    const ownId = await passkeyIdOf(account.passkey.credentialId);
+    const stranger = await twoPasskeys();
+    expect(await refusal(client.action(api.keychain.removePasskeyChallenge, { sessionToken: account.sessionToken, passkeyId: ownId }))).toBe(LAST);
+    for (const passkeyId of [stranger.oldId, "not-an-id"]) {
+      expect(await refusal(client.action(api.keychain.removePasskeyChallenge, { sessionToken: account.sessionToken, passkeyId }))).toBe(NO_SUCH);
+    }
+    const signedOut = (await signIn(account.passkey)).sessionToken;
+    await client.mutation(api.sessions.signOut, { sessionToken: signedOut });
+    for (const sessionToken of [signedOut, "jive_unknown"]) {
+      expect(await refusal(client.action(api.keychain.removePasskeyChallenge, { sessionToken, passkeyId: ownId }))).toContain("Sign in again");
+      expect(await refusal(client.action(api.keychain.removePasskey, { sessionToken, passkeyId: ownId, challenge: "x", response: null }))).toContain("Sign in again");
+    }
+    expect(await passkeyCount(account.sessionToken)).toBe(1);
+    expect(await passkeyCount(stranger.keptSession)).toBe(2);
+  }, TIMEOUT);
+
+  test("the mutation that removes it checks the session, both passkeys and that one stays, itself", async () => {
+    const { oldSession, keptSession, oldId, keptId } = await twoPasskeys();
+    const stranger = await newAccount();
+    const theirs = await passkeyIdOf(stranger.passkey.credentialId);
+    const refusedRun = async (args: unknown) => await convex(["run", "keychain:detachPasskey", JSON.stringify(args)]).then(() => "it ran", (cause: unknown) => String(cause));
+    expect(await refusedRun({ sessionToken: "jive_unknown", passkeyId: oldId, authorizedBy: keptId })).toContain("no live session");
+    expect(await refusedRun({ sessionToken: keptSession, passkeyId: theirs, authorizedBy: keptId })).toContain("not one of this account's passkeys");
+    expect(await refusedRun({ sessionToken: keptSession, passkeyId: oldId, authorizedBy: theirs })).toContain("takes another of this account's passkeys");
+    expect(await refusedRun({ sessionToken: keptSession, passkeyId: oldId, authorizedBy: oldId })).toContain("takes another of this account's passkeys");
+    expect(await refusedRun({ sessionToken: stranger.sessionToken, passkeyId: theirs, authorizedBy: theirs })).toContain("only passkey");
+    expect(await passkeyCount(oldSession)).toBe(2);
+    expect(await refusedRun({ sessionToken: keptSession, passkeyId: oldId, authorizedBy: keptId })).toBe("it ran");
+    expect(await passkeyCount(keptSession)).toBe(1);
+  }, TIMEOUT);
+
+  test("two removals at once leave one passkey, whichever is first", async () => {
+    const { old, oldSession, kept, keptSession, oldId, keptId } = await twoPasskeys();
+    const asked = await Promise.all([
+      client.action(api.keychain.removePasskeyChallenge, { sessionToken: keptSession, passkeyId: oldId }),
+      client.action(api.keychain.removePasskeyChallenge, { sessionToken: oldSession, passkeyId: keptId }),
+    ]);
+    const responses = await Promise.all([kept.signIn(asked[0].options), old.signIn(asked[1].options)]);
+    const outcomes = await Promise.allSettled([
+      client.action(api.keychain.removePasskey, { sessionToken: keptSession, passkeyId: oldId, challenge: asked[0].options.challenge, response: responses[0] }),
+      client.action(api.keychain.removePasskey, { sessionToken: oldSession, passkeyId: keptId, challenge: asked[1].options.challenge, response: responses[1] }),
+    ]);
+    expect(outcomes.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+    const left = outcomes[0]!.status === "fulfilled" ? kept : old;
+    expect(await passkeyCount((await signIn(left)).sessionToken)).toBe(1);
+  }, TIMEOUT);
+
+  test("what it approved and nobody claimed, a link it opened and a passkey it was allowing open nothing afterwards", async () => {
+    const { old, kept, keptSession, oldId } = await twoPasskeys();
+    const request = await opened(old);
+    const { options: linking } = await client.action(api.keychain.phoneLinkChallenge, { sessionToken: keptSession });
+    const link = await client.action(api.keychain.openPhoneLink, { sessionToken: keptSession, challenge: linking.challenge, response: await old.signIn(linking) });
+    const { options: adding } = await client.action(api.keychain.addPasskeyChallenge, { sessionToken: keptSession });
+    const { options: creation } = await client.action(api.keychain.authorizeAddPasskey, { sessionToken: keptSession, challenge: adding.challenge, response: await old.signIn(adding) });
+    const { options: signingIn } = await client.action(api.auth.signInOptions, {});
+    const answered = await old.signIn(signingIn);
+    await remove({ sessionToken: keptSession, passkeyId: oldId, answering: kept });
+    expect(await answerOf(request)).toEqual({ status: "gone" });
+    expect(await answerOf(link)).toEqual({ status: "gone" });
+    const made = await (await createSoftwarePasskey("jive.sh")).register(creation);
+    expect(await refusal(client.action(api.auth.addPasskey, { sessionToken: keptSession, challenge: creation.challenge, response: made }))).toContain("takes one this account already has");
+    expect(await refusal(client.action(api.auth.signIn, { challenge: signingIn.challenge, response: answered }))).toContain("not registered");
+    expect(await passkeyCount(keptSession)).toBe(1);
   }, TIMEOUT);
 });
 

@@ -463,6 +463,7 @@ export type DataModel = {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
       by_account: ["accountId", "_creationTime"];
+      by_account_and_expiry: ["accountId", "expiresAt", "_creationTime"];
       by_device_and_expiry: ["deviceId", "expiresAt", "_creationTime"];
       by_expiry: ["expiresAt", "_creationTime"];
       by_token_hash: ["tokenHash", "_creationTime"];
@@ -568,8 +569,10 @@ export type DataModel = {
         | "signIn"
         | "addPasskey"
         | "authorizeAddPasskey"
-        | "linkPhone";
+        | "linkPhone"
+        | "removePasskey";
       registration?: { username: string; webAuthnUserId: string };
+      removes?: Id<"passkeys">;
       sessionId?: Id<"sessions">;
       _id: Id<"webAuthnChallenges">;
       _creationTime: number;
@@ -586,6 +589,7 @@ export type DataModel = {
       | "registration"
       | "registration.username"
       | "registration.webAuthnUserId"
+      | "removes"
       | "sessionId";
     indexes: {
       by_id: ["_id"];

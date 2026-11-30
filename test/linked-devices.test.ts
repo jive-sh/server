@@ -905,6 +905,71 @@ describe("a push token another session of the account learned", () => {
   }, TIMEOUT);
 });
 
+describe("removing a passkey", () => {
+  test("a phone signed in with it, lapsed or not, gets no more requests, and its sessions name the account to none", async () => {
+    const account = await newAccount();
+    const accountId = await accountIdOf(account.username);
+    const { options: asked } = await client.action(api.keychain.addPasskeyChallenge, { sessionToken: account.sessionToken });
+    const { options: creation } = await client.action(api.keychain.authorizeAddPasskey, { sessionToken: account.sessionToken, challenge: asked.challenge, response: await account.passkey.signIn(asked) });
+    const added = await createSoftwarePasskey("jive.sh");
+    await client.action(api.auth.addPasskey, { sessionToken: account.sessionToken, challenge: creation.challenge, response: await added.register(creation) });
+    const caller = account.sessionToken;
+    const { passkeyId: goes } = (await client.query(api.keychain.list, { sessionToken: caller })).passkeys[1]!;
+    const { passkeyId: stays } = (await client.query(api.keychain.list, { sessionToken: caller })).passkeys[0]!;
+    const turnOn = async (sessionToken: string) => await client.mutation(api.linkedDevices.turnOnRemoteApproval, { sessionToken, expoPushToken: pushToken() });
+    const going = await signIn(added);
+    await turnOn(going);
+    const staying = await signIn(account.passkey);
+    await turnOn(staying);
+    // Two phones whose sessions had ended by themselves: each still receives requests.
+    const ended = Date.now() - SESSION_MS;
+    const lapsed = async (passkeyId: string) => {
+      const nickname = "Lapsed " + crypto.randomUUID();
+      await importRows("linkedDevices", [{ accountId, kind: "phone", trusted: false, firstSeenAt: 1, nickname }]);
+      const deviceId = await inlineQuery(`return (await ctx.db.query("linkedDevices").withIndex("by_account", (q) => q.eq("accountId", "${accountId}")).collect()).find(({ nickname }) => nickname === "${nickname}")._id`) as string;
+      const sessionToken = `jive_lapsed-${crypto.randomUUID()}`;
+      await importRows("sessions", [{ accountId, tokenHash: await sha256Hex(sessionToken), origin: "browser", createdAt: ended - SESSION_MS, expiresAt: ended, deviceId, passkeyId }]);
+      await importRows("approvalDevices", [{ accountId, expoPushToken: pushToken(), label: "Phone", createdAt: 1, deviceId }]);
+      return { deviceId, sessionToken };
+    };
+    const lapsedGoing = await lapsed(goes);
+    const lapsedStaying = await lapsed(stays);
+    const on = async () => (await devicesOf(caller)).filter(({ remoteApproval }) => remoteApproval === "on").map(({ deviceId }) => deviceId).sort();
+    const goingId = (await thisDevice(going)).deviceId;
+    const stayingId = (await thisDevice(staying)).deviceId;
+    expect(await on()).toEqual([goingId, stayingId, lapsedGoing.deviceId, lapsedStaying.deviceId].sort());
+    expect(await pushedTo(lapsedGoing.sessionToken)).toBe(4);
+
+    const { options, endsSessions } = await client.action(api.keychain.removePasskeyChallenge, { sessionToken: caller, passkeyId: goes });
+    expect(endsSessions).toMatchObject([{ deviceId: goingId, thisDevice: false }]);
+    expect(await client.action(api.keychain.removePasskey, { sessionToken: caller, passkeyId: goes, challenge: options.challenge, response: await account.passkey.signIn(options) })).toEqual({ sessionsEnded: 1 });
+    expect(await isLive(going)).toBe(false);
+    expect(await isLive(staying)).toBe(true);
+    expect(await on()).toEqual([stayingId, lapsedStaying.deviceId].sort());
+    expect(await pushedTo(caller)).toBe(2);
+    expect(await pushedTo(going)).toBe(0);
+    expect(await pushedTo(lapsedGoing.sessionToken)).toBe(0);
+    expect(await pushedTo(lapsedStaying.sessionToken)).toBe(2);
+  }, TIMEOUT);
+
+  test("ends a session from before that it may have opened, and says so first", async () => {
+    const account = await newAccount();
+    const accountId = await accountIdOf(account.username);
+    const { options: asked } = await client.action(api.keychain.addPasskeyChallenge, { sessionToken: account.sessionToken });
+    const { options: creation } = await client.action(api.keychain.authorizeAddPasskey, { sessionToken: account.sessionToken, challenge: asked.challenge, response: await account.passkey.signIn(asked) });
+    const added = await createSoftwarePasskey("jive.sh");
+    await client.action(api.auth.addPasskey, { sessionToken: account.sessionToken, challenge: creation.challenge, response: await added.register(creation) });
+    const unknown = await sessionFromBefore({ accountId, createdAt: Date.now() });
+    await convex(["run", "linkedDevices:backfill", "{}"]);
+    const { deviceId } = await thisDevice(unknown);
+    const { passkeyId } = (await client.query(api.keychain.list, { sessionToken: account.sessionToken })).passkeys[1]!;
+    const { options, endsSessions } = await client.action(api.keychain.removePasskeyChallenge, { sessionToken: account.sessionToken, passkeyId });
+    expect(endsSessions).toEqual([{ deviceId, thisDevice: false }]);
+    await client.action(api.keychain.removePasskey, { sessionToken: account.sessionToken, passkeyId, challenge: options.challenge, response: await account.passkey.signIn(options) });
+    expect(await isLive(unknown)).toBe(false);
+  }, TIMEOUT);
+});
+
 describe("another account", () => {
   test("sees and changes none of the account's devices, and an unknown or signed-out session is refused", async () => {
     const account = await newAccount();

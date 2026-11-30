@@ -59,6 +59,7 @@ its account and passkey.
 | `keychain:addPasskeyChallenge`, `keychain:authorizeAddPasskey` | actions | The same options for any other session, once an existing passkey answered an assertion for it |
 | `auth:addPasskey` | action | Record the passkey made for either's options |
 | `keychain:phoneLinkChallenge`, `keychain:openPhoneLink` | actions | Open a phone link, once an existing passkey answered an assertion for it: an approved request whose session may add one passkey |
+| `keychain:removePasskeyChallenge`, `keychain:removePasskey` | actions | Remove a passkey, once another of the account's answered an assertion for it |
 | `accounts:me` | query | The session's account and passkeys, and when the session ends (`sessionExpiresAt`), or null |
 | `accounts:setUsername` | mutation | Set what the account is shown as: 3 to 32 letters, digits and inner hyphens, unique ignoring case. A name an account had stays its own |
 | `sessions:signOut` | mutation | Signs out the device that presents it: every session it holds |
@@ -77,6 +78,10 @@ Adding one on this device: `keychain:addPasskeyChallenge`, the assertion, `keych
 hold a challenge only that caller learns), then `auth:addPasskey`. Adding one on a phone that has none: the computer's
 passkey opens a link with `keychain:phoneLinkChallenge` and `keychain:openPhoneLink`, the phone claims its session with
 the link's secret, and that session adds one passkey within ten minutes (`auth:addPasskeyOptions`, `auth:addPasskey`).
+Removing one: `keychain:removePasskeyChallenge` says which devices have a session that ends with it, and another of the
+account's passkeys answers, never the one removed, so the last can't be removed and one that works always stays. Every
+live session it opened ends, and every one from before 0.26.0 it may have opened, except the caller's; a phone left with
+none gets no more requests, and what it approved and nobody claimed opens nothing.
 `test/keychain.test.ts` and `test/phone-approval.test.ts` hold every step to that.
 
 **A program signs in through a sign-in request**, since it holds no passkey: it calls `signInRequests:open` and keeps

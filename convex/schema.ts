@@ -18,6 +18,7 @@ export const challengePurpose = v.union(
   v.literal("addPasskey"),
   v.literal("authorizeAddPasskey"),
   v.literal("linkPhone"),
+  v.literal("removePasskey"),
 );
 
 export const deviceKind = v.union(v.literal("computer"), v.literal("phone"), v.literal("browser"), v.literal("unknown"));
@@ -86,6 +87,8 @@ export default defineSchema({
     authorizedBy: v.optional(v.id("passkeys")),
     /** Options a phone link's session asked for: adding with them spends that session's one permission. */
     phoneLink: v.optional(v.literal(true)),
+    /** The one passkey a `removePasskey` challenge removes. */
+    removes: v.optional(v.id("passkeys")),
     expiresAt: v.number(),
   }).index("by_challenge_hash", ["challengeHash"]),
 
@@ -103,11 +106,11 @@ export default defineSchema({
     revokedAt: v.optional(v.number()),
     /** The device that holds it (`linkedDevices`). Absent only on sessions opened before 0.26.0 that had ended by then. */
     deviceId: v.optional(v.id("linkedDevices")),
-    /** The passkey that opened it, or approved the request it was claimed from; absent on one opened before 0.26.0 when more than one could have. */
+    /** The passkey that opened it, approved the request it was claimed from, or last removed another from it; absent on one opened before 0.26.0 when more than one could have. */
     passkeyId: v.optional(v.id("passkeys")),
     /** Present on a session a phone link opened (`keychain:openPhoneLink`): it may add one passkey until then. */
     addsPasskey: v.optional(v.object({ authorizedBy: v.id("passkeys"), until: v.number() })),
-  }).index("by_token_hash", ["tokenHash"]).index("by_account", ["accountId"])
+  }).index("by_token_hash", ["tokenHash"]).index("by_account", ["accountId"]).index("by_account_and_expiry", ["accountId", "expiresAt"])
     .index("by_device_and_expiry", ["deviceId", "expiresAt"]).index("by_expiry", ["expiresAt"]),
 
   /**

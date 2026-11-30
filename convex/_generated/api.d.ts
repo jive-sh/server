@@ -161,6 +161,30 @@ export declare const api: {
       { sessionToken: string },
       { options: any }
     >;
+    removePasskey: FunctionReference<
+      "action",
+      "public",
+      {
+        challenge: string;
+        passkeyId: string;
+        response: any;
+        sessionToken: string;
+      },
+      { sessionsEnded: number }
+    >;
+    removePasskeyChallenge: FunctionReference<
+      "action",
+      "public",
+      { passkeyId: string; sessionToken: string },
+      {
+        endsSessions: Array<{
+          deviceId: string;
+          name?: string;
+          thisDevice: boolean;
+        }>;
+        options: any;
+      }
+    >;
     renamePasskey: FunctionReference<
       "mutation",
       "public",
@@ -632,13 +656,15 @@ export declare const internal: {
           | "signIn"
           | "addPasskey"
           | "authorizeAddPasskey"
-          | "linkPhone";
+          | "linkPhone"
+          | "removePasskey";
       },
       null | {
         accountId?: Id<"accounts">;
         authorizedBy?: Id<"passkeys">;
         phoneLink?: true;
         registration?: { username: string; webAuthnUserId: string };
+        removes?: Id<"passkeys">;
         sessionId?: Id<"sessions">;
       }
     >;
@@ -655,8 +681,10 @@ export declare const internal: {
           | "signIn"
           | "addPasskey"
           | "authorizeAddPasskey"
-          | "linkPhone";
+          | "linkPhone"
+          | "removePasskey";
         registration?: { username: string; webAuthnUserId: string };
+        removes?: Id<"passkeys">;
         sessionId?: Id<"sessions">;
       },
       null
@@ -718,6 +746,12 @@ export declare const internal: {
     >;
   };
   keychain: {
+    detachPasskey: FunctionReference<
+      "mutation",
+      "internal",
+      { authorizedBy: Id<"passkeys">; passkeyId: string; sessionToken: string },
+      { sessionsEnded: number }
+    >;
     passkeyOfAccount: FunctionReference<
       "query",
       "internal",
@@ -733,6 +767,20 @@ export declare const internal: {
       "internal",
       { sessionToken: string },
       null | { authorizedBy: Id<"passkeys"> }
+    >;
+    removalOf: FunctionReference<
+      "query",
+      "internal",
+      { passkeyId: string; sessionToken: string },
+      {
+        credentialId: string;
+        endsSessions: Array<{
+          deviceId: string;
+          name?: string;
+          thisDevice: boolean;
+        }>;
+        passkeyId: Id<"passkeys">;
+      }
     >;
     storePhoneLink: FunctionReference<
       "mutation",

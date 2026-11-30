@@ -253,6 +253,7 @@ export const storeChallenge = internalMutation({
     sessionId: v.optional(v.id("sessions")),
     authorizedBy: v.optional(v.id("passkeys")),
     phoneLink: v.optional(v.literal(true)),
+    removes: v.optional(v.id("passkeys")),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -284,6 +285,7 @@ export const spendChallenge = internalMutation({
     sessionId: v.optional(v.id("sessions")),
     authorizedBy: v.optional(v.id("passkeys")),
     phoneLink: v.optional(v.literal(true)),
+    removes: v.optional(v.id("passkeys")),
   })),
   handler: async (ctx, { challengeHash, purpose }) => {
     const challenge = await ctx.db.query("webAuthnChallenges").withIndex("by_challenge_hash", (q) => q.eq("challengeHash", challengeHash)).unique();
@@ -296,6 +298,7 @@ export const spendChallenge = internalMutation({
       ...(challenge.sessionId === undefined ? {} : { sessionId: challenge.sessionId }),
       ...(challenge.authorizedBy === undefined ? {} : { authorizedBy: challenge.authorizedBy }),
       ...(challenge.phoneLink === undefined ? {} : { phoneLink: challenge.phoneLink }),
+      ...(challenge.removes === undefined ? {} : { removes: challenge.removes }),
     };
   },
 });
