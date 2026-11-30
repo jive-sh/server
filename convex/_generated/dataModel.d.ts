@@ -210,6 +210,7 @@ export type DataModel = {
       phoneLinkedAt?: number;
       publicKey?: string;
       secretHash?: string;
+      signedOutAt?: number;
       trusted: boolean;
       _id: Id<"linkedDevices">;
       _creationTime: number;
@@ -235,6 +236,7 @@ export type DataModel = {
       | "phoneLinkedAt"
       | "publicKey"
       | "secretHash"
+      | "signedOutAt"
       | "trusted";
     indexes: {
       by_id: ["_id"];
@@ -472,6 +474,7 @@ export type DataModel = {
     document: {
       addsPasskeyAuthorizedBy?: Id<"passkeys">;
       approvedAccountId?: Id<"accounts">;
+      approvedAt?: number;
       approvedPasskeyId?: Id<"passkeys">;
       callers?: Array<{ programs: Array<string> }>;
       claimSecretHash: string;
@@ -496,6 +499,7 @@ export type DataModel = {
       openedBySessionId?: Id<"sessions">;
       previousDeviceId?: Id<"linkedDevices">;
       previousSignInAt?: number;
+      refusedAt?: number;
       _id: Id<"signInRequests">;
       _creationTime: number;
     };
@@ -504,6 +508,7 @@ export type DataModel = {
       | "_id"
       | "addsPasskeyAuthorizedBy"
       | "approvedAccountId"
+      | "approvedAt"
       | "approvedPasskeyId"
       | "callers"
       | "claimedAt"
@@ -525,7 +530,8 @@ export type DataModel = {
       | "machine.publicKey"
       | "openedBySessionId"
       | "previousDeviceId"
-      | "previousSignInAt";
+      | "previousSignInAt"
+      | "refusedAt";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];

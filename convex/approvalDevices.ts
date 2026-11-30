@@ -4,6 +4,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } fr
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, mutation, query, type DatabaseWriter } from "./_generated/server";
+import { registerApproval } from "./model/approvalDevices";
 import { resolveAndExtendSession, resolveSession } from "./model/sessions";
 import { describeMachine, jiveVersionOf, signInRequestNotification } from "./model/signInRequests";
 
@@ -22,7 +23,6 @@ import { describeMachine, jiveVersionOf, signInRequestNotification } from "./mod
  * delivers to Android through the FCM key EAS holds for the app.
  */
 
-const EXPO_PUSH_TOKEN = /^(Exponent|Expo)PushToken\[[A-Za-z0-9_-]+\]$/;
 /** The Android notification channel the app creates for sign-in requests, so they ring at high importance. */
 export const SIGN_IN_REQUEST_CHANNEL = "sign-in-requests";
 
@@ -34,8 +34,6 @@ async function callerOf(db: DatabaseWriter, sessionToken: string): Promise<Doc<"
   return session;
 }
 
-const ANOTHER_ACCOUNT = "This phone already gets another account's sign-in requests. Turn phone approval off in that account first.";
-
 /**
  * Turns phone approval on for this phone. A push token proves nothing of who holds the phone, so one registered to another
  * account is refused whatever device it is on: only that account turns it off (`disable`).
@@ -44,21 +42,7 @@ export const enable = mutation({
   args: { sessionToken: v.string(), expoPushToken: v.string(), label: v.string() },
   returns: v.null(),
   handler: async (ctx, { sessionToken, expoPushToken, label }) => {
-    const { accountId, deviceId } = await callerOf(ctx.db, sessionToken);
-    if (!EXPO_PUSH_TOKEN.test(expoPushToken)) throw new ConvexError("That is not an Expo push token.");
-    const existing = await ctx.db.query("approvalDevices").withIndex("by_expo_push_token", (q) => q.eq("expoPushToken", expoPushToken)).unique();
-    if (existing !== null && existing.accountId !== accountId) throw new ConvexError(ANOTHER_ACCOUNT);
-    const trimmedLabel = label.trim().slice(0, 80) || "Phone";
-    if (existing === null) {
-      await ctx.db.insert("approvalDevices", { accountId, expoPushToken, label: trimmedLabel, createdAt: Date.now(), ...(deviceId === undefined ? {} : { deviceId }) });
-    } else {
-      await ctx.db.patch(existing._id, { label: trimmedLabel, deviceId });
-    }
-    // Only the Jive app on a phone has a push token, so the device that gave one is a phone.
-    const phone = deviceId === undefined ? null : await ctx.db.get(deviceId);
-    if (phone !== null && phone.kind === "unknown") {
-      await ctx.db.patch(phone._id, { kind: "phone", ...(phone.osName === undefined ? { osName: trimmedLabel } : {}) });
-    }
+    await registerApproval(ctx.db, { session: await callerOf(ctx.db, sessionToken), expoPushToken, label });
     return null;
   },
 });

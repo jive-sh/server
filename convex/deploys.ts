@@ -15,11 +15,12 @@ import { REGISTRATIONS } from "./model/registrations";
  */
 export const afterDeploy = internalAction({
   args: { sourceCommitSha: v.string(), environment: v.string() },
-  returns: v.object({ accounts: v.number(), created: v.number(), repositories: v.number(), npmConnections: v.number(), convexServers: v.number(), ownersRecorded: v.number(), devices: v.object({ sessions: v.number(), machines: v.number(), approvalDevices: v.number() }) }),
+  returns: v.object({ accounts: v.number(), created: v.number(), repositories: v.number(), npmConnections: v.number(), convexServers: v.number(), ownersRecorded: v.number(), devices: v.object({ sessions: v.number(), machines: v.number(), approvalDevices: v.number() }), phoneCheckIns: v.object({ phones: v.number(), lastAt: v.optional(v.number()) }) }),
   handler: async (ctx, args) => {
     const hasTeamToken = (process.env.CONVEX_TEAM_ACCESS_TOKEN ?? "").trim() !== "";
     const keys = await ctx.runAction(internal.ssh.afterDeploy, args);
     const devices = await ctx.runMutation(internal.linkedDevices.backfill, {});
+    const phoneCheckIns = await ctx.runQuery(internal.linkedDevices.phoneCheckIns, {});
     let repositories = 0;
     let npmConnections = 0;
     let convexServers = 0;
@@ -61,6 +62,6 @@ export const afterDeploy = internalAction({
         await ctx.runMutation(internal.organizations.bindConvexServerToRegistered, { organizationId, githubRepositoryId: registration.convexServerRepositoryId });
       }
     }
-    return { ...keys, repositories, npmConnections, convexServers, ownersRecorded, devices };
+    return { ...keys, repositories, npmConnections, convexServers, ownersRecorded, devices, phoneCheckIns };
   },
 });

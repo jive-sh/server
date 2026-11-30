@@ -61,10 +61,12 @@ its account and passkey.
 | `keychain:phoneLinkChallenge`, `keychain:openPhoneLink` | actions | Open a phone link, once an existing passkey answered an assertion for it: an approved request whose session may add one passkey |
 | `accounts:me` | query | The session's account and passkeys, and when the session ends (`sessionExpiresAt`), or null |
 | `accounts:setUsername` | mutation | Set what the account is shown as: 3 to 32 letters, digits and inner hyphens, unique ignoring case. A name an account had stays its own |
-| `sessions:signOut` | mutation | Revokes the presented session |
+| `sessions:signOut` | mutation | Signs out the device that presents it: every session it holds |
 | `signInRequests:open`, `:describe`, `:claim`, `:addCaller` | action, query, action, action | Sign a program in (below) |
+| `signInRequests:refuse` | mutation | Refuse a request opened for the caller's account |
 | `POST <site>/sign-in-requests` | HTTP action | Open a sign-in request for a machine, signed with the machine's key (below) |
 | `linkedDevices:list`, `:history`, `:rename`, `:trust`, `:untrust` | queries, mutations | The account's devices and their login history (below) |
+| `linkedDevices:signOut`, `:turnOnRemoteApproval`, `:turnOffRemoteApproval` | mutations | Sign one device out; have sign-in requests pushed to it or not (below) |
 | `keychain:list`, `keychain:renamePasskey` | query, mutation | The account's SSH public key and passkeys |
 | `approvalDevices:enable`, `:disable`, `:list` | mutation, mutation, query | Turn phone approval on or off for a phone's Expo push token, and list the account's phones (below) |
 
@@ -136,6 +138,14 @@ account never let in is in no device's history until it is approved. The place i
 reported (`x-forwarded-for`): what was reported, not proof of where a device is. `:rename`,
 `:trust` and `:untrust` change one device and refuse another account's. `machines:*` are the same for computers only,
 for apps that came before. The deploy's `linkedDevices:backfill` gives every session, machine and phone from before a row.
+
+`linkedDevices:signOut` ends every session the device holds, in one transaction, and turns its remote approval off; it touches
+no other device. A request of that device approved before it and not claimed yet opens nothing, and a session of that
+device that was not known to be its own, opened before it, ends when it turns out to be. `signInRequests:refuse` ends a
+request opened for the account: nobody can approve it, its program's next claim answers `gone`, and the history says which
+device refused it. **Remote approval** is per device: `:turnOnRemoteApproval` takes the calling phone's own Expo push token
+and names no other device, `:turnOffRemoteApproval` is for any device of the account, and a request is pushed to every one
+that has it on. Approving still takes a passkey on the phone that approves.
 
 `keychain:list` gives the account's SSH public key and its passkeys: each one's name, when it was added and last used, and
 whether it opened the caller's session; `keychain:renamePasskey` names one.

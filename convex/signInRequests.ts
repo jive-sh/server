@@ -1,15 +1,15 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { Effect } from "effect";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { action, internalAction, internalMutation, internalQuery, query, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery, mutation, query, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
 import { coarseLocationOf } from "./model/ipLocation";
 import { OPEN_SIGNATURE_WINDOW_MS, claimMessage, openMessage, verifyMachineSignature } from "./model/machineKeys";
 import { machineKeyNameOf } from "./model/naming";
 import { changeEvent, expireRequestEvents, eventOfRequest, recordEvent } from "./model/deviceEvents";
-import { deviceWithKey, insertDevice, isUnnamedComputer, joinDevices } from "./model/linkedDevices";
-import { insertAccountSession } from "./model/sessions";
-import { SIGN_IN_REQUEST_MS, describeMachine, isUnidentifiedMachine, jiveVersionOf } from "./model/signInRequests";
+import { deviceWithKey, insertDevice, isUnnamedComputer, joinDevices, signedOutSince } from "./model/linkedDevices";
+import { NOT_SIGNED_IN, insertAccountSession, resolveAndExtendSession } from "./model/sessions";
+import { SIGN_IN_REQUEST_MS, UNUSABLE_SIGN_IN_REQUEST, describeMachine, isPending, isUnidentifiedMachine, jiveVersionOf } from "./model/signInRequests";
 import { CLAIM_SECRET_PREFIX, SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
 import { relyingPartyOf } from "./model/webAuthn";
 
@@ -126,10 +126,11 @@ export const store = internalMutation({
   },
 });
 
-/** The account a session token was issued to and when, expired or not; undefined when it is unknown or was revoked. */
+/** The account a session token was issued to and when, expired or not; undefined when it is unknown, was revoked, or its device was signed out since. */
 async function previousSessionOf(db: DatabaseReader, tokenHash: string): Promise<{ readonly accountId: Id<"accounts">; readonly createdAt: number; readonly deviceId: Id<"linkedDevices"> | undefined } | undefined> {
   const session = await db.query("sessions").withIndex("by_token_hash", (q) => q.eq("tokenHash", tokenHash)).unique();
-  return session === null || session.revokedAt !== undefined ? undefined : { accountId: session.accountId, createdAt: session.createdAt, deviceId: session.deviceId };
+  const device = session?.deviceId === undefined ? null : await db.get(session.deviceId);
+  return session === null || session.revokedAt !== undefined || signedOutSince(device, session.createdAt) ? undefined : { accountId: session.accountId, createdAt: session.createdAt, deviceId: session.deviceId };
 }
 
 export const deleteRequest = internalMutation({
@@ -212,7 +213,7 @@ export const appendCaller = internalMutation({
   handler: async (ctx, { requestId, claimSecretHash, caller: joining }) => {
     const id = ctx.db.normalizeId("signInRequests", requestId);
     const request = id === null ? null : await ctx.db.get(id);
-    if (request === null || request.claimSecretHash !== claimSecretHash || request.claimedAt !== undefined || request.expiresAt <= Date.now()) return "gone";
+    if (request === null || request.claimSecretHash !== claimSecretHash || !isPending(request)) return "gone";
     const callers = request.callers ?? [];
     if (callers.length < MAX_CALLERS) {
       await ctx.db.patch(request._id, { callers: [...callers, joining] });
@@ -246,7 +247,7 @@ export const describe = query({
   handler: async (ctx, { requestId }) => {
     const id = ctx.db.normalizeId("signInRequests", requestId);
     const request = id === null ? null : await ctx.db.get(id);
-    if (request === null || request.claimedAt !== undefined || request.expiresAt <= Date.now()) return null;
+    if (request === null || !isPending(request)) return null;
     const jiveVersion = jiveVersionOf(request);
     const machineShown = request.machine === undefined ? undefined : await describeMachine(ctx.db, { accountId: request.forAccountId, machine: request.machine });
     return {
@@ -309,7 +310,7 @@ export const claimWithToken = internalMutation({
     const id = ctx.db.normalizeId("signInRequests", requestId);
     const request = id === null ? null : await ctx.db.get(id);
     const now = Date.now();
-    if (request === null || request.claimSecretHash !== claimSecretHash || request.claimedAt !== undefined || request.expiresAt <= now) {
+    if (request === null || request.claimSecretHash !== claimSecretHash || !isPending(request)) {
       return { status: "gone" } as const;
     }
     if (request.approvedAccountId === undefined) return { status: "pending" } as const;
@@ -322,6 +323,13 @@ export const claimWithToken = internalMutation({
     if (request.addsPasskeyAuthorizedBy !== undefined) {
       const opener = request.openedBySessionId === undefined ? null : await ctx.db.get(request.openedBySessionId);
       if (opener === null || opener.accountId !== accountId || opener.revokedAt !== undefined || opener.expiresAt <= now) return { status: "gone" } as const;
+    }
+    // Signing the device out since ended what it was approved for, though it hadn't been claimed.
+    if (request.approvedAt !== undefined) {
+      const asking = request.machine !== undefined
+        ? await deviceWithKey(ctx.db, { accountId, publicKey: request.machine.publicKey })
+        : request.previousDeviceId === undefined ? null : await ctx.db.get(request.previousDeviceId);
+      if (asking?.accountId === accountId && signedOutSince(asking, request.approvedAt)) return { status: "gone" } as const;
     }
     await ctx.db.patch(request._id, { claimedAt: now });
     const deviceId = await deviceClaiming(ctx.db, { request, accountId, now });
@@ -379,6 +387,28 @@ async function deviceClaiming(db: DatabaseWriter, input: {
     ...(request.addsPasskeyAuthorizedBy === undefined ? {} : { phoneLinkedAt: now }),
   });
 }
+
+/**
+ * Refuses a request opened for the caller's account: the program that opened it is told at its next claim, and nobody can
+ * approve it any more. One opened for no account, or for another, is refused as one that has expired is.
+ */
+export const refuse = mutation({
+  args: { sessionToken: v.string(), requestId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { sessionToken, requestId }) => {
+    const session = await resolveAndExtendSession(ctx.db, sessionToken);
+    if (session === null) throw new ConvexError(NOT_SIGNED_IN);
+    const id = ctx.db.normalizeId("signInRequests", requestId);
+    const request = id === null ? null : await ctx.db.get(id);
+    if (request === null || request.forAccountId !== session.accountId || request.approvedAccountId !== undefined || !isPending(request)) {
+      throw new ConvexError(UNUSABLE_SIGN_IN_REQUEST);
+    }
+    await ctx.db.patch(request._id, { refusedAt: Date.now() });
+    const event = await eventOfRequest(ctx.db, { requestId: request._id, accountId: session.accountId });
+    if (event !== null) await changeEvent(ctx.db, { event, change: { outcome: "refused", decidedBySessionId: session._id } });
+    return null;
+  },
+});
 
 /** The public key a request was opened with; null for one with no machine key or no such request. */
 export const machineKeyOf = internalQuery({

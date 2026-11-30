@@ -593,8 +593,10 @@ describe("a push token another account learned", () => {
     const identified = await newAccount();
     await phone(identified.sessionToken, randomSecret(), { osName: "Thief" });
     for (const { sessionToken } of [stranger, identified]) {
-      const answer = await enable(sessionToken, input.token).then(() => "it was enabled", (error: unknown) => error instanceof ConvexError ? String(error.data) : String(error));
-      expect(answer).toBe(ANOTHER_ACCOUNT);
+      for (const call of [() => enable(sessionToken, input.token), () => client.mutation(api.linkedDevices.turnOnRemoteApproval, { sessionToken, expoPushToken: input.token })]) {
+        const answer = await call().then(() => "it was enabled", (error: unknown) => error instanceof ConvexError ? String(error.data) : String(error));
+        expect(answer).toBe(ANOTHER_ACCOUNT);
+      }
       expect((await client.action(api.signInRequests.open, { previousSessionToken: sessionToken })).approvalDevices).toBe(0);
     }
     expect(await registrationOf(input.token)).toEqual(before);
@@ -623,7 +625,7 @@ describe("a push token another account learned", () => {
     await refusedToEveryoneElse({ owner, token });
   }, TIMEOUT);
 
-  test("takes nothing from a registration with no device, nor from a phone signed out of its account", async () => {
+  test("takes nothing from a registration with no device; signing the phone out ends the registration, and then another account may", async () => {
     const owner = await newAccount();
     const token = pushToken();
     await importRows("approvalDevices", [{ accountId: await accountIdOf(owner.username), expoPushToken: token, label: "Pixel 10 Pro", createdAt: Date.now() - 1000 }]);
@@ -632,8 +634,11 @@ describe("a push token another account learned", () => {
     const other = pushToken();
     await enable(phoneSession, other);
     await client.mutation(api.sessions.signOut, { sessionToken: phoneSession });
-    await client.mutation(api.approvalDevices.disable, { sessionToken: owner.sessionToken, expoPushToken: token });
-    await refusedToEveryoneElse({ owner, token: other });
+    expect(await registrationOf(other)).toEqual([]);
+    const next = await newAccount();
+    await enable(next.sessionToken, other);
+    expect(await thisDevice(next.sessionToken)).toMatchObject({ remoteApproval: "on" });
+    expect(await registrationOf(token)).toHaveLength(1);
   }, TIMEOUT);
 
   test("the account itself turns it on again from any of its sessions, and another account once it is off", async () => {
@@ -648,6 +653,188 @@ describe("a push token another account learned", () => {
     await client.mutation(api.approvalDevices.disable, { sessionToken: again, expoPushToken: token });
     await enable(next.sessionToken, token);
     expect(await thisDevice(next.sessionToken)).toMatchObject({ remoteApproval: "on" });
+  }, TIMEOUT);
+});
+
+const isLive = async (sessionToken: string) => await client.query(api.accounts.me, { sessionToken }) !== null;
+const answerOf = async (request: { readonly requestId: string; readonly claimSecret: string }, key?: MachineKey) =>
+  (await client.action(api.signInRequests.claim, { requestId: request.requestId, claimSecret: request.claimSecret, ...(key === undefined ? {} : { signature: await key.sign(claimMessage(request.requestId)) }) })).status;
+/** How many phones a request naming this session is pushed to. */
+const pushedTo = async (previousSessionToken: string) => (await client.action(api.signInRequests.open, { previousSessionToken })).approvalDevices;
+
+/** An account with a phone, a browser and a computer signed in, each identified, and remote approval on for the phone. */
+async function threeDevices() {
+  const account = await newAccount();
+  const phoneSecret = randomSecret();
+  const phoneSession = account.sessionToken;
+  await phone(phoneSession, phoneSecret);
+  const token = pushToken();
+  await client.mutation(api.linkedDevices.turnOnRemoteApproval, { sessionToken: phoneSession, expoPushToken: token });
+  const browserSecret = randomSecret();
+  const browserSession = await signIn(account.passkey);
+  await checkIn({ sessionToken: browserSession, deviceSecret: browserSecret, kind: "browser", osName: "Chrome on macOS" });
+  const key = await createMachineKey();
+  const request = await openForMachine({ key, previousSessionToken: browserSession });
+  await signIn(account.passkey, { signInRequestId: request.requestId });
+  const machineSession = await claim(request, key);
+  const idOf = async (sessionToken: string) => (await thisDevice(sessionToken)).deviceId;
+  return {
+    account, phoneSecret, phoneSession, browserSecret, browserSession, key, machineSession, token,
+    ids: { phone: await idOf(phoneSession), browser: await idOf(browserSession), machine: await idOf(machineSession) },
+  };
+}
+
+describe("signing a device out", () => {
+  test("ends every session it holds at once and its notifications, and touches no other device or account", async () => {
+    const { account, phoneSecret, phoneSession, browserSession, machineSession, ids } = await threeDevices();
+    const second = await signIn(account.passkey);
+    await phone(second, phoneSecret);
+    expect((await thisDevice(second)).deviceId).toBe(ids.phone);
+    const other = await threeDevices();
+    expect(await pushedTo(browserSession)).toBe(1);
+
+    expect(await client.mutation(api.linkedDevices.signOut, { sessionToken: browserSession, deviceId: ids.phone })).toEqual({ sessionsEnded: 2 });
+    for (const sessionToken of [phoneSession, second]) {
+      expect(await isLive(sessionToken)).toBe(false);
+      expect(await refusal(client.mutation(api.linkedDevices.rename, { sessionToken, deviceId: ids.phone, name: "Back" }))).toContain("no live session");
+      expect((await phone(sessionToken, phoneSecret)).reason).toContain("no live session");
+    }
+    expect(await pushedTo(browserSession)).toBe(0);
+    expect((await devicesOf(browserSession)).find(({ deviceId }) => deviceId === ids.phone)).toMatchObject({ name: "Pixel 10 Pro", signedIn: false, activeNow: false, remoteApproval: "off" });
+    for (const sessionToken of [browserSession, machineSession, other.phoneSession, other.browserSession, other.machineSession]) expect(await isLive(sessionToken)).toBe(true);
+    expect(await pushedTo(other.browserSession)).toBe(1);
+
+    // Signing in again takes the passkey, and the phone is the same row again.
+    const again = await signIn(account.passkey);
+    await phone(again, phoneSecret);
+    expect(await thisDevice(again)).toMatchObject({ deviceId: ids.phone, signedIn: true, remoteApproval: "off" });
+  }, TIMEOUT);
+
+  test("the caller's own device ends with it, and signing out from that device is the same", async () => {
+    const first = await threeDevices();
+    expect(await client.mutation(api.linkedDevices.signOut, { sessionToken: first.machineSession, deviceId: first.ids.machine })).toEqual({ sessionsEnded: 1 });
+    expect(await isLive(first.machineSession)).toBe(false);
+    expect(await isLive(first.phoneSession)).toBe(true);
+    const sibling = await signIn(first.account.passkey);
+    await phone(sibling, first.phoneSecret);
+    await client.mutation(api.sessions.signOut, { sessionToken: sibling });
+    expect(await isLive(first.phoneSession)).toBe(false);
+    expect(await isLive(first.browserSession)).toBe(true);
+    expect(await pushedTo(first.browserSession)).toBe(0);
+  }, TIMEOUT);
+
+  test("what was approved for it and not claimed yet opens nothing, while a request approved afterwards does", async () => {
+    const { account, key, browserSession, ids } = await threeDevices();
+    const left = await openForMachine({ key, previousSessionToken: browserSession });
+    await signIn(account.passkey, { signInRequestId: left.requestId });
+    await client.mutation(api.linkedDevices.signOut, { sessionToken: browserSession, deviceId: ids.machine });
+    expect(await answerOf(left, key)).toBe("gone");
+    // An unnamed computer's, which is told by its last session.
+    const first = await client.action(api.signInRequests.open, { previousSessionToken: browserSession });
+    await signIn(account.passkey, { signInRequestId: first.requestId });
+    const unnamed = await claim(first);
+    const unnamedId = (await thisDevice(unnamed)).deviceId;
+    const next = await client.action(api.signInRequests.open, { previousSessionToken: unnamed });
+    await signIn(account.passkey, { signInRequestId: next.requestId });
+    await client.mutation(api.linkedDevices.signOut, { sessionToken: browserSession, deviceId: unnamedId });
+    expect(await answerOf(next)).toBe("gone");
+
+    const after = await openForMachine({ key, previousSessionToken: browserSession });
+    await signIn(account.passkey, { signInRequestId: after.requestId });
+    const claimed = await answerOf(after, key);
+    expect(claimed).toBe("approved");
+    expect((await devicesOf(browserSession)).find(({ deviceId }) => deviceId === ids.machine)).toMatchObject({ signedIn: true });
+  }, TIMEOUT);
+
+  test("an ended session of it, expired before, names the account to no new request", async () => {
+    const { account, browserSession, ids } = await threeDevices();
+    const accountId = await accountIdOf(account.username);
+    const expired = `jive_expired-${crypto.randomUUID()}`;
+    const createdAt = Date.now() - 2 * SESSION_MS;
+    await importRows("sessions", [{ accountId, tokenHash: await sha256Hex(expired), origin: "browser", createdAt, expiresAt: createdAt + SESSION_MS, deviceId: ids.machine }]);
+    expect(await pushedTo(expired)).toBe(1);
+    await client.mutation(api.linkedDevices.signOut, { sessionToken: browserSession, deviceId: ids.machine });
+    expect(await pushedTo(expired)).toBe(0);
+  }, TIMEOUT);
+
+  test("a session of it that was not known to be its own ends when it turns out to be", async () => {
+    const { account, phoneSecret, browserSession, key, ids } = await threeDevices();
+    const unknown = await signIn(account.passkey);
+    const first = await client.action(api.signInRequests.open, { previousSessionToken: browserSession });
+    await signIn(account.passkey, { signInRequestId: first.requestId });
+    const unnamed = await claim(first);
+    await client.mutation(api.linkedDevices.signOut, { sessionToken: browserSession, deviceId: ids.phone });
+    await client.mutation(api.linkedDevices.signOut, { sessionToken: browserSession, deviceId: ids.machine });
+    expect(await isLive(unknown)).toBe(true);
+    expect(await phone(unknown, phoneSecret)).toEqual({ status: "refused", reason: "The session token opens no live session. Sign in again." });
+    expect(await isLive(unknown)).toBe(false);
+    // So does one a machine's claim brings along.
+    const bringing = await openForMachine({ key, previousSessionToken: unnamed });
+    await signIn(account.passkey, { signInRequestId: bringing.requestId });
+    expect((await thisDevice(await claim(bringing, key))).deviceId).toBe(ids.machine);
+    expect(await isLive(unnamed)).toBe(false);
+  }, TIMEOUT);
+});
+
+describe("refusing a request", () => {
+  test("ends it for everyone, and the history says which device refused it", async () => {
+    const { account, key, machineSession, phoneSession, ids } = await threeDevices();
+    const request = await openForMachine({ key, previousSessionToken: machineSession });
+    expect(await answerOf(request, key)).toBe("pending");
+    await client.mutation(api.signInRequests.refuse, { sessionToken: phoneSession, requestId: request.requestId });
+    expect(await answerOf(request, key)).toBe("gone");
+    expect(await client.query(api.signInRequests.describe, { requestId: request.requestId })).toBeNull();
+    expect(await refusal(signIn(account.passkey, { signInRequestId: request.requestId }))).toContain("expired or was already used");
+    expect(await client.action(api.signInRequests.addCaller, { requestId: request.requestId, claimSecret: request.claimSecret, caller: { programs: ["zsh"] } })).toBe("gone");
+    const [newest] = await historyOf(phoneSession, ids.machine);
+    expect(newest).toMatchObject({ event: "request", outcome: "refused", approvedBy: { deviceId: ids.phone, name: "Pixel 10 Pro" } });
+    // It stays refused in the history when it is deleted.
+    await convex(["run", "signInRequests:deleteRequest", JSON.stringify({ id: request.requestId })]);
+    expect((await historyOf(phoneSession, ids.machine))[0]).toMatchObject({ outcome: "refused" });
+  }, TIMEOUT);
+
+  test("another account can't, nor can anyone a request for no account or one already approved", async () => {
+    const { account, key, machineSession, phoneSession } = await threeDevices();
+    const stranger = await newAccount();
+    const unusable = "expired or was already used";
+    const request = await openForMachine({ key, previousSessionToken: machineSession });
+    expect(await refusal(client.mutation(api.signInRequests.refuse, { sessionToken: stranger.sessionToken, requestId: request.requestId }))).toContain(unusable);
+    expect(await answerOf(request, key)).toBe("pending");
+    await signIn(account.passkey, { signInRequestId: request.requestId });
+    expect(await refusal(client.mutation(api.signInRequests.refuse, { sessionToken: phoneSession, requestId: request.requestId }))).toContain(unusable);
+    expect(await answerOf(request, key)).toBe("approved");
+    const forNobody = await client.action(api.signInRequests.open, {});
+    for (const requestId of [forNobody.requestId, request.requestId, "not-an-id"]) {
+      expect(await refusal(client.mutation(api.signInRequests.refuse, { sessionToken: phoneSession, requestId }))).toContain(unusable);
+    }
+    expect(await answerOf(forNobody)).toBe("pending");
+  }, TIMEOUT);
+});
+
+describe("remote approval", () => {
+  test("is on per phone, off from any of the account's devices and on only from its own, and a request goes to every one that has it on", async () => {
+    const { account, browserSession, phoneSession, machineSession, token, ids } = await threeDevices();
+    const second = await signIn(account.passkey);
+    await phone(second, randomSecret(), { osName: "iPhone 17" });
+    const secondId = (await thisDevice(second)).deviceId;
+    const stateOf = async (deviceId: string) => (await devicesOf(browserSession)).find((device) => device.deviceId === deviceId)?.remoteApproval;
+    expect(await stateOf(secondId)).toBe("off");
+    await client.mutation(api.linkedDevices.turnOnRemoteApproval, { sessionToken: second, expoPushToken: pushToken() });
+    expect(await stateOf(secondId)).toBe("on");
+    expect(await pushedTo(browserSession)).toBe(2);
+    await client.mutation(api.linkedDevices.turnOffRemoteApproval, { sessionToken: browserSession, deviceId: ids.phone });
+    expect({ first: await stateOf(ids.phone), second: await stateOf(secondId) }).toEqual({ first: "off", second: "on" });
+    expect(await pushedTo(browserSession)).toBe(1);
+    // It ends nobody's session, and only the phone itself turns it on again.
+    expect(await isLive(phoneSession)).toBe(true);
+    for (const sessionToken of [browserSession, machineSession]) {
+      expect(await refusal(client.mutation(api.linkedDevices.turnOnRemoteApproval, { sessionToken, expoPushToken: pushToken() }))).toContain("Only the Jive app on a phone");
+    }
+    expect(await refusal(client.mutation(api.linkedDevices.turnOnRemoteApproval, { sessionToken: phoneSession, expoPushToken: "https://evil.example/push" }))).toContain("not an Expo push token");
+    expect(await stateOf(ids.browser)).toBeUndefined();
+    await client.mutation(api.linkedDevices.turnOnRemoteApproval, { sessionToken: phoneSession, expoPushToken: token });
+    expect(await stateOf(ids.phone)).toBe("on");
+    expect(await pushedTo(browserSession)).toBe(2);
   }, TIMEOUT);
 });
 
@@ -675,10 +862,14 @@ describe("another account", () => {
         () => client.mutation(api.linkedDevices.rename, { sessionToken, deviceId, name: "Mine now" }),
         () => client.mutation(api.linkedDevices.trust, { sessionToken, deviceId, nickname: "Mine now" }),
         () => client.mutation(api.linkedDevices.untrust, { sessionToken, deviceId }),
+        () => client.mutation(api.linkedDevices.signOut, { sessionToken, deviceId }),
+        () => client.mutation(api.linkedDevices.turnOffRemoteApproval, { sessionToken, deviceId }),
       ]) expect(await refusal(call())).toBe(refused);
       if (refused.startsWith("The session")) {
         expect(await refusal(client.query(api.linkedDevices.list, { sessionToken }))).toBe(refused);
         expect(await refusal(client.query(api.keychain.list, { sessionToken }))).toBe(refused);
+        expect(await refusal(client.mutation(api.linkedDevices.turnOnRemoteApproval, { sessionToken, expoPushToken: pushToken() }))).toBe(refused);
+        expect(await refusal(client.mutation(api.signInRequests.refuse, { sessionToken, requestId: request.requestId }))).toBe(refused);
       }
     }
     expect((await devicesOf(account.sessionToken)).find(({ deviceId }) => deviceId === computer.deviceId)).toMatchObject({ name: "Alex's MacBook Pro", trusted: false });
@@ -788,6 +979,36 @@ describe("what is stored and handed out", () => {
     expect(shown.filter(({ outcome }) => outcome === "expired")).toHaveLength(50);
     expect(shown.filter(({ outcome }) => outcome !== "expired").map(({ outcome }) => outcome).sort()).toEqual(["approved", "approved", "refused", "signedIn"]);
     expect(shown.map(({ at }) => at)).toEqual(shown.map(({ at }) => at).sort((a, b) => b - a));
+  }, TIMEOUT);
+
+  test("history that moves to a device with its sessions is limited there too", async () => {
+    const account = await newAccount();
+    const accountId = await accountIdOf(account.username);
+    const secret = randomSecret();
+    await phone(account.sessionToken, secret);
+    const { deviceId } = await thisDevice(account.sessionToken);
+    const second = await signIn(account.passkey);
+    const moving = (await thisDevice(second)).deviceId;
+    const events = (of: string, from: number) => Array.from({ length: 40 }, (_unused, index) => ({ accountId, deviceId: of, at: from + index, event: "request", outcome: "expired" }));
+    await importRows("deviceEvents", [...events(deviceId, Date.now() - 100_000), ...events(moving, Date.now() - 50_000)]);
+    await phone(second, secret);
+    const kept = await inlineQuery(`return (await ctx.db.query("deviceEvents").withIndex("by_device", (q) => q.eq("deviceId", "${deviceId}")).collect()).filter(({ outcome }) => outcome === "expired").length`);
+    expect(kept).toBe(50);
+  }, TIMEOUT);
+
+  test("pruning reads every page, and deletes only devices nothing recognises, names or signs in", async () => {
+    const account = await newAccount();
+    const accountId = await accountIdOf(account.username);
+    await phone(account.sessionToken, randomSecret());
+    await importRows("linkedDevices", Array.from({ length: 450 }, () => ({ accountId, kind: "unknown", trusted: false, firstSeenAt: 1 })));
+    await importRows("linkedDevices", [{ accountId, kind: "unknown", trusted: false, firstSeenAt: 1, nickname: "Kept" }]);
+    const count = async () => await inlineQuery(`return (await ctx.db.query("linkedDevices").withIndex("by_account", (q) => q.eq("accountId", "${accountId}")).collect()).length`);
+    expect(await count()).toBe(452);
+    // A row's age is when it was created, so the bound is put after now for these to be old.
+    await convex(["run", "linkedDevices:prune", JSON.stringify({ page: { before: Date.now() + 60_000, cursor: null } })]);
+    for (let waited = 0; waited < 20 && await count() !== 2; waited += 1) await Bun.sleep(500);
+    expect(await count()).toBe(2);
+    expect(await isLive(account.sessionToken)).toBe(true);
   }, TIMEOUT);
 
   test("the deploy's backfill moves a machine from before with its name, trust and dates, and running it again changes nothing", async () => {

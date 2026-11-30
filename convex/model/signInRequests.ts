@@ -1,5 +1,5 @@
 import { ConvexError } from "convex/values";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, MutationCtx } from "../_generated/server";
 import type { CoarseLocation } from "./ipLocation";
 import { changeEvent, eventOfRequest, recordEvent } from "./deviceEvents";
@@ -10,6 +10,10 @@ import { nicknameOf } from "./machines";
 export const SIGN_IN_REQUEST_MS = 10 * 60 * 1000;
 
 export const UNUSABLE_SIGN_IN_REQUEST = "This sign-in request has expired or was already used. Start again from the program that opened it.";
+
+/** Whether a request can still end in a session: not claimed, refused or expired. */
+export const isPending = (request: Doc<"signInRequests">): boolean =>
+  request.claimedAt === undefined && request.refusedAt === undefined && request.expiresAt > Date.now();
 
 /**
  * Approves a pending request for the account that just proved a passkey, inside the same transaction that opens
@@ -26,10 +30,10 @@ export async function approveSignInRequest(ctx: MutationCtx, input: {
 }): Promise<void> {
   const id = ctx.db.normalizeId("signInRequests", input.requestId);
   const request = id === null ? null : await ctx.db.get(id);
-  if (request === null || request.approvedAccountId !== undefined || request.claimedAt !== undefined || request.expiresAt <= Date.now()) {
+  if (request === null || request.approvedAccountId !== undefined || !isPending(request)) {
     throw new ConvexError(UNUSABLE_SIGN_IN_REQUEST);
   }
-  await ctx.db.patch(request._id, { approvedAccountId: input.accountId, approvedPasskeyId: input.passkeyId });
+  await ctx.db.patch(request._id, { approvedAccountId: input.accountId, approvedPasskeyId: input.passkeyId, approvedAt: Date.now() });
   const maybeDeviceId = request.machine === undefined ? undefined : await recordApprovedMachine(ctx, {
     accountId: input.accountId,
     machine: request.machine,

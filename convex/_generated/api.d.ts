@@ -226,10 +226,28 @@ export declare const api: {
       { deviceId: string; name: string; sessionToken: string },
       null
     >;
+    signOut: FunctionReference<
+      "mutation",
+      "public",
+      { deviceId: string; sessionToken: string },
+      { sessionsEnded: number }
+    >;
     trust: FunctionReference<
       "mutation",
       "public",
       { deviceId: string; nickname: string; sessionToken: string },
+      null
+    >;
+    turnOffRemoteApproval: FunctionReference<
+      "mutation",
+      "public",
+      { deviceId: string; sessionToken: string },
+      null
+    >;
+    turnOnRemoteApproval: FunctionReference<
+      "mutation",
+      "public",
+      { expoPushToken: string; sessionToken: string },
       null
     >;
     untrust: FunctionReference<
@@ -479,6 +497,12 @@ export declare const api: {
         requestId: string;
       }
     >;
+    refuse: FunctionReference<
+      "mutation",
+      "public",
+      { requestId: string; sessionToken: string },
+      null
+    >;
   };
   ssh: {
     publicKey: FunctionReference<
@@ -688,6 +712,7 @@ export declare const internal: {
         };
         npmConnections: number;
         ownersRecorded: number;
+        phoneCheckIns: { lastAt?: number; phones: number };
         repositories: number;
       }
     >;
@@ -796,7 +821,18 @@ export declare const internal: {
         };
       }
     >;
-    prune: FunctionReference<"mutation", "internal", { cursor?: string }, null>;
+    phoneCheckIns: FunctionReference<
+      "query",
+      "internal",
+      {},
+      { lastAt?: number; phones: number }
+    >;
+    prune: FunctionReference<
+      "mutation",
+      "internal",
+      { page?: { before: number; cursor: null | string } },
+      null
+    >;
   };
   npmSessions: {
     callerForRepository: FunctionReference<

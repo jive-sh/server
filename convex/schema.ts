@@ -132,6 +132,8 @@ export default defineSchema({
     secretHash: v.optional(v.string()),
     /** When an account's passkey let this phone in through a phone link (`keychain:openPhoneLink`). */
     phoneLinkedAt: v.optional(v.number()),
+    /** When a person last signed it out: no session opened or approved by then lives on, and none names it to a new request. */
+    signedOutAt: v.optional(v.number()),
     firstSeenAt: v.number(),
     lastSignedInAt: v.optional(v.number()),
     lastCheckInAt: v.optional(v.number()),
@@ -190,6 +192,9 @@ export default defineSchema({
     addsPasskeyAuthorizedBy: v.optional(v.id("passkeys")),
     /** The session that opened this request as a phone link. */
     openedBySessionId: v.optional(v.id("sessions")),
+    /** When a person of the account it is for refused it; it is then approved and claimed by nobody. */
+    refusedAt: v.optional(v.number()),
+    approvedAt: v.optional(v.number()),
     /** The passkey that approved it. */
     approvedPasskeyId: v.optional(v.id("passkeys")),
     /** The device whose session the opener named as its last one. */

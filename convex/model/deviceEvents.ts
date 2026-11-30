@@ -37,6 +37,11 @@ async function trimEvents(db: DatabaseWriter, event: Pick<DeviceEvent, "accountI
   for (const old of newest.slice(limit)) await db.delete(old._id);
 }
 
+/** Limits every outcome of a device that entries were moved to. */
+export async function trimEveryOutcome(db: DatabaseWriter, device: Pick<DeviceEvent, "accountId" | "deviceId">): Promise<void> {
+  for (const outcome of Object.keys(MAX_EVENTS) as ReadonlyArray<DeviceEvent["outcome"]>) await trimEvents(db, { ...device, outcome });
+}
+
 /** The entry of a request in one account's history; a request another account approved has one in each. */
 export async function eventOfRequest(db: DatabaseReader, input: { readonly requestId: Id<"signInRequests">; readonly accountId: Id<"accounts"> }): Promise<DeviceEvent | null> {
   const events = await db.query("deviceEvents").withIndex("by_request", (q) => q.eq("requestId", input.requestId)).collect();

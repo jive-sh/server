@@ -3,8 +3,9 @@ import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
 import { coarseLocationOf } from "./model/ipLocation";
+import { registerApproval } from "./model/approvalDevices";
 import { EVENTS_KEPT_MS, eventsOf } from "./model/deviceEvents";
-import { ACTIVE_WITHIN_MS, deviceWithKey, deviceWithSecret, insertDevice, isRecognisable, joinDevices, lastActiveOf, liveSessionsOf, nameOf } from "./model/linkedDevices";
+import { ACTIVE_WITHIN_MS, deviceWithKey, deviceWithSecret, insertDevice, isRecognisable, joinDevices, lastActiveOf, liveSessionsOf, nameOf, signOutDevice, signedOutSince, turnOffApproval } from "./model/linkedDevices";
 import { OPEN_SIGNATURE_WINDOW_MS, checkInMessage, verifyMachineSignature } from "./model/machineKeys";
 import { nicknameOf } from "./model/machines";
 import { machineKeyNameOf } from "./model/naming";
@@ -162,6 +163,46 @@ async function renameDevice(db: DatabaseWriter, input: { readonly device: Doc<"l
   await db.patch(input.device._id, { nickname: nickname === "" ? undefined : nickname });
 }
 
+/**
+ * Signs the device out: every session it holds ends at once and it gets no more approval notifications. It is the same for
+ * the caller's own device, whose session ends with it.
+ */
+export const signOut = mutation({
+  args: { sessionToken: v.string(), deviceId: v.string() },
+  returns: v.object({ sessionsEnded: v.number() }),
+  handler: async (ctx, { sessionToken, deviceId }) => {
+    const device = await ownDevice(ctx.db, { sessionToken, deviceId });
+    return { sessionsEnded: await signOutDevice(ctx.db, device._id) };
+  },
+});
+
+/** Stops pushing sign-in requests to the device; any of the account's devices may turn it off. */
+export const turnOffRemoteApproval = mutation({
+  args: { sessionToken: v.string(), deviceId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { sessionToken, deviceId }) => {
+    const device = await ownDevice(ctx.db, { sessionToken, deviceId });
+    await turnOffApproval(ctx.db, device._id);
+    return null;
+  },
+});
+
+/**
+ * Pushes sign-in requests to the calling device, by the push token the app on it got; there is no naming another device.
+ * Approving one still takes a passkey there.
+ */
+export const turnOnRemoteApproval = mutation({
+  args: { sessionToken: v.string(), expoPushToken: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { sessionToken, expoPushToken }) => {
+    const session = await resolveAndExtendSession(ctx.db, sessionToken);
+    if (session === null) throw new ConvexError(NOT_SIGNED_IN);
+    const device = session.deviceId === undefined ? null : await ctx.db.get(session.deviceId);
+    await registerApproval(ctx.db, { session, expoPushToken, label: device === null ? "" : nameOf(device) ?? "" });
+    return null;
+  },
+});
+
 /** Trusts the computer under `nickname`, as ticking "Trust this machine" on a sign-in request does. */
 export const trust = mutation({
   args: { sessionToken: v.string(), deviceId: v.string(), nickname: v.string() },
@@ -297,6 +338,12 @@ export const checkIn = internalMutation({
     const known = device.kind === "computer"
       ? await deviceWithKey(ctx.db, { accountId, publicKey: device.publicKey })
       : await deviceWithSecret(ctx.db, { accountId, secretHash: device.secretHash });
+    // A session of this device that was not known to be when it was signed out ends now, as it would have then.
+    if (known !== null && known._id !== current?._id && signedOutSince(known, session.createdAt)) {
+      await ctx.db.patch(session._id, { deviceId: known._id, revokedAt: now });
+      if (current !== null) await joinDevices(ctx.db, { from: current, into: known });
+      return NO_LIVE_SESSION;
+    }
     const deviceId = known?._id ?? current?._id ?? await insertDevice(ctx.db, { accountId, kind: device.kind, trusted: false, firstSeenAt: session.createdAt, lastSignedInAt: session.createdAt });
     if (session.deviceId !== deviceId) {
       if (current !== null && known !== null) await joinDevices(ctx.db, { from: current, into: known });
@@ -389,25 +436,35 @@ export const backfill = internalMutation({
   },
 });
 
+/** For the deploy's log: how many phones checked in and when the last one did, which shows that a released app does. */
+export const phoneCheckIns = internalQuery({
+  args: {},
+  returns: v.object({ phones: v.number(), lastAt: v.optional(v.number()) }),
+  handler: async (ctx) => {
+    const times = (await ctx.db.query("linkedDevices").collect()).filter(({ kind }) => kind === "phone").map(({ lastCheckInAt }) => lastCheckInAt).filter((at) => at !== undefined);
+    return { phones: times.length, ...(times.length === 0 ? {} : { lastAt: Math.max(...times) }) };
+  },
+});
+
 /** How many rows one step of `prune` reads of each table; it schedules the next step until it has read them all. */
 const PRUNED_AT_ONCE = 200;
 
 /**
- * Run daily (`crons.ts`): deletes history older than `EVENTS_KEPT_MS`, and devices unused for as long that nothing
+ * Run daily (`crons.ts`), each step paging with the first one's `before`, the bound its cursor belongs to: deletes history older than `EVENTS_KEPT_MS`, and devices unused for as long that nothing
  * recognises, nobody named and no approval is registered for.
  */
 export const prune = internalMutation({
-  args: { cursor: v.optional(v.string()) },
+  args: { page: v.optional(v.object({ before: v.number(), cursor: v.union(v.null(), v.string()) })) },
   returns: v.null(),
-  handler: async (ctx, { cursor }) => {
-    const before = Date.now() - EVENTS_KEPT_MS;
+  handler: async (ctx, { page: asked }) => {
+    const { before, cursor } = asked ?? { before: Date.now() - EVENTS_KEPT_MS, cursor: null };
     const oldEvents = await ctx.db.query("deviceEvents").withIndex("by_time", (q) => q.lt("at", before)).take(PRUNED_AT_ONCE);
     for (const event of oldEvents) await ctx.db.delete(event._id);
     const page = await ctx.db.query("linkedDevices").withIndex("by_creation_time", (q) => q.lt("_creationTime", before))
-      .paginate({ numItems: PRUNED_AT_ONCE, cursor: cursor ?? null });
+      .paginate({ numItems: PRUNED_AT_ONCE, cursor });
     if (oldEvents.length === PRUNED_AT_ONCE || !page.isDone) {
       // The last page is read again while only events are left; nothing on it is deleted twice.
-      await ctx.scheduler.runAfter(0, internal.linkedDevices.prune, page.isDone ? (cursor === undefined ? {} : { cursor }) : { cursor: page.continueCursor });
+      await ctx.scheduler.runAfter(0, internal.linkedDevices.prune, { page: { before, cursor: page.isDone ? cursor : page.continueCursor } });
     }
     for (const device of page.page) {
       if (isRecognisable(device) || device.nickname !== undefined) continue;
