@@ -195,6 +195,13 @@ describe("the organization's npm connection", () => {
     expect(await client.query(api.npmSessions.status, argsOf(await ownerSession()))).toEqual({ hasToken: true, passkeyRegistered: false });
   }, TIMEOUT);
 
+  test("another account may not read an organization's npm status", async () => {
+    const seeded = await seed(`status-only-${crypto.randomUUID().slice(0, 8)}`);
+    await saveToken(seeded.organizationId);
+    const args = { sessionToken: await signedIn(), repositoryOwner: seeded.repositoryOwner, repositoryName: seeded.repositoryName };
+    expect(await refusal(client.query(api.npmSessions.status, args))).toBe(NOT_THE_OWNER);
+  }, TIMEOUT);
+
   test("the owner of one organization is refused another's, and no account acts for an organization with no owner", async () => {
     const seeded = await seed(`two-owners-${crypto.randomUUID().slice(0, 8)}`);
     const argsOf = (sessionToken: string, repository: { repositoryOwner: string; repositoryName: string }) => ({ sessionToken, repositoryOwner: repository.repositoryOwner, repositoryName: repository.repositoryName });

@@ -2,13 +2,12 @@ import { v } from "convex/values";
 import { Option } from "effect";
 import { components, internal } from "./_generated/api";
 import { internalAction } from "./_generated/server";
-import { revocationCounts } from "./deployKeyRevocation";
 import { createManagedConvexServer } from "./model/convexServers";
 import { REGISTRATIONS } from "./model/registrations";
 
 /**
  * Run by the deploy after the push (`backend-convex.afterDeploy`), with the commit and the environment the hook
- * passes: revokes any deploy key with no expiry earlier versions minted (`deployKeyRevocation.ts`), then gives every account without an SSH key one (`ssh:afterDeploy`), then registers `REGISTRATIONS`, storing each
+ * passes: gives every account without an SSH key one (`ssh:afterDeploy`), then registers `REGISTRATIONS`, storing each
  * organization's npm connection from the deployment variable its registration names, and creating the managed Convex
  * server, in Jive's own team, of each organization whose registration asks for one and which has none yet, and binding
  * it to the repository its registration names, and recording the owner of each one that has none
@@ -16,11 +15,9 @@ import { REGISTRATIONS } from "./model/registrations";
  */
 export const afterDeploy = internalAction({
   args: { sourceCommitSha: v.string(), environment: v.string() },
-  returns: v.object({ accounts: v.number(), created: v.number(), repositories: v.number(), npmConnections: v.number(), convexServers: v.number(), ownersRecorded: v.number(), revocation: v.union(v.null(), revocationCounts) }),
+  returns: v.object({ accounts: v.number(), created: v.number(), repositories: v.number(), npmConnections: v.number(), convexServers: v.number(), ownersRecorded: v.number() }),
   handler: async (ctx, args) => {
     const hasTeamToken = (process.env.CONVEX_TEAM_ACCESS_TOKEN ?? "").trim() !== "";
-    // First, and needing nothing below: a step that fails must not leave a key valid.
-    const revocation = hasTeamToken ? await ctx.runAction(internal.deployKeyRevocation.run, {}) : null;
     const keys = await ctx.runAction(internal.ssh.afterDeploy, args);
     let repositories = 0;
     let npmConnections = 0;
@@ -63,6 +60,6 @@ export const afterDeploy = internalAction({
         await ctx.runMutation(internal.organizations.bindConvexServerToRegistered, { organizationId, githubRepositoryId: registration.convexServerRepositoryId });
       }
     }
-    return { ...keys, repositories, npmConnections, convexServers, ownersRecorded, revocation };
+    return { ...keys, repositories, npmConnections, convexServers, ownersRecorded };
   },
 });

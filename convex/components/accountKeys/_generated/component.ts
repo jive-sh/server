@@ -31,20 +31,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null | { credential: string },
         Name
       >;
-      isStored: FunctionReference<
-        "query",
-        "internal",
-        { organizationId: string },
-        boolean,
-        Name
-      >;
-      remove: FunctionReference<
-        "mutation",
-        "internal",
-        { organizationId: string },
-        boolean,
-        Name
-      >;
       save: FunctionReference<
         "action",
         "internal",

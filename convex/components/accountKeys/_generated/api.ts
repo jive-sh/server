@@ -28,18 +28,6 @@ export const api: {
       { organizationId: string },
       null | { credential: string }
     >;
-    isStored: FunctionReference<
-      "query",
-      "public",
-      { organizationId: string },
-      boolean
-    >;
-    remove: FunctionReference<
-      "mutation",
-      "public",
-      { organizationId: string },
-      boolean
-    >;
     save: FunctionReference<
       "action",
       "public",

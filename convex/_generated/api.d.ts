@@ -569,25 +569,6 @@ export declare const internal: {
       string
     >;
   };
-  deployKeyRevocation: {
-    managedOrganizations: FunctionReference<
-      "query",
-      "internal",
-      {},
-      Array<{ name: string; organizationId: string }>
-    >;
-    run: FunctionReference<
-      "action",
-      "internal",
-      {},
-      {
-        deployments: number;
-        found: number;
-        stillListed: number;
-        storedKeysDeleted: number;
-      }
-    >;
-  };
   deploys: {
     afterDeploy: FunctionReference<
       "action",
@@ -600,12 +581,6 @@ export declare const internal: {
         npmConnections: number;
         ownersRecorded: number;
         repositories: number;
-        revocation: null | {
-          deployments: number;
-          found: number;
-          stillListed: number;
-          storedKeysDeleted: number;
-        };
       }
     >;
   };

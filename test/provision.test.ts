@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
@@ -47,10 +47,10 @@ const CONVEX_TEAM = 4242;
 const CONVEX_TEAM_TOKEN = "convex-team-test-token";
 const TEAM_OF_TOKEN = new Map([[CONVEX_TEAM_TOKEN, CONVEX_TEAM]]);
 const convexCloud = {
+  /** What every call is answered with instead, when a test asks for it. */
+  notJson: undefined as string | undefined,
   /** This server's own project and deployment are there from the start, as in production. */
   projects: [{ id: 1, slug: "jive-server", team: CONVEX_TEAM }] as Array<{ id: number; slug: string; team: number }>,
-  /** Faults a test asks for: a delete that answers 200 and deletes nothing, no keys listed, a list that says there is more but not where. */
-  fault: undefined as "deletesNothing" | "listsNoKeys" | "cutShort" | undefined,
   deployments: [{ projectId: 1, name: "d-jive-server", deploymentType: "prod", deploymentUrl: "https://jive-server.convex.cloud", kind: "cloud" }] as Array<{ projectId: number; name: string; deploymentType: string; deploymentUrl: string; kind: string }>,
   deployKeys: [] as Array<{ deployment: string; name: string; expiresAt: number | undefined; allowedActions: Array<string>; value: string }>,
   unauthorized: 0,
@@ -201,6 +201,7 @@ beforeAll(async () => {
         convexCloud.unauthorized += 1;
         return new Response("unauthorized", { status: 401 });
       }
+      if (convexCloud.notJson !== undefined) return new Response(convexCloud.notJson, { status: 200 });
       const path = new URL(request.url).pathname;
       const body = request.method === "POST" ? await request.json() as any : undefined;
       if (path === "/token_details") return Response.json({ type: "teamToken", teamId: team, id: 1, name: "test", createTime: 0 });
@@ -228,27 +229,6 @@ beforeAll(async () => {
         const value = `prod:${deployKey[1]}|${crypto.randomUUID()}`;
         convexCloud.deployKeys.push({ deployment: deployKey[1]!, name: body.name, expiresAt: body.expiresAt, allowedActions: body.allowedActions, value });
         return Response.json({ deployKey: value });
-      }
-      // Two projects a page, so listing them all has to follow the cursor.
-      if (path === `/teams/${team}/projects`) {
-        const from = Number(new URL(request.url).searchParams.get("cursor") ?? "0");
-        const items = convexCloud.projects.slice(from, from + 2).map(({ id, slug }) => ({ id, slug, createTime: 1 }));
-        if (convexCloud.fault === "cutShort") return Response.json({ items, pagination: { hasMore: true, nextCursor: null } });
-        const hasMore = from + 2 < convexCloud.projects.length;
-        return Response.json({ items, pagination: { hasMore, nextCursor: hasMore ? String(from + 2) : null } });
-      }
-      const listKeys = path.match(/^\/deployments\/([^/]+)\/list_deploy_keys$/);
-      if (listKeys !== null) {
-        if (convexCloud.fault === "listsNoKeys") return Response.json([]);
-        return Response.json(convexCloud.deployKeys.filter(({ deployment }) => deployment === listKeys[1])
-          .map(({ name, expiresAt }) => ({ name, creationTime: 1, lastUsedTime: null, expiresAt: expiresAt ?? null })));
-      }
-      const deleteKey = path.match(/^\/deployments\/([^/]+)\/delete_deploy_key$/);
-      if (deleteKey !== null) {
-        if (convexCloud.fault === "deletesNothing") return new Response(null, { status: 200 });
-        const before = convexCloud.deployKeys.length;
-        convexCloud.deployKeys = convexCloud.deployKeys.filter(({ deployment, name }) => deployment !== deleteKey[1] || name !== body.id);
-        return convexCloud.deployKeys.length === before ? new Response("no such key", { status: 404 }) : new Response(null, { status: 200 });
       }
       return new Response("Not found", { status: 404 });
     },
@@ -506,6 +486,8 @@ describe("organizations and their Convex servers", () => {
       { name: `others-selfhosted-${run}`, convexServer: { hosting: "selfHosted", url: "https://attacker.example", adminKey: "attacker-key" } },
     ]) {
       const { body } = await createOrganization(other.sessionToken, name, convexServer);
+      // First, so what is created is checked whatever the answer was.
+      expect(convexCloud.projects.length).toBe(projects);
       expect(body).toMatchObject({ status: "error", errorData: "This account may not create an organization." });
       expect(await new ConvexHttpClient(convexUrl).query(api.organizations.list, { sessionToken: person.sessionToken }).then((all) => all.some((listed) => listed.name === name))).toBe(false);
     }
@@ -683,8 +665,11 @@ describe("organizations and their Convex servers", () => {
       { name: names.foreign, seeded: true, convexServer: server(names.foreign, CONVEX_TEAM + 1) },
       { name: names.moved, seeded: true, convexServer: server(names.moved) },
       { name: names.alias, seeded: true, convexServer: server("jive-server") },
-      { name: "jive-server", seeded: true, convexServer: server("jive-server") },
     ]);
+    // The local deployment keeps rows between runs, and two of one name can't be told apart.
+    if ((await convex(["run", "--inline-query", `return (await ctx.db.query("organizations").collect()).filter((row) => row.name === "jive-server").length`])).trim() === "0") {
+      await importRows("organizations", [{ name: "jive-server", seeded: true, convexServer: server("jive-server") }]);
+    }
     const deployKeys = convexCloud.deployKeys.length;
     for (const { name, reason } of [
       { name: names.unaccounted, reason: "no record of who made" },
@@ -703,58 +688,16 @@ describe("organizations and their Convex servers", () => {
     expect((await createOrganization(person.sessionToken, "jive-server", { hosting: "managed" })).body.status).toBe("error");
   }, TIMEOUT);
 
-  /** Plants a key with no expiry and its stored copy for the managed organization, as 0.19.0 to 0.22.2 left them. */
-  const plantOldKey = async () => {
-    const name = `managed-${run}`;
-    const deployment = convexCloud.deployments.find(({ projectId }) => projectId === convexCloud.projects.find(({ slug }) => slug === name)!.id)!.name;
-    if (!convexCloud.deployKeys.some(({ value }) => value === "old-1")) {
-      convexCloud.deployKeys.push({ deployment, name: `jive-organization-${name}`, expiresAt: undefined, allowedActions: ["deployment:deploy"], value: "old-1" });
-    }
-    const organizationId = await organizationIdOf(name);
-    await convex(["run", "--component", "accountKeys", "convexServer:store", JSON.stringify({ organizationId, sealedCredential: "a.b", keyVersion: 1 })]);
-    return organizationId;
-  };
-  const isValid = (value: string) => convexCloud.deployKeys.some((key) => key.value === value);
-  const revoke = () => run_(["bunx", "convex", "run", "deployKeyRevocation:run", "{}"]);
-
-  test("a key Convex still lists after it was told to delete it fails the revocation, and the stored copy is kept", async () => {
-    const organizationId = await plantOldKey();
-    convexCloud.fault = "deletesNothing";
-    const failed = await revoke();
-    expect(failed.exitCode).not.toBe(0);
-    expect(failed.stderr).toContain("stillListed 1");
-    expect(await storedKeyOf(organizationId)).toHaveLength(1);
-  }, TIMEOUT);
-
-  test("a stored copy no listed key matches fails the revocation, and is kept", async () => {
-    const organizationId = await plantOldKey();
-    convexCloud.fault = "listsNoKeys";
-    const failed = await revoke();
-    expect(failed.exitCode).not.toBe(0);
-    expect(failed.stderr).toContain("found 0");
-    expect(await storedKeyOf(organizationId)).toHaveLength(1);
-  }, TIMEOUT);
-
-  test("a list of projects that says there is more but not where fails the revocation, and the stored copy is kept", async () => {
-    const organizationId = await plantOldKey();
-    convexCloud.fault = "cutShort";
-    const failed = await revoke();
-    expect(failed.exitCode).not.toBe(0);
-    expect(failed.stderr).toContain("listing the projects");
-    expect(await storedKeyOf(organizationId)).toHaveLength(1);
-  }, TIMEOUT);
-
-  test("the deploy revokes before anything else, so a later step that fails leaves no key valid", async () => {
-    const organizationId = await plantOldKey();
-    const id = await organizationIdOf("open-empires");
-    const row = JSON.parse(await convex(["run", "--inline-query", `return await ctx.db.get("${id}")`]));
-    const intruderId = JSON.parse(await convex(["run", "--inline-query", `return (await ctx.db.query("codeRepositories").collect()).find((r) => r.repositoryId === "${run}-intruder")._id`]));
-    await convex(["run", "organizations:recordConvexServer", JSON.stringify({ organizationId: id, convexServer: { ...row.convexServer, codeRepositoryId: intruderId } })]);
-    const deploy = await run_(["bunx", "convex", "run", "deploys:afterDeploy", JSON.stringify({ sourceCommitSha: "a1b2c3d", environment: "latest" })]);
-    await convex(["run", "organizations:recordConvexServer", JSON.stringify({ organizationId: id, convexServer: row.convexServer })]);
-    expect(deploy.stderr).toContain("is bound to a repository other than the one its registration names");
-    expect(isValid("old-1")).toBe(false);
-    expect(await storedKeyOf(organizationId)).toEqual([]);
+  test("a reply of Convex's that is not JSON is never repeated in an error", async () => {
+    const name = `not-json-${run}`;
+    convexCloud.notJson = "<html>internal detail</html>";
+    const { body } = await createOrganization(person.sessionToken, name, { hosting: "managed" });
+    convexCloud.notJson = undefined;
+    expect(body.status).toBe("error");
+    // The local backend answers an error's whole text, log lines included, so a reply repeated anywhere would be here.
+    expect(JSON.stringify(body)).toContain("is not JSON");
+    expect(JSON.stringify(body)).not.toContain("internal");
+    expect(JSON.stringify(body)).not.toContain("<html>");
   }, TIMEOUT);
 
   test("no key is minted when this server's own project, or its deployment, can't be found", async () => {
@@ -773,46 +716,6 @@ describe("organizations and their Convex servers", () => {
       expect(convexCloud.deployKeys.length).toBe(deployKeys);
     }
   }, TIMEOUT);
-
-  test("every key with no expiry earlier versions minted is revoked at Convex and its stored copy deleted; every other key, and a self-hosted server's admin key, is kept", async () => {
-    const managed = `managed-${run}`;
-    const managedDeployment = convexCloud.deployments.find(({ projectId }) => projectId === convexCloud.projects.find(({ slug }) => slug === managed)!.id)!.name;
-    const other = convexCloud.deployments.find(({ name }) => name === "d-jive-server")!.name;
-    const allowedActions = ["deployment:deploy"];
-    convexCloud.deployKeys.push(
-      { deployment: managedDeployment, name: `jive-organization-${managed}`, expiresAt: undefined, allowedActions, value: "old-1" },
-      { deployment: other, name: "production CI", expiresAt: undefined, allowedActions, value: "theirs" },
-      { deployment: managedDeployment, name: `jive-organization-${managed}-expiring`, expiresAt: Date.now() + 1, allowedActions, value: "expiring" },
-    );
-    const managedId = await organizationIdOf(managed);
-    const selfHostedId = await organizationIdOf(`selfhosted-${run}`);
-    await convex(["run", "--component", "accountKeys", "convexServer:store", JSON.stringify({ organizationId: managedId, sealedCredential: "a.b", keyVersion: 1 })]);
-    const kept = convexCloud.deployKeys.filter(({ value }) => value !== "old-1");
-
-    const revocation = await revoke();
-    expect(convexCloud.deployKeys).toEqual(kept);
-    expect(await storedKeyOf(managedId)).toEqual([]);
-    expect(revocation.stderr).not.toContain("may still be valid");
-    const answer = JSON.parse(revocation.stdout);
-    expect(answer).toEqual({ deployments: expect.any(Number), found: 1, stillListed: 0, storedKeysDeleted: 1 });
-    expect(await storedKeyOf(selfHostedId)).toHaveLength(1);
-    expect(JSON.parse(await convex(["run", "deployKeyRevocation:run", "{}"]))).toEqual({ deployments: answer.deployments, found: 0, stillListed: 0, storedKeysDeleted: 0 });
-  }, TIMEOUT);
-
-  test("a key on another project that no stored copy accounts for is revoked too, and the deploy fails so a person looks", async () => {
-    const id = convexCloud.projects.length + 1;
-    convexCloud.projects.push({ id, slug: `adopted-${run}`, team: CONVEX_TEAM });
-    convexCloud.deployments.push({ projectId: id, name: `d-adopted-${run}`, deploymentType: "prod", deploymentUrl: "https://adopted.convex.cloud", kind: "cloud" });
-    convexCloud.deployKeys.push({ deployment: `d-adopted-${run}`, name: `jive-organization-adopted-${run}`, expiresAt: undefined, allowedActions: [], value: "old-2" });
-    const failed = await revoke();
-    expect(failed.exitCode).not.toBe(0);
-    expect(failed.stderr).toContain("matching the keys with the stored copies");
-    expect(isValid("old-2")).toBe(false);
-  }, TIMEOUT);
-
-  afterEach(() => {
-    convexCloud.fault = undefined;
-  });
 
   test("each managed organization's usage this month is read from its deployment with Jive's team token; a self-hosted one is not listed", async () => {
     const usage = await new ConvexHttpClient(convexUrl).action(api.organizations.usage, { sessionToken: person.sessionToken });
@@ -899,7 +802,7 @@ describe("organizations and their Convex servers", () => {
     const first = JSON.parse(await convex(["run", "deploys:afterDeploy", args]));
     const second = JSON.parse(await convex(["run", "deploys:afterDeploy", args]));
     expect(first.repositories).toBe(1);
-    expect(second).toEqual({ ...first, created: 0, convexServers: 0, ownersRecorded: 0, revocation: { deployments: expect.any(Number), found: 0, stillListed: 0, storedKeysDeleted: 0 } });
+    expect(second).toEqual({ ...first, created: 0, convexServers: 0, ownersRecorded: 0 });
     const listed = await new ConvexHttpClient(convexUrl).query(api.organizations.list, { sessionToken: person.sessionToken });
     // The local deployment keeps each server from an earlier run, made by that run's fake, so only its shape is checked.
     for (const organizationName of ["jive-sh", "open-empires"]) {

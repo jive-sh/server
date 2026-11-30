@@ -29,18 +29,6 @@ export interface ConvexCloudDeployment {
 const Project = Schema.Struct({ id: Schema.Number, slug: Schema.String });
 const Deployment = Schema.Struct({ name: Schema.String, deploymentType: Schema.String, deploymentUrl: Schema.String, kind: Schema.String });
 const DeployKey = Schema.Struct({ deployKey: Schema.String });
-const ProjectsPage = Schema.Struct({
-  items: Schema.Array(Schema.Struct({ id: Schema.Number, slug: Schema.String, createTime: Schema.Number })),
-  pagination: Schema.Struct({ hasMore: Schema.Boolean, nextCursor: Schema.optionalKey(Schema.NullOr(Schema.String)) }),
-});
-const ListedDeployment = Schema.Struct({ name: Schema.String, kind: Schema.String, deploymentType: Schema.String });
-const ListedDeployKey = Schema.Struct({
-  name: Schema.String,
-  creationTime: Schema.Number,
-  lastUsedTime: Schema.optionalKey(Schema.NullOr(Schema.Number)),
-  expiresAt: Schema.optionalKey(Schema.NullOr(Schema.Number)),
-});
-
 /** How long a minted deploy key lives: long enough for the deploy job that asked to push, then it expires on its own. */
 export const DEPLOY_KEY_LIFETIME_MS = 60 * 60 * 1000;
 const TeamTokenDetails = Schema.Struct({ type: Schema.Literal("teamToken"), teamId: Schema.Number });
@@ -61,7 +49,7 @@ async function decode<A>(schema: Schema.Codec<A, unknown>, value: unknown, purpo
   return decoded.success;
 }
 
-/** One request, answering its status and JSON for a success or a 404; any other status fails naming the call and Convex's reply. */
+/** One request, answering its status and JSON for a success or a 404; any other status fails naming the call and the status, never Convex's reply, since a deploy log is public. */
 async function request(api: ManagementApi, input: {
   readonly method: "GET" | "POST";
   readonly path: string;
@@ -77,7 +65,12 @@ async function request(api: ManagementApi, input: {
   if (!response.ok && response.status !== 404) {
     throw new Error(`Convex refused to ${input.purpose}: HTTP ${response.status}`);
   }
-  return { status: response.status, json: text === "" ? null : JSON.parse(text) };
+  try {
+    return { status: response.status, json: text === "" ? null : JSON.parse(text) };
+  } catch {
+    // Not the parser's own error, which repeats part of the reply.
+    throw new Error(`Convex's answer to ${input.purpose} is not JSON`);
+  }
 }
 
 /** The team a team access token belongs to (`GET /token_details`); fails for any other kind of token. */
@@ -143,42 +136,4 @@ export async function createDeployKey(api: ManagementApi, input: { readonly depl
   });
   if (answer.status === 404) throw new Error(`Convex has no deployment ${input.deployment.name}`);
   return (await decode(DeployKey, answer.json, purpose)).deployKey;
-}
-
-/** Every project of the team, with when it was created. */
-export async function listProjects(api: ManagementApi, input: { readonly team: number }) {
-  const purpose = `list the projects of team ${input.team}`;
-  const projects: Array<{ readonly id: number; readonly slug: string; readonly createTime: number }> = [];
-  let cursor = "";
-  while (true) {
-    const answer = await request(api, { method: "GET", path: `/teams/${input.team}/projects${cursor}`, purpose });
-    const page = await decode(ProjectsPage, answer.json, purpose);
-    projects.push(...page.items);
-    const next = page.pagination.nextCursor;
-    if (!page.pagination.hasMore) return projects;
-    // More to come and nowhere to read it from: never taken for the whole list.
-    if (next === undefined || next === null) throw new Error(`Convex's answer to ${purpose} says there is more, but not where`);
-    cursor = `?cursor=${encodeURIComponent(next)}`;
-  }
-}
-
-/** Every cloud deployment of a project. */
-export async function listCloudDeployments(api: ManagementApi, input: { readonly projectId: number }) {
-  const purpose = `list the deployments of project ${input.projectId}`;
-  const answer = await request(api, { method: "GET", path: `/projects/${input.projectId}/list_deployments`, purpose });
-  return (await decode(Schema.Array(ListedDeployment), answer.json, purpose)).filter(({ kind }) => kind === "cloud");
-}
-
-/** A deployment's deploy keys: their names and times, never their values, which Convex doesn't return. */
-export async function listDeployKeys(api: ManagementApi, input: { readonly deploymentName: string }) {
-  const purpose = `list the deploy keys of ${input.deploymentName}`;
-  const answer = await request(api, { method: "GET", path: `/deployments/${input.deploymentName}/list_deploy_keys`, purpose });
-  return await decode(Schema.Array(ListedDeployKey), answer.json, purpose);
-}
-
-/** Revokes a deploy key by its name, which is unique on its deployment. */
-export async function deleteDeployKey(api: ManagementApi, input: { readonly deploymentName: string; readonly name: string }): Promise<void> {
-  const purpose = `revoke deploy key "${input.name}" of ${input.deploymentName}`;
-  const answer = await request(api, { method: "POST", path: `/deployments/${input.deploymentName}/delete_deploy_key`, body: { id: input.name }, purpose });
-  if (answer.status === 404) throw new Error(`Convex did not ${purpose}: it found none`);
 }

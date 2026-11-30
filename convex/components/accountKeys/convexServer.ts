@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { Effect, pipe } from "effect";
 import { internal } from "./_generated/api";
-import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { action, internalMutation, internalQuery } from "./_generated/server";
 import { openWithDeploymentKey, sealWithDeploymentKey } from "../../model/sealing";
 
 /**
@@ -36,26 +36,6 @@ export const save = action({
     const sealed = await Effect.runPromise(pipe(sealWithDeploymentKey(credential), Effect.mapError(credentialFailure)));
     await ctx.runMutation(internal.convexServer.store, { organizationId, sealedCredential: sealed.sealed, keyVersion: sealed.keyVersion });
     return null;
-  },
-});
-
-/** Whether the organization has a stored key. Never reads it. */
-export const isStored = query({
-  args: { organizationId: v.string() },
-  returns: v.boolean(),
-  handler: async (ctx, { organizationId }) =>
-    await ctx.db.query("convexServerCredentials").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).unique() !== null,
-});
-
-/** Deletes the organization's stored key, answering whether there was one. */
-export const remove = mutation({
-  args: { organizationId: v.string() },
-  returns: v.boolean(),
-  handler: async (ctx, { organizationId }) => {
-    const stored = await ctx.db.query("convexServerCredentials").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).unique();
-    if (stored === null) return false;
-    await ctx.db.delete(stored._id);
-    return true;
   },
 });
 
