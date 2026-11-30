@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalMutation } from "./_generated/server";
 import { usernameFor } from "./model/naming";
+import { isUsernameTaken } from "./model/usernames";
 import { maySeedAdopt } from "./model/organizationOwner";
 import { resourceKindNamed } from "./model/resourceKinds";
 
@@ -77,7 +78,7 @@ export const accountWithPasskey = internalMutation({
       return { username: account?.username ?? "", created: false };
     }
     const username = usernameFor(webAuthnUserId);
-    if (await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", username)).first() !== null) {
+    if (await isUsernameTaken(ctx.db, username)) {
       throw new Error(`the handle ${username} is taken; pass another webAuthnUserId`);
     }
     const accountId = await ctx.db.insert("accounts", { username, webAuthnUserId, createdAt: Date.now() });

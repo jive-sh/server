@@ -32,6 +32,12 @@ export declare const api: {
         username: string;
       }
     >;
+    setUsername: FunctionReference<
+      "mutation",
+      "public",
+      { sessionToken: string; username: string },
+      { username: string }
+    >;
   };
   approvalDevices: {
     disable: FunctionReference<

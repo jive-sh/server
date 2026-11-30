@@ -7,6 +7,7 @@ import { allowedOrigins } from "./model/androidApps";
 import { relyingParty, run } from "./model/ceremony";
 import { nicknameOf } from "./model/machines";
 import { usernameFor } from "./model/naming";
+import { isUsernameTaken, usernameOf } from "./model/usernames";
 import { recordEvent } from "./model/deviceEvents";
 import { insertDevice } from "./model/linkedDevices";
 import { addPasskeyPermission, insertAccountSession, resolveAndExtendSession, resolveSession } from "./model/sessions";
@@ -207,7 +208,7 @@ export const accountOfSession = internalMutation({
     const account = session === null ? null : await ctx.db.get(session.accountId);
     if (session === null || account === null) return null;
     const passkeys = await ctx.db.query("passkeys").withIndex("by_account", (q) => q.eq("accountId", account._id)).collect();
-    return { accountId: account._id, sessionId: session._id, username: account.username, webAuthnUserId: account.webAuthnUserId, credentialIds: passkeys.map((row) => row.credentialId) };
+    return { accountId: account._id, sessionId: session._id, username: usernameOf(account), webAuthnUserId: account.webAuthnUserId, credentialIds: passkeys.map((row) => row.credentialId) };
   },
 });
 
@@ -240,8 +241,7 @@ export const attachPasskey = internalMutation({
 export const usernameTaken = internalQuery({
   args: { username: v.string() },
   returns: v.boolean(),
-  handler: async (ctx, { username }) =>
-    await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", username)).first() !== null,
+  handler: async (ctx, { username }) => await isUsernameTaken(ctx.db, username),
 });
 
 export const storeChallenge = internalMutation({
@@ -342,7 +342,7 @@ export const createAccount = internalMutation({
   },
   returns: v.object({ expiresAt: v.number(), accountId: v.id("accounts") }),
   handler: async (ctx, { webAuthnUserId, username, credentialId, publicKey, tokenHash, signInRequestId, trustedMachineName }) => {
-    if (await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", username)).first() !== null) {
+    if (await isUsernameTaken(ctx.db, username)) {
       throw new ConvexError(`The handle ${username} was taken meanwhile. Try again.`);
     }
     if (await ctx.db.query("passkeys").withIndex("by_credential_id", (q) => q.eq("credentialId", credentialId)).first() !== null) {
@@ -365,6 +365,6 @@ export const openSession = internalMutation({
     const passkey = await ctx.db.get(passkeyId);
     if (account === null || passkey === null || passkey.accountId !== accountId) throw new ConvexError("That passkey is not registered with Jive.");
     const { expiresAt } = await insertSession(ctx, { accountId, passkeyId, tokenHash, signInRequestId, trustedMachineName });
-    return { expiresAt, username: account.username };
+    return { expiresAt, username: usernameOf(account) };
   },
 });

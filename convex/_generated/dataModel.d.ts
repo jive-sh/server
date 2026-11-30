@@ -29,6 +29,7 @@ import type { GenericId } from "convex/values";
 export type DataModel = {
   accounts: {
     document: {
+      chosenUsername?: string;
       createdAt: number;
       username: string;
       webAuthnUserId: string;
@@ -36,7 +37,12 @@ export type DataModel = {
       _creationTime: number;
     };
     fieldPaths:
-      "_creationTime" | "_id" | "createdAt" | "username" | "webAuthnUserId";
+      | "_creationTime"
+      | "_id"
+      | "chosenUsername"
+      | "createdAt"
+      | "username"
+      | "webAuthnUserId";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
@@ -523,6 +529,23 @@ export type DataModel = {
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
+  usernames: {
+    document: {
+      accountId: Id<"accounts">;
+      name: string;
+      _id: Id<"usernames">;
+      _creationTime: number;
+    };
+    fieldPaths: "_creationTime" | "_id" | "accountId" | "name";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_account: ["accountId", "_creationTime"];
+      by_name: ["name", "_creationTime"];
     };
     searchIndexes: {};
     vectorIndexes: {};

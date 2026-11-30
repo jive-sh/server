@@ -40,13 +40,21 @@ export const pipelineJob = v.object({
 export default defineSchema({
   /**
    * A person. `webAuthnUserId` is the WebAuthn user handle their passkeys were registered with (random, drawn
-   * before the account exists), and `username` is derived from it.
+   * before the account exists), and `username`, the name given at sign-up, is derived from it and never changes.
+   * `chosenUsername` is what the person set to be shown as instead (`model/usernames.ts`).
    */
   accounts: defineTable({
     username: v.string(),
+    chosenUsername: v.optional(v.string()),
     webAuthnUserId: v.string(),
     createdAt: v.number(),
   }).index("by_username", ["username"]),
+
+  /** Every username an account set, lower case. A row is never deleted, so a given-up name is nobody else's. */
+  usernames: defineTable({
+    name: v.string(),
+    accountId: v.id("accounts"),
+  }).index("by_name", ["name"]).index("by_account", ["accountId"]),
 
   /**
    * A passkey with relying party `jive.sh`. `publicKey` is the COSE key, base64url. No signature counter: synced
