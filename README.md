@@ -193,6 +193,24 @@ each metric `{ metric, unit, currentMonth }` (a `dollars` unit is money), or `{ 
 the deployment does not answer. Below `seedStatus` `complete`, Convex has not loaded all earlier usage, so figures may
 be too low. A self-hosted organization is not listed.
 
+**What an organization's tabs read**, for its members only (`model/memberOrganization.ts`), each called with
+`{ sessionToken, name }`; a nonmember is refused in the same words as for a missing organization.
+- `organizations:connectors` answers three, `github`, `npm` and `convex`, each `{ kind, state, resources }`
+  (`convex/model/organizationConnectors.ts`): the registered repositories, the packages Jive made ready on npm, and the
+  server's `{ hosting, url }`. GitHub is `notConnected` until its connector is installed here. No credential is in it.
+- `organizations:workflows` answers what is installed on the organization's managed server, read from the server with
+  Jive's team token (`convex/model/organizationWorkflows.ts`): the organization exposes its workforce's
+  `installedWorkflows` as the internal query `workforce:installedWorkflows`. A server with no workforce has none;
+  `unreadable` is a self-hosted server, one that doesn't answer, or a workforce that doesn't expose it.
+- `organizations:billing` answers the hosting and, to an owner, a managed server's usage this month by label, with its
+  projected cost (`convex/model/organizationBilling.ts`): use so far carried to the month's end at the prices in
+  `convex/model/convexPrices.ts`, which names their source and the day they were read. Included amounts are the team's,
+  so organizations that together exceed one cost more than their projections add up to. Convex reports no storage figure,
+  so storage is listed without one and is in no cost.
+
+**One deployment per managed organization.** A managed organization's deployment is created as its project's default
+production deployment. With no default, opening the project's Production page in Convex's dashboard creates another.
+
 **Where a request came from.** The server alone looks the address up at ipinfo.is (`convex/model/ipLocation.ts`), whose
 privacy policy on https://ipinfo.is/ says "Lookup queries are not stored or logged". It sends only the address, skips
 private, loopback and carrier-grade NAT addresses, waits at most 2 seconds, and keeps only the city, region, country
@@ -587,6 +605,9 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
 - `test/organization-users.test.ts`: an organization's users. Members read the list and owners change it; an account outside
   it is refused as for an unknown organization, a dead or made-up session before anything is read, and a user by their
   exact current username only; the last owner can't be demoted or removed.
+- `test/organization-tabs.test.ts`, in Convex's in-memory test runtime: connectors, workflows and billing are refused to
+  a nonmember, a removed member and a dead session; the team token goes only to a managed server of Jive's own team; and
+  the projected cost. `test/provision.test.ts` reads all three on a local backend.
 - `test/ssh.test.ts`: a signed-in account's key is created once, read by `ssh-keygen -l` as ED25519, and stored
   sealed; a git commit signature assembled from `ssh:sign` the way `ssh-keygen -Y sign` assembles one over an
   agent passes the real `ssh-keygen -Y verify` (and fails for another commit); an SSH authentication blob's

@@ -1,0 +1,58 @@
+import { v, type Infer } from "convex/values";
+import type { CurrentMonthUsage } from "./convexDeploymentUsage";
+import { CONVEX_PRICES, type ConvexPrice } from "./convexPrices";
+
+/**
+ * What an organization's managed server used this calendar month (UTC) and what that comes to by the month's end
+ * (`organizations:billing`): its use so far carried to the end at the same rate, at Convex's published prices
+ * (`convexPrices.ts`) after the plan's included amounts. A figure Convex doesn't report is absent, never 0.
+ */
+
+const billingLine = v.object({
+  label: v.string(),
+  unit: v.string(),
+  value: v.optional(v.number()),
+  /** Absent where the plan includes none. */
+  included: v.optional(v.number()),
+  projectedValue: v.optional(v.number()),
+  /** US dollars. */
+  projectedCost: v.optional(v.number()),
+});
+
+export const measuredBilling = v.object({
+  status: v.literal("measured"),
+  /** False while Convex hasn't loaded the whole month, so the figures may be too low. */
+  complete: v.boolean(),
+  monthEndsAt: v.number(),
+  lines: v.array(billingLine),
+  /** US dollars: the sum of the lines that have a cost. Absent when a metric this plan bills is missing from Convex's answer. */
+  projectedCost: v.optional(v.number()),
+  prices: v.object({ url: v.string(), readOn: v.string(), plan: v.string() }),
+});
+
+const costOf = ({ included, dollars, per }: ConvexPrice, amount: number): number => Math.max(0, amount - included) / per * dollars;
+
+export function billingOf(input: { readonly usage: CurrentMonthUsage; readonly now: number }): Infer<typeof measuredBilling> {
+  const now = new Date(input.now);
+  const monthStartsAt = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+  const monthEndsAt = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
+  // A month's first instant has no elapsed time to carry forward.
+  const carry = input.now > monthStartsAt ? (monthEndsAt - monthStartsAt) / (input.now - monthStartsAt) : 1;
+  const reported = new Map(input.usage.metrics.map(({ metric, currentMonth }) => [metric, currentMonth]));
+  const lines = CONVEX_PRICES.prices.map((price): Infer<typeof billingLine> => {
+    const named = { label: price.label, unit: price.unit, ...(price.included === 0 ? {} : { included: price.included }) };
+    const used = price.metrics.flatMap((metric) => reported.get(metric) ?? []);
+    if (price.metrics.length === 0 || used.length < price.metrics.length) return named;
+    const value = used.reduce((sum, amount) => sum + amount, 0);
+    return { ...named, value, projectedValue: value * carry, projectedCost: costOf(price, value * carry) };
+  });
+  const missing = CONVEX_PRICES.prices.some(({ metrics }) => metrics.some((metric) => !reported.has(metric)));
+  return {
+    status: "measured",
+    complete: input.usage.seedStatus === "complete",
+    monthEndsAt,
+    lines,
+    ...(missing ? {} : { projectedCost: lines.reduce((sum, { projectedCost }) => sum + (projectedCost ?? 0), 0) }),
+    prices: { url: CONVEX_PRICES.url, readOn: CONVEX_PRICES.readOn, plan: CONVEX_PRICES.plan },
+  };
+}

@@ -1,10 +1,15 @@
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
+import { Option } from "effect";
 import { components, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, query, type DatabaseReader } from "./_generated/server";
 import { CONVEX_DEPLOYMENT_IMPLEMENTATION, convexServer, convexServerChoice, ORGANIZATION_NAME, publicConvexServer, publicConvexServerOf, type ConvexServer } from "./model/convexServers";
-import { currentMonthUsage, readCurrentMonthUsage } from "./model/convexDeploymentUsage";
+import { currentMonthUsage, readCurrentMonthUsage, usageReader } from "./model/convexDeploymentUsage";
 import { deployTargetOf } from "./model/deployTarget";
+import { memberOf } from "./model/memberOrganization";
+import { billingOf, measuredBilling } from "./model/organizationBilling";
+import { organizationConnector, readConnectors } from "./model/organizationConnectors";
+import { organizationWorkflows, readWorkflows } from "./model/organizationWorkflows";
 import { accountOfSession, mayCreateOrganizations, maySeedAdopt, NOT_THE_OWNER, organizationsOwnedBy, REGISTERED_OWNER_USERNAME } from "./model/organizationOwner";
 import { REGISTRATIONS } from "./model/registrations";
 import { NOT_SIGNED_IN, resolveSession } from "./model/sessions";
@@ -319,6 +324,80 @@ export const membershipCounts = internalQuery({
       withoutOwner: organizations.filter(({ _id }) => !owners.has(_id)).length,
       registeredWithOwner: organizations.filter(({ _id, name }) => registered.has(name) && owners.has(_id)).length,
     };
+  },
+});
+
+const namedOrganization = { sessionToken: v.string(), name: v.string() };
+
+/** What an organization is connected to and can be, with the resources under each (`model/organizationConnectors.ts`), for its members. */
+export const connectors = query({
+  args: namedOrganization,
+  returns: v.array(organizationConnector),
+  handler: async (ctx, named) => readConnectors(ctx, (await memberOf(ctx.db, { session: await resolveSession(ctx.db, named.sessionToken), name: named.name })).organization),
+});
+
+const memberServerAnswer = v.object({ role: v.union(v.literal("owner"), v.literal("member")), convexServer: v.optional(convexServer) });
+
+/** The organization's server and the caller's role, for a member; anyone else is refused. */
+export const memberServer = internalQuery({
+  args: namedOrganization,
+  returns: memberServerAnswer,
+  handler: async (ctx, named) => {
+    const { organization, role } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, named.sessionToken), name: named.name });
+    return { role, ...(organization.convexServer === undefined ? {} : { convexServer: organization.convexServer }) };
+  },
+});
+
+/** The address Jive's team token may be sent to: a managed server recorded in Jive's own team. */
+function readableServer(server: ConvexServer | undefined): Option.Option<{ readonly url: string; readonly token: string }> {
+  return Option.flatMap(usageReader(), ({ team, token }) =>
+    server?.hosting === "managed" && server.team === team ? Option.some({ url: server.url, token }) : Option.none());
+}
+
+/**
+ * The workflows installed on the organization's server (`model/organizationWorkflows.ts`), for its members. Membership
+ * is decided before the server is asked and again after, and a server recorded meanwhile is answered without the old one's.
+ * `unreadable` for a self-hosted server, which Jive doesn't ask.
+ */
+export const workflows = action({
+  args: namedOrganization,
+  returns: organizationWorkflows,
+  handler: async (ctx, named): Promise<Infer<typeof organizationWorkflows>> => {
+    const before: Infer<typeof memberServerAnswer> = await ctx.runQuery(internal.organizations.memberServer, named);
+    if (before.convexServer === undefined) return { status: "read", workflows: [] };
+    const maybeServer = readableServer(before.convexServer);
+    if (Option.isNone(maybeServer)) return { status: "unreadable" };
+    const read = await readWorkflows(maybeServer.value);
+    const after: Infer<typeof memberServerAnswer> = await ctx.runQuery(internal.organizations.memberServer, named);
+    return after.convexServer?.url === before.convexServer.url ? read : { status: "unreadable" };
+  },
+});
+
+const billingAnswer = v.union(
+  v.object({ hosting: v.literal("none") }),
+  v.object({ hosting: v.literal("selfHosted") }),
+  v.object({ hosting: v.literal("managed"), usage: v.union(measuredBilling, v.object({ status: v.literal("unavailable") }), v.object({ status: v.literal("ownersOnly") })) }),
+);
+
+/**
+ * How the organization's server is hosted, for its members, and for an owner, what a managed one used this month and its
+ * projected cost (`model/organizationBilling.ts`), read as `usage` reads it. The role is decided before the read and again after.
+ */
+export const billing = action({
+  args: namedOrganization,
+  returns: billingAnswer,
+  handler: async (ctx, named): Promise<Infer<typeof billingAnswer>> => {
+    const before: Infer<typeof memberServerAnswer> = await ctx.runQuery(internal.organizations.memberServer, named);
+    if (before.convexServer?.hosting !== "managed") return { hosting: before.convexServer?.hosting ?? "none" };
+    if (before.role !== "owner") return { hosting: "managed", usage: { status: "ownersOnly" } };
+    const maybeServer = readableServer(before.convexServer);
+    if (Option.isNone(maybeServer)) return { hosting: "managed", usage: { status: "unavailable" } };
+    const { url, token } = maybeServer.value;
+    const read = await readCurrentMonthUsage({ deploymentUrl: url, token }).then(Option.some, () => Option.none());
+    const after: Infer<typeof memberServerAnswer> = await ctx.runQuery(internal.organizations.memberServer, named);
+    if (after.role !== "owner") return { hosting: "managed", usage: { status: "ownersOnly" } };
+    if (Option.isNone(read) || after.convexServer?.url !== url) return { hosting: "managed", usage: { status: "unavailable" } };
+    return { hosting: "managed", usage: billingOf({ usage: read.value, now: Date.now() }) };
   },
 });
 

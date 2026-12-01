@@ -1,0 +1,306 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { convexTest } from "convex-test";
+import { internal, api } from "../convex/_generated/api";
+import schema from "../convex/schema";
+import accountKeysSchema from "../convex/components/accountKeys/schema";
+import packageRegistryNpmSchema from "../node_modules/jive-resource-connector-package-registry-npm/src/component/schema";
+import { billingOf } from "../convex/model/organizationBilling";
+import { sha256Hex } from "../convex/model/tokens";
+
+/** What the app's organization tabs read: who may, what each answers, and that nothing but the named server is asked. */
+
+const TEAM = 551884;
+const TEAM_TOKEN = "team-token-for-tests";
+const SERVER = "https://a.example";
+const NOT_A_MEMBER = "This organization is unavailable to this account.";
+const NOT_SIGNED_IN = "The session token opens no live session. Sign in again.";
+
+const modules = {
+  "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
+  "../convex/organizations.ts": () => import("../convex/organizations"),
+  "../convex/organizationMemberships.ts": () => import("../convex/organizationMemberships"),
+};
+const accountKeysModules = {
+  "../convex/components/accountKeys/_generated/api.ts": () => import("../convex/components/accountKeys/_generated/api"),
+  "../convex/components/accountKeys/npmConnection.ts": () => import("../convex/components/accountKeys/npmConnection"),
+};
+const packageRegistryNpmModules = {
+  "../component/_generated/api.ts": () => import("../node_modules/jive-resource-connector-package-registry-npm/src/component/_generated/api"),
+  "../component/resource.ts": () => import("../node_modules/jive-resource-connector-package-registry-npm/src/component/resource"),
+};
+
+async function fixture() {
+  const t = convexTest(schema, modules);
+  t.registerComponent("accountKeys", accountKeysSchema, accountKeysModules);
+  t.registerComponent("packageRegistryNpm", packageRegistryNpmSchema, packageRegistryNpmModules);
+  const accounts = ["owner", "member", "stranger"] as const;
+  const hashes = await Promise.all(accounts.map(sha256Hex));
+  const ids = await t.run(async (ctx) => {
+    const [owner, member, stranger] = await Promise.all(accounts.map(async (username, index) => {
+      const accountId = await ctx.db.insert("accounts", { username, webAuthnUserId: username, createdAt: Date.now() });
+      await ctx.db.insert("sessions", { accountId, tokenHash: hashes[index]!, origin: "browser", createdAt: Date.now(), expiresAt: Date.now() + 60_000 });
+      return accountId;
+    }));
+    const a = await ctx.db.insert("organizations", { name: "org-a", seeded: true, githubOwner: { id: "1", login: "acme" }, convexServer: { hosting: "managed", url: SERVER, team: TEAM } });
+    const b = await ctx.db.insert("organizations", { name: "org-b", seeded: true, convexServer: { hosting: "managed", url: "https://b.example", team: TEAM } });
+    await ctx.db.insert("organizationMemberships", { organizationId: a, accountId: owner!, role: "owner" });
+    await ctx.db.insert("organizationMemberships", { organizationId: a, accountId: member!, role: "member" });
+    await ctx.db.insert("organizationMemberships", { organizationId: b, accountId: stranger!, role: "owner" });
+    const repository = await ctx.db.insert("codeRepositories", { organizationId: a, repositoryId: "a", repositoryOwnerId: "1", owner: "acme", name: "site" });
+    const foreign = await ctx.db.insert("codeRepositories", { organizationId: b, repositoryId: "b", repositoryOwnerId: "2", owner: "other", name: "site" });
+    return { a, b, owner: owner!, member: member!, repository, foreign };
+  });
+  return { t, ...ids };
+}
+
+type Insert = { readonly db: { insert(table: string, row: object): Promise<string> } };
+/** convex-test has `runInComponent` and leaves it out of its types. */
+const inComponent = (t: object) => (t as { runInComponent(component: string, write: (ctx: Insert) => Promise<unknown>): Promise<unknown> }).runInComponent;
+
+const realFetch = globalThis.fetch;
+const environment = { CONVEX_TEAM_ID: process.env.CONVEX_TEAM_ID, CONVEX_TEAM_ACCESS_TOKEN: process.env.CONVEX_TEAM_ACCESS_TOKEN };
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  for (const [name, value] of Object.entries(environment)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
+
+/** Answers every request the functions make, recording each one's address, token and query. */
+function serve(answer: (request: { readonly url: string; readonly query?: string }) => Response | Promise<Response>) {
+  process.env.CONVEX_TEAM_ID = String(TEAM);
+  process.env.CONVEX_TEAM_ACCESS_TOKEN = TEAM_TOKEN;
+  const requests: Array<{ readonly url: string; readonly authorization: string | null; readonly query?: string }> = [];
+  globalThis.fetch = Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
+    const request = new Request(input, init);
+    const query = request.method === "POST" ? (await request.json() as { path: string }).path : undefined;
+    const named = { url: request.url, ...(query === undefined ? {} : { query }) };
+    requests.push({ ...named, authorization: request.headers.get("authorization") });
+    return await answer(named);
+  }, { preconnect: realFetch.preconnect });
+  return requests;
+}
+const value = (answer: unknown) => Response.json({ status: "success", value: answer });
+const refusalOf = (call: Promise<unknown>): Promise<unknown> => call.then(() => "answered", (refusal: Error) => refusal.message);
+
+const USAGE = { seedStatus: "complete", metrics: {
+  functionCalls: { unit: "calls", usage: { current_month: 10_000_000 } },
+  queryMutationComputeGbHours: { unit: "GB-hours", usage: { current_month: 3 } },
+  actionComputeConvexGbHours: { unit: "GB-hours", usage: { current_month: 100 } },
+  actionComputeNodeJsGbHours: { unit: "GB-hours", usage: { current_month: 50 } },
+  actionComputeCpuGbHours: { unit: "GB-hours", usage: { current_month: 9_999 } },
+  databaseIoGb: { unit: "GB", usage: { current_month: 20 } },
+  dataEgressGb: { unit: "GB", usage: { current_month: 10 } },
+  searchQueryGb: { unit: "Query-GB", usage: { current_month: 30_000 } },
+  aiGatewayCostDollars: { unit: "dollars", usage: { current_month: 2 } },
+} };
+
+describe("who may read them", () => {
+  const calls = [
+    { name: "connectors", call: (t: Awaited<ReturnType<typeof fixture>>["t"], args: { sessionToken: string; name: string }) => t.query(api.organizations.connectors, args) },
+    { name: "workflows", call: (t: Awaited<ReturnType<typeof fixture>>["t"], args: { sessionToken: string; name: string }) => t.action(api.organizations.workflows, args) },
+    { name: "billing", call: (t: Awaited<ReturnType<typeof fixture>>["t"], args: { sessionToken: string; name: string }) => t.action(api.organizations.billing, args) },
+  ];
+  test.each(calls)("$name: another organization's owner is refused as for a missing one, a dead session is refused, and no server is asked", async ({ call }) => {
+    const { t } = await fixture();
+    const requests = serve(() => new Response("no", { status: 500 }));
+    expect(await refusalOf(call(t, { sessionToken: "stranger", name: "org-a" }))).toContain(NOT_A_MEMBER);
+    expect(await refusalOf(call(t, { sessionToken: "stranger", name: "missing" }))).toContain(NOT_A_MEMBER);
+    expect(await refusalOf(call(t, { sessionToken: "nobody", name: "org-a" }))).toContain(NOT_SIGNED_IN);
+    expect(requests).toEqual([]);
+  });
+
+  test.each(calls)("$name: a removed member is refused at once", async ({ call }) => {
+    const { t, a, member } = await fixture();
+    serve(() => value([]));
+    expect(await refusalOf(call(t, { sessionToken: "member", name: "org-a" }))).toBe("answered");
+    await t.mutation(internal.organizationMemberships.set, { organizationId: a, accountId: member, role: null });
+    expect(await refusalOf(call(t, { sessionToken: "member", name: "org-a" }))).toContain(NOT_A_MEMBER);
+  });
+});
+
+describe("connectors", () => {
+  test("a member reads the three in order, with the organization's own repositories, packages and server", async () => {
+    const { t, a, repository, foreign } = await fixture();
+    await inComponent(t)("packageRegistryNpm", async (ctx) => {
+      await ctx.db.insert("packages", { packageName: "@acme/site", codeRepositoryId: repository, trustedPublishers: [], lastProvisionedAt: 7 });
+      await ctx.db.insert("packages", { packageName: "@other/site", codeRepositoryId: foreign, trustedPublishers: [], lastProvisionedAt: 8 });
+    });
+    const read = () => t.query(api.organizations.connectors, { sessionToken: "member", name: "org-a" });
+    const npm = (state: string) => ({ kind: "npm", state, resources: { packages: [{ name: "@acme/site", codeRepository: { owner: "acme", name: "site" }, lastProvisionedAt: 7 }] } });
+    const github = { kind: "github", state: "notConnected", account: "acme", resources: { repositories: [{ owner: "acme", name: "site" }] } };
+    const convex = { kind: "convex", state: "connected", resources: { server: { hosting: "managed", url: SERVER } } };
+    expect(await read()).toEqual([github, npm("notConnected"), convex] as never);
+    await inComponent(t)("accountKeys", (ctx) => ctx.db.insert("npmConnections", { organizationId: a, connector: "npm", sealedToken: "sealed-token", keyVersion: 1, passkeyRegistered: false, createdAt: 1 }));
+    const connected = await read();
+    expect(connected).toEqual([github, npm("connected"), convex] as never);
+    expect(JSON.stringify(connected)).not.toContain("sealed");
+  });
+
+  test("an organization with nothing recorded answers three empty ones", async () => {
+    const { t, member } = await fixture();
+    await t.run(async (ctx) => {
+      const organizationId = await ctx.db.insert("organizations", { name: "bare" });
+      await ctx.db.insert("organizationMemberships", { organizationId, accountId: member, role: "member" });
+    });
+    expect(await t.query(api.organizations.connectors, { sessionToken: "member", name: "bare" })).toEqual([
+      { kind: "github", state: "notConnected", resources: { repositories: [] } },
+      { kind: "npm", state: "notConnected", resources: { packages: [] } },
+      { kind: "convex", state: "notConnected", resources: {} },
+    ]);
+  });
+});
+
+describe("workflows", () => {
+  const read = async (functions: unknown, installed?: unknown) => {
+    const { t } = await fixture();
+    const requests = serve(({ query }) => query === "_system/cli/modules:apiSpec" ? value(functions) : value(installed));
+    return { answer: await t.action(api.organizations.workflows, { sessionToken: "member", name: "org-a" }), requests };
+  };
+
+  test("a server with no workforce has none, and only its functions are listed", async () => {
+    const { answer, requests } = await read([{ identifier: "workforce.js:register" }, { functionType: "HttpAction" }]);
+    expect(answer).toEqual({ status: "read", workflows: [] });
+    expect(requests).toEqual([{ url: `${SERVER}/api/query`, query: "_system/cli/modules:apiSpec", authorization: `Convex ${TEAM_TOKEN}` }]);
+  });
+
+  test("the installed workflows are answered by name, one not registered yet with no tasks", async () => {
+    const { answer } = await read([{ identifier: "workforce.js:installedWorkflows" }, { identifier: "workforce.js:take" }], [
+      { name: "refine", usesAgents: true, registered: { version: 2, queued: 4, inSteps: 1, ends: [{ end: "Done", tasks: 9 }], budgets: {} } },
+      { name: "check", usesAgents: false, registered: null },
+    ]);
+    expect(answer).toEqual({ status: "read", workflows: [
+      { name: "check", running: 0, waiting: 0, ends: [] },
+      { name: "refine", running: 1, waiting: 4, ends: [{ name: "Done", count: 9 }] },
+    ] });
+  });
+
+  test("a workforce that doesn't say what it runs, or answers in another shape, is unreadable, never empty", async () => {
+    expect((await read([{ identifier: "workforce.js:take" }])).answer).toEqual({ status: "unreadable" });
+    expect((await read([{ identifier: "workforce.js:installedWorkflows" }], [{ title: "refine" }])).answer).toEqual({ status: "unreadable" });
+    expect((await read("not a list")).answer).toEqual({ status: "unreadable" });
+  });
+
+  test("the team token goes to no other team's server and no self-hosted one, and an organization with no server has none", async () => {
+    const { t, a } = await fixture();
+    const requests = serve(() => value([]));
+    const readAs = () => t.action(api.organizations.workflows, { sessionToken: "member", name: "org-a" });
+    await t.run((ctx) => ctx.db.patch(a, { convexServer: { hosting: "managed", url: SERVER, team: TEAM + 1 } }));
+    expect(await readAs()).toEqual({ status: "unreadable" });
+    await t.run((ctx) => ctx.db.patch(a, { convexServer: { hosting: "selfHosted", url: SERVER } }));
+    expect(await readAs()).toEqual({ status: "unreadable" });
+    await t.run((ctx) => ctx.db.patch(a, { convexServer: undefined }));
+    expect(await readAs()).toEqual({ status: "read", workflows: [] });
+    expect(requests).toEqual([]);
+  });
+
+  test("a member removed while the server is asked gets no answer", async () => {
+    const { t, a, member } = await fixture();
+    serve(async () => {
+      await t.mutation(internal.organizationMemberships.set, { organizationId: a, accountId: member, role: null });
+      return value([]);
+    });
+    expect(await refusalOf(t.action(api.organizations.workflows, { sessionToken: "member", name: "org-a" }))).toContain(NOT_A_MEMBER);
+  });
+});
+
+describe("billing", () => {
+  const read = (t: Awaited<ReturnType<typeof fixture>>["t"], sessionToken = "owner") => t.action(api.organizations.billing, { sessionToken, name: "org-a" });
+
+  test("a member who isn't an owner reads how it is hosted and no figures, and no server is asked", async () => {
+    const { t } = await fixture();
+    const requests = serve(() => Response.json(USAGE));
+    expect(await read(t, "member")).toEqual({ hosting: "managed", usage: { status: "ownersOnly" } });
+    expect(requests).toEqual([]);
+  });
+
+  test("the owner reads this month's lines with no Convex field name, the price table and its source", async () => {
+    const { t } = await fixture();
+    const requests = serve(() => Response.json(USAGE));
+    const answer = await read(t);
+    expect(answer).toMatchObject({ hosting: "managed", usage: { status: "measured", complete: true, prices: { url: "https://www.convex.dev/pricing", readOn: "2026-12-01", plan: "Professional" } } });
+    expect(JSON.stringify(answer)).not.toMatch(/[a-z]+(Gb|Calls|Dollars)\b/);
+    expect(JSON.stringify(answer)).not.toContain(TEAM_TOKEN);
+    expect(requests).toEqual([{ url: `${SERVER}/api/v1/get_current_usage`, authorization: `Convex ${TEAM_TOKEN}` }]);
+  });
+
+  test("a self-hosted server and none are named, and an unread or other team's one is unavailable, never zero", async () => {
+    const { t, a } = await fixture();
+    const requests = serve(() => new Response("detail", { status: 500 }));
+    expect(await read(t)).toEqual({ hosting: "managed", usage: { status: "unavailable" } });
+    requests.length = 0;
+    await t.run((ctx) => ctx.db.patch(a, { convexServer: { hosting: "managed", url: SERVER, team: TEAM + 1 } }));
+    expect(await read(t)).toEqual({ hosting: "managed", usage: { status: "unavailable" } });
+    await t.run((ctx) => ctx.db.patch(a, { convexServer: { hosting: "selfHosted", url: SERVER } }));
+    expect(await read(t)).toEqual({ hosting: "selfHosted" });
+    await t.run((ctx) => ctx.db.patch(a, { convexServer: undefined }));
+    expect(await read(t)).toEqual({ hosting: "none" });
+    expect(requests).toEqual([]);
+  });
+
+  test("an owner removed or demoted while usage is read gets no figures", async () => {
+    for (const role of ["member", null] as const) {
+      const { t, a, owner } = await fixture();
+      serve(async () => {
+        await t.mutation(internal.organizationMemberships.set, { organizationId: a, accountId: owner, role });
+        return Response.json(USAGE);
+      });
+      if (role === null) expect(await refusalOf(read(t))).toContain(NOT_A_MEMBER);
+      else expect(await read(t)).toEqual({ hosting: "managed", usage: { status: "ownersOnly" } });
+    }
+  });
+});
+
+test("a server replaced while it is read is answered with nothing of the old one's", async () => {
+  const { t, a } = await fixture();
+  const replace = () => t.run((ctx) => ctx.db.patch(a, { convexServer: { hosting: "managed", url: `https://${crypto.randomUUID()}.example`, team: TEAM } }));
+  serve(async ({ query }) => {
+    await replace();
+    return query === undefined ? Response.json(USAGE) : value([]);
+  });
+  expect(await t.action(api.organizations.workflows, { sessionToken: "owner", name: "org-a" })).toEqual({ status: "unreadable" });
+  expect(await t.action(api.organizations.billing, { sessionToken: "owner", name: "org-a" })).toEqual({ hosting: "managed", usage: { status: "unavailable" } });
+});
+
+describe("the projected cost", () => {
+  const usage = (changes: Readonly<Record<string, number>> = {}, seedStatus = "complete") => ({
+    seedStatus,
+    metrics: Object.entries(USAGE.metrics).map(([metric, { unit, usage: { current_month } }]) => ({ metric, unit, currentMonth: changes[metric] ?? current_month })),
+  });
+  /** A third of the way through April, so each figure is carried to three times itself. */
+  const now = Date.UTC(2026, 3, 11);
+
+  test("is the use so far carried to the month's end, at the published price past what the plan includes", () => {
+    const { lines, projectedCost, monthEndsAt } = billingOf({ usage: usage(), now });
+    expect(monthEndsAt).toBe(Date.UTC(2026, 4, 1));
+    expect(lines.map(({ label, value: used, projectedValue, projectedCost: cost }) => ({ label, used, projectedValue, cost: cost === undefined ? undefined : Number(cost.toFixed(6)) }))).toEqual([
+      { label: "Function calls", used: 10_000_000, projectedValue: 30_000_000, cost: 10 },
+      { label: "Query and mutation compute", used: 3, projectedValue: 9, cost: 0 },
+      { label: "Action compute", used: 150, projectedValue: 450, cost: 60 },
+      { label: "Database I/O", used: 20, projectedValue: 60, cost: 2 },
+      { label: "Data egress", used: 10, projectedValue: 30, cost: 0 },
+      { label: "Search queries", used: 30_000, projectedValue: 90_000, cost: 4 },
+      { label: "AI Gateway", used: 2, projectedValue: 6, cost: 6 },
+      { label: "Database storage", used: undefined, projectedValue: undefined, cost: undefined },
+      { label: "File storage", used: undefined, projectedValue: undefined, cost: undefined },
+      { label: "Search storage", used: undefined, projectedValue: undefined, cost: undefined },
+    ]);
+    expect(Number(projectedCost!.toFixed(6))).toBe(82);
+  });
+
+  test("a figure Convex leaves out is unknown, and so is the total", () => {
+    const { metrics, seedStatus } = usage();
+    const answer = billingOf({ usage: { seedStatus, metrics: metrics.filter(({ metric }) => metric !== "actionComputeNodeJsGbHours") }, now });
+    expect(answer.lines.find(({ label }) => label === "Action compute")).toEqual({ label: "Action compute", unit: "GB-hours", included: 250 });
+    expect(answer).not.toHaveProperty("projectedCost");
+  });
+
+  test("the month's first instant carries nothing forward, and a year's last month ends in the next year", () => {
+    expect(billingOf({ usage: usage(), now: Date.UTC(2026, 11, 1) })).toMatchObject({ monthEndsAt: Date.UTC(2027, 0, 1), lines: [{ value: 10_000_000, projectedValue: 10_000_000 }, {}, {}, {}, {}, {}, {}, {}, {}, {}] });
+  });
+
+  test("a month Convex hasn't loaded whole says so", () => {
+    expect(billingOf({ usage: usage({}, "partial"), now }).complete).toBe(false);
+  });
+});

@@ -1,5 +1,5 @@
 import { v, type Infer } from "convex/values";
-import { Effect, Result, Schema, SchemaIssue, pipe } from "effect";
+import { Effect, Option, Result, Schema, SchemaIssue, pipe } from "effect";
 
 /**
  * A Convex deployment's usage this calendar month (UTC), from Convex's Deployment API
@@ -13,6 +13,13 @@ export const currentMonthUsage = v.object({
   metrics: v.array(v.object({ metric: v.string(), unit: v.string(), currentMonth: v.number() })),
 });
 export type CurrentMonthUsage = Infer<typeof currentMonthUsage>;
+
+/** Jive's team and its token, which its organizations' servers are read with, or none when this deployment has no Convex team. */
+export function usageReader(): Option.Option<{ readonly team: number; readonly token: string }> {
+  const token = process.env.CONVEX_TEAM_ACCESS_TOKEN;
+  const team = Number(process.env.CONVEX_TEAM_ID);
+  return token === undefined || token.trim() === "" || !Number.isInteger(team) || team <= 0 ? Option.none() : Option.some({ team, token: token.trim() });
+}
 
 const UsageAnswer = Schema.Struct({
   seedStatus: Schema.String,

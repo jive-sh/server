@@ -98,13 +98,22 @@ export async function createProject(api: ManagementApi, input: { readonly team: 
   return project;
 }
 
-/** The project's cloud production deployment, when it has one. */
-export async function findProductionDeployment(api: ManagementApi, input: { readonly project: ConvexProject; readonly url?: string; readonly reference?: string }): Promise<ConvexCloudDeployment | undefined> {
+/** Every cloud deployment of the project, whatever its type. */
+async function cloudDeployments(api: ManagementApi, input: { readonly project: ConvexProject }) {
   const purpose = `list the deployments of project "${input.project.slug}"`;
   const listed = await request(api, { method: "GET", path: `/projects/${input.project.id}/list_deployments`, purpose });
   if (listed.status === 404) throw new Error(`Convex has no project ${input.project.id} any more`);
   const deployments = await decode(Schema.Array(ListedDeployment), listed.json, purpose);
-  const cloud = deployments.filter((deployment) => deployment.kind === "cloud");
+  return deployments.filter((deployment) => deployment.kind === "cloud");
+}
+
+/** The names of every cloud deployment of the project. */
+export const cloudDeploymentNames = async (api: ManagementApi, input: { readonly project: ConvexProject }): Promise<ReadonlyArray<string>> =>
+  (await cloudDeployments(api, input)).map(({ name }) => name);
+
+/** The project's cloud production deployment, when it has one. */
+export async function findProductionDeployment(api: ManagementApi, input: { readonly project: ConvexProject; readonly url?: string; readonly reference?: string }): Promise<ConvexCloudDeployment | undefined> {
+  const cloud = await cloudDeployments(api, input);
   const matches = cloud.filter((deployment) => deployment.deploymentType === "prod" && (input.url === undefined || deployment.deploymentUrl === input.url));
   if (matches.length > 1) throw new Error(`Convex project "${input.project.slug}" has ambiguous production deployments`);
   const existing = matches[0];
@@ -124,7 +133,8 @@ export async function createProductionDeployment(api: ManagementApi, input: {
   const created = await request(api, {
     method: "POST",
     path: `/projects/${input.project.id}/create_deployment`,
-    body: { type: "prod", reference: input.reference, region: input.region },
+    // With no default production, Convex's dashboard creates a second one when someone opens the project's Production page.
+    body: { type: "prod", reference: input.reference, region: input.region, isDefault: true },
     purpose: createPurpose,
   });
   const deployment = await decode(CloudDeployment, created.json, createPurpose);

@@ -379,6 +379,67 @@ export declare const api: {
     >;
   };
   organizations: {
+    billing: FunctionReference<
+      "action",
+      "public",
+      { name: string; sessionToken: string },
+      | { hosting: "none" }
+      | { hosting: "selfHosted" }
+      | {
+          hosting: "managed";
+          usage:
+            | {
+                complete: boolean;
+                lines: Array<{
+                  included?: number;
+                  label: string;
+                  projectedCost?: number;
+                  projectedValue?: number;
+                  unit: string;
+                  value?: number;
+                }>;
+                monthEndsAt: number;
+                prices: { plan: string; readOn: string; url: string };
+                projectedCost?: number;
+                status: "measured";
+              }
+            | { status: "unavailable" }
+            | { status: "ownersOnly" };
+        }
+    >;
+    connectors: FunctionReference<
+      "query",
+      "public",
+      { name: string; sessionToken: string },
+      Array<
+        | {
+            account?: string;
+            kind: "github";
+            resources: { repositories: Array<{ name: string; owner: string }> };
+            state: "connected" | "notConnected";
+          }
+        | {
+            kind: "npm";
+            resources: {
+              packages: Array<{
+                codeRepository: { name: string; owner: string };
+                lastProvisionedAt: number;
+                name: string;
+              }>;
+            };
+            state: "connected" | "notConnected";
+          }
+        | {
+            kind: "convex";
+            resources: {
+              server?:
+                | { hosting: "managed"; url: string }
+                | { hosting: "selfHosted"; url: string };
+            };
+            state: "connected" | "notConnected";
+          }
+      >
+    >;
     convexServerUrl: FunctionReference<
       "query",
       "public",
@@ -432,6 +493,21 @@ export declare const api: {
             }
           | { reason: string; status: "unavailable" };
       }>
+    >;
+    workflows: FunctionReference<
+      "action",
+      "public",
+      { name: string; sessionToken: string },
+      | {
+          status: "read";
+          workflows: Array<{
+            ends: Array<{ count: number; name: string }>;
+            name: string;
+            running: number;
+            waiting: number;
+          }>;
+        }
+      | { status: "unreadable" }
     >;
   };
   packages: {
@@ -1113,6 +1189,26 @@ export declare const internal: {
       "internal",
       { name: string },
       boolean
+    >;
+    memberServer: FunctionReference<
+      "query",
+      "internal",
+      { name: string; sessionToken: string },
+      {
+        convexServer?:
+          | {
+              codeRepositoryId?: Id<"codeRepositories">;
+              hosting: "managed";
+              team: number;
+              url: string;
+            }
+          | {
+              codeRepositoryId?: Id<"codeRepositories">;
+              hosting: "selfHosted";
+              url: string;
+            };
+        role: "owner" | "member";
+      }
     >;
     membershipCounts: FunctionReference<
       "query",

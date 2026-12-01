@@ -59,7 +59,7 @@ const convexCloud = {
   notJson: undefined as string | undefined,
   /** This server's own project and deployment are there from the start, as in production. */
   projects: [{ id: 1, slug: "jive-server", team: CONVEX_TEAM }] as Array<{ id: number; slug: string; team: number }>,
-  deployments: [{ projectId: 1, name: "d-jive-server", deploymentType: "prod", deploymentUrl: "https://jive-server.convex.cloud", kind: "cloud" }] as Array<{ projectId: number; name: string; deploymentType: string; deploymentUrl: string; kind: string }>,
+  deployments: ["d-jive-server", "d-jive-server-second"].map((name) => ({ projectId: 1, name, deploymentType: "prod", deploymentUrl: `https://${name.slice(2)}.convex.cloud`, kind: "cloud" })) as Array<{ projectId: number; name: string; deploymentType: string; deploymentUrl: string; kind: string }>,
   deployKeys: [] as Array<{ deployment: string; name: string; expiresAt: number | undefined; allowedActions: Array<string>; value: string }>,
   unauthorized: 0,
 };
@@ -205,6 +205,14 @@ beforeAll(async () => {
           aiGatewaySpend: { unit: "dollars", usage: { current_day: 0.5, current_month: 1.25 } },
         } });
       }
+      const queryPath = new URL(request.url).pathname.match(/^\/deployment\/([^/]+)\/api\/query$/);
+      if (queryPath !== null) {
+        if (request.headers.get("authorization") !== `Convex ${CONVEX_TEAM_TOKEN}`) return new Response("unauthorized", { status: 401 });
+        const { path } = await request.json() as { path: string };
+        return Response.json({ status: "success", value: path === "_system/cli/modules:apiSpec"
+          ? [{ identifier: "workforce.js:installedWorkflows" }]
+          : [{ name: "refine", registered: { version: 1, queued: 2, inSteps: 1, ends: [{ end: "Done", tasks: 3 }] } }] });
+      }
       const team = TEAM_OF_TOKEN.get((request.headers.get("authorization") ?? "").replace(/^Bearer /, ""));
       if (team === undefined) {
         convexCloud.unauthorized += 1;
@@ -239,7 +247,7 @@ beforeAll(async () => {
         convexCloud.deploymentCreates += 1;
         if (convexCloud.refuseDeployment) { convexCloud.refuseDeployment = false; return new Response("unavailable", { status: 503 }); }
         const name = `happy-otter-${100 + convexCloud.deployments.length}`;
-        const created = { projectId, name, deploymentType: body.type as string, deploymentUrl: `http://127.0.0.1:${managementApi.port}/deployment/${name}`, kind: "cloud", reference: body.reference, region: body.region };
+        const created = { projectId, name, deploymentType: body.type as string, deploymentUrl: `http://127.0.0.1:${managementApi.port}/deployment/${name}`, kind: "cloud", reference: body.reference, region: body.region, isDefault: body.isDefault };
         convexCloud.deployments.push(created);
         if (convexCloud.loseDeploymentResponse) { convexCloud.loseDeploymentResponse = false; return Response.json({ lost: true }); }
         return Response.json(created);
@@ -720,7 +728,8 @@ describe("organizations and their Convex servers", () => {
     expect(created.body).toMatchObject({ status: "success" });
     const deployment = convexCloud.deployments.at(-1)!;
     expect(convexCloud.projects.at(-1)).toEqual({ id: deployment.projectId, slug: name, team: CONVEX_TEAM });
-    expect(deployment).toMatchObject({ deploymentType: "prod", kind: "cloud", reference: "production", region: "aws-us-east-1" });
+    // Its project's default production: with none, Convex's dashboard creates a second one when someone opens that page.
+    expect(deployment).toMatchObject({ deploymentType: "prod", kind: "cloud", reference: "production", region: "aws-us-east-1", isDefault: true });
     expect(created.body.value).toEqual({ name, convexServer: { hosting: "managed", url: deployment.deploymentUrl } });
     const minted = () => convexCloud.deployKeys.filter((key) => key.deployment === deployment.name);
     expect(minted()).toEqual([]);
@@ -893,6 +902,26 @@ describe("organizations and their Convex servers", () => {
     expect(usage.find((organization) => organization.name === `selfhosted-${run}`)).toBeUndefined();
     expect(JSON.stringify(usage)).not.toContain(CONVEX_TEAM_TOKEN);
     await expect(new ConvexHttpClient(convexUrl).action(api.organizations.usage, { sessionToken: "jive_session_unknown" })).rejects.toThrow("The session token opens no live session");
+  }, TIMEOUT);
+
+  test("the organization's tabs: connectors, workflows and billing, read inside Convex's runtime", async () => {
+    const name = `managed-${run}`;
+    const client = new ConvexHttpClient(convexUrl);
+    const named = { sessionToken: person.sessionToken, name };
+    const organizationId = JSON.parse(await convex(["run", "--inline-query", `return (await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "${name}")).first())._id`])) as string;
+    const packageName = `@chaine.dance/tabs-${run}`;
+    await importRows("resourceImplementations", [{ organizationId, kind: KIND, implementation: "jive-resource-connector-package-registry-npm" }]);
+    await convex(["run", "--component", "accountKeys", "npmConnection:save", JSON.stringify({ organizationId, token: NPM_TOKEN })]);
+    npm.packages.set(packageName, { maintainers: ["jive-test-account"], publishedBy: ["trust-tabs"] });
+    npm.trust = [{ id: "trust-tabs", type: "github", claims: { repository: `${name}/${name}-organization`, workflow_ref: { file: "pipeline.yml" }, environment: "latest" } }];
+    expect((await provision(await deployJobOf(name, "tabs"), { instance: { packageName } })).body.value).toMatchObject({ status: "ready" });
+    const [github, npmConnector, convexConnector] = await client.query(api.organizations.connectors, named);
+    expect(github).toMatchObject({ kind: "github", state: "notConnected" });
+    expect(npmConnector).toMatchObject({ kind: "npm", state: "connected", resources: { packages: [{ name: packageName, codeRepository: { owner: name, name: `${name}-organization` } }] } });
+    expect(convexConnector).toMatchObject({ kind: "convex", state: "connected", resources: { server: { hosting: "managed" } } });
+    expect(await client.action(api.organizations.workflows, named)).toEqual({ status: "read", workflows: [{ name: "refine", running: 1, waiting: 2, ends: [{ name: "Done", count: 3 }] }] });
+    expect(await client.action(api.organizations.billing, named)).toMatchObject({ hosting: "managed", usage: { status: "measured", complete: true, lines: [{ label: "Function calls", unit: "calls", value: 340, projectedCost: 0 }, {}, {}, {}, {}, {}, {}, {}, {}, {}] } });
+    await expect(client.query(api.organizations.connectors, { ...named, sessionToken: other.sessionToken })).rejects.toThrow("This organization is unavailable to this account.");
   }, TIMEOUT);
 
   test("another account reads no organization's usage, and no deployment is asked", async () => {

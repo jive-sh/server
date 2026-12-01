@@ -1,8 +1,9 @@
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, mutation, query, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
-import { membershipOf, NOT_A_MEMBER } from "./model/organizationMembership";
-import { NOT_SIGNED_IN, resolveAndExtendSession, resolveSession } from "./model/sessions";
+import { memberOf, type Membership } from "./model/memberOrganization";
+import { membershipOf } from "./model/organizationMembership";
+import { resolveAndExtendSession, resolveSession } from "./model/sessions";
 import { accountShownAs, usernameOf } from "./model/usernames";
 
 /**
@@ -17,23 +18,6 @@ type Role = "owner" | "member";
 
 const NOT_AN_OWNER = "Only an owner of this organization may change its users.";
 const LAST_OWNER = "An organization keeps at least one owner.";
-
-/** What a caller may do: their own membership, in the organization they name. */
-interface Membership {
-  readonly account: Doc<"accounts">;
-  readonly organization: Doc<"organizations">;
-  readonly role: Role;
-}
-
-/** The caller's membership, or a refusal that doesn't say whether the organization exists. */
-async function memberOf(db: DatabaseReader, input: { readonly session: Doc<"sessions"> | null; readonly name: string }): Promise<Membership> {
-  const account = input.session === null ? null : await db.get(input.session.accountId);
-  if (account === null) throw new ConvexError(NOT_SIGNED_IN);
-  const organization = await db.query("organizations").withIndex("by_name", (q) => q.eq("name", input.name)).unique();
-  const membership = organization === null ? null : await membershipOf(db, organization._id, account._id);
-  if (organization === null || membership === null) throw new ConvexError(NOT_A_MEMBER);
-  return { account, organization, role: membership.role };
-}
 
 /** The caller, as an owner, and the membership of the user they name. Extends the session: it is a use. */
 async function ownerChanging(db: DatabaseWriter, input: { readonly sessionToken: string; readonly name: string }): Promise<Membership> {

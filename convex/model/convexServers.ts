@@ -1,5 +1,6 @@
 import { v, type Infer } from "convex/values";
 import {
+  cloudDeploymentNames,
   CONVEX_MANAGEMENT_API_URL,
   createDeployKey,
   findProductionDeployment,
@@ -85,10 +86,10 @@ export async function mintableDeployment(input: { readonly organizationName: str
     return refused(`Jive's Convex team has no project "${input.organizationName}" whose production deployment is the one recorded`);
   }
   const own = await findProject(api, { team, slug: JIVE_SERVER_PROJECT });
-  const ownDeployment = own === undefined ? undefined : await findProductionDeployment(api, { project: own });
+  const ownDeployments = own === undefined ? [] : await cloudDeploymentNames(api, { project: own });
   // Not found means it can't be told apart, so no key.
-  if (ownDeployment === undefined) return refused("this server's own deployment could not be found, so no deployment can be told apart from it");
-  if (deployment.name === ownDeployment.name) return refused("this server's own deployment is no organization's");
+  if (ownDeployments.length === 0) return refused("this server's own deployment could not be found, so no deployment can be told apart from it");
+  if (ownDeployments.includes(deployment.name)) return refused("this server's own deployment is no organization's");
   return { status: "mintable", deployment };
 }
 
