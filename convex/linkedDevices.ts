@@ -9,7 +9,7 @@ import { ACTIVE_WITHIN_MS, deviceWithKey, deviceWithSecret, insertDevice, isReco
 import { OPEN_SIGNATURE_WINDOW_MS, checkInMessage, verifyMachineSignature } from "./model/machineKeys";
 import { nicknameOf } from "./model/machines";
 import { machineKeyNameOf } from "./model/naming";
-import { NOT_SIGNED_IN, resolveAndExtendSession, resolveSession } from "./model/sessions";
+import { NOT_SIGNED_IN, extendLiveSession, resolveAndExtendSession, resolveSession } from "./model/sessions";
 import { sha256Hex } from "./model/tokens";
 import { coarseLocation, deviceEventKind, deviceEventOutcome, deviceKind } from "./schema";
 
@@ -20,7 +20,7 @@ import { coarseLocation, deviceEventKind, deviceEventOutcome, deviceKind } from 
  *
  * A device says what it is with a check-in (`http.ts`), which carries the address it came from: a phone's app or a
  * browser names itself by a secret only it holds, a computer's `jive-daemon` by a signature of its machine key. Nothing a
- * check-in says lets anyone in, makes a device trusted or keeps a session alive.
+ * check-in says lets anyone in or makes a device trusted. A computer can sign a foreground renewal request.
  */
 
 const NO_SUCH_DEVICE = "That device is not one of this account's devices.";
@@ -269,19 +269,20 @@ export const checkInWithKey = internalAction({
     machine: v.object({ publicKey: v.string(), osName: v.string(), keyStorage: v.string() }),
     signedAt: v.number(),
     signature: v.string(),
+    renew: v.optional(v.literal(true)),
     ipAddress: v.optional(v.string()),
   },
   returns: outcome,
-  handler: async (ctx, { sessionToken, machine, signedAt, signature, ipAddress }): Promise<Outcome> => {
+  handler: async (ctx, { sessionToken, machine, signedAt, signature, renew, ipAddress }): Promise<Outcome> => {
     if (Math.abs(Date.now() - signedAt) > OPEN_SIGNATURE_WINDOW_MS) return { status: "refused", reason: "the machine's clock is more than 5 minutes from Jive's" };
-    const message = checkInMessage({ ...machine, signedAt, sessionTokenHash: await sha256Hex(sessionToken) });
+    const message = checkInMessage({ ...machine, signedAt, sessionTokenHash: await sha256Hex(sessionToken), renew });
     if (!await verifyMachineSignature({ publicKey: machine.publicKey, message, signature })) {
       return { status: "refused", reason: "the check-in was not signed by the machine key it names" };
     }
     const where = await placeOf(ctx, { sessionToken, ipAddress });
     if (where === null) return NO_LIVE_SESSION;
     const device = { kind: "computer" as const, publicKey: machine.publicKey, keyStorage: machine.keyStorage.slice(0, 40), osName: trimmedName(machine.osName) };
-    return await ctx.runMutation(internal.linkedDevices.checkIn, { sessionToken, device, ...where });
+    return await ctx.runMutation(internal.linkedDevices.checkIn, { sessionToken, device, ...where, ...(renew === true ? { renew } : {}) });
   },
 });
 
@@ -320,12 +321,12 @@ export const lastSeenBySession = internalQuery({
  * Records what a device reported on the session's device. A session whose device nothing identifies yet becomes the
  * reported one, joining the device the account already knows by that key or secret. A session whose device is identified
  * stays with it: the same key or secret updates it, and another is refused, so a copied token can't move to, rename or
- * hide in another device. It never trusts a device or extends the session.
+ * hide in another device. Only a proved foreground computer check-in renews its live session.
  */
 export const checkIn = internalMutation({
-  args: { sessionToken: v.string(), device: identity, ipAddress: v.optional(v.string()), location: v.optional(coarseLocation) },
+  args: { sessionToken: v.string(), device: identity, ipAddress: v.optional(v.string()), location: v.optional(coarseLocation), renew: v.optional(v.literal(true)) },
   returns: outcome,
-  handler: async (ctx, { sessionToken, device, ipAddress, location }): Promise<Outcome> => {
+  handler: async (ctx, { sessionToken, device, ipAddress, location, renew }): Promise<Outcome> => {
     const session = await resolveSession(ctx.db, sessionToken);
     if (session === null) return NO_LIVE_SESSION;
     const { accountId } = session;
@@ -365,6 +366,7 @@ export const checkIn = internalMutation({
     if (device.kind === "phone" && device.expoPushToken !== undefined) {
       await takeApproval(ctx.db, { accountId, deviceId, expoPushToken: device.expoPushToken });
     }
+    if (device.kind === "computer" && renew === true) await extendLiveSession(ctx.db, session);
     return { status: "recorded" };
   },
 });

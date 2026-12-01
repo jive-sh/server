@@ -121,11 +121,13 @@ async function computerCheckIn(input: {
   readonly signedAt?: number;
   readonly signedFor?: string;
   readonly signedName?: string;
+  readonly renew?: true;
+  readonly unsignedRenewal?: boolean;
 }) {
   const machine = { publicKey: input.key.publicKey, osName: input.osName ?? "agenticloud", keyStorage: "file" };
   const signedAt = input.signedAt ?? Date.now();
-  const message = checkInMessage({ ...machine, osName: input.signedName ?? machine.osName, signedAt, sessionTokenHash: await sha256Hex(input.signedFor ?? input.sessionToken) });
-  return (await post({ path: "/computer-check-in", body: { sessionToken: input.sessionToken, machine, signedAt, signature: await (input.signer ?? input.key).sign(message) } })).body;
+  const message = checkInMessage({ ...machine, osName: input.signedName ?? machine.osName, signedAt, sessionTokenHash: await sha256Hex(input.signedFor ?? input.sessionToken), ...(input.unsignedRenewal || input.renew === undefined ? {} : { renew: input.renew }) });
+  return (await post({ path: "/computer-check-in", body: { sessionToken: input.sessionToken, machine, signedAt, signature: await (input.signer ?? input.key).sign(message), ...(input.renew === true ? { renew: true } : {}) } })).body;
 }
 
 async function openForMachine(input: { readonly key: MachineKey; readonly previousSessionToken: string; readonly programs?: ReadonlyArray<string> }) {
@@ -380,9 +382,13 @@ describe("a computer", () => {
     expect(await computerCheckIn({ sessionToken, key, signer: await createMachineKey() })).toEqual(unsigned);
     expect(await computerCheckIn({ sessionToken, key, signedFor: account.sessionToken })).toEqual(unsigned);
     expect(await computerCheckIn({ sessionToken, key, signedName: "another name" })).toEqual(unsigned);
+    expect(await computerCheckIn({ sessionToken, key, renew: true, unsignedRenewal: true })).toEqual(unsigned);
     expect(await computerCheckIn({ sessionToken, key, signedAt: Date.now() - 10 * 60_000 })).toEqual({ status: "refused", reason: "the machine's clock is more than 5 minutes from Jive's" });
     expect((await computerCheckIn({ sessionToken: "jive_unknown", key })).reason).toContain("no live session");
     expect(await thisDevice(sessionToken)).not.toHaveProperty("name");
+    const baseline = (await client.query(api.accounts.me, { sessionToken }))!.sessionExpiresAt;
+    expect(await computerCheckIn({ sessionToken, key, renew: true })).toEqual({ status: "recorded" });
+    expect((await client.query(api.accounts.me, { sessionToken }))!.sessionExpiresAt).toBeGreaterThan(baseline);
     // Once one key named it, another key can't.
     await computerCheckIn({ sessionToken, key });
     expect(await computerCheckIn({ sessionToken, key: await createMachineKey(), osName: "Thief" })).toEqual({ status: "refused", reason: "that session belongs to another device" });

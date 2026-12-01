@@ -57,12 +57,17 @@ export async function resolveSession(db: DatabaseReader, sessionToken: string): 
 
 /**
  * `resolveSession` for a call that acts with the session, which is a use: its expiry moves to `SESSION_MS` after now.
- * Every mutation, and every action through one, that acts for a person starts here. A query cannot write, so a
- * query only checks the session (`resolveSession`) and leaves its expiry where it is.
+ * Queries cannot write. A foreground client calls sessions:renew to account for time spent reading.
+ * Presence checks and background work use resolveSession without moving the expiry.
  */
 export async function resolveAndExtendSession(db: DatabaseWriter, sessionToken: string): Promise<Doc<"sessions"> | null> {
   const session = await resolveSession(db, sessionToken);
   if (session === null) return null;
+  return extendLiveSession(db, session);
+}
+
+/** Call after resolving the live session and checking any device proof in this transaction. */
+export async function extendLiveSession(db: DatabaseWriter, session: Doc<"sessions">): Promise<Doc<"sessions">> {
   const expiresAt = Date.now() + SESSION_MS;
   await db.patch(session._id, { expiresAt });
   return { ...session, expiresAt };

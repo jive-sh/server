@@ -662,6 +662,12 @@ export declare const api: {
     >;
   };
   sessions: {
+    renew: FunctionReference<
+      "mutation",
+      "public",
+      { sessionToken: string },
+      null | { sessionExpiresAt: number; username: string }
+    >;
     signOut: FunctionReference<
       "mutation",
       "public",
@@ -1090,6 +1096,7 @@ export declare const internal: {
           longitude: number;
           region?: string;
         };
+        renew?: true;
         sessionToken: string;
       },
       { status: "recorded" } | { reason: string; status: "refused" }
@@ -1100,6 +1107,7 @@ export declare const internal: {
       {
         ipAddress?: string;
         machine: { keyStorage: string; osName: string; publicKey: string };
+        renew?: true;
         sessionToken: string;
         signature: string;
         signedAt: number;

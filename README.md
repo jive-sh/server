@@ -35,6 +35,11 @@ the each use you talked about extends the expiry to a day after that moment of u
 every mutation or action that acts with it moves its end to a day after that call: each `ssh:sign` (every commit
 signature, push and SSH login through jive's agent), `auth:addPasskeyOptions`, `auth:addPasskey`, the `keychain:*` calls
 and `approvalDevices:enable` and `:disable`. They start with `resolveAndExtendSession` (`convex/model/sessions.ts`).
+Foreground clients call `sessions:renew` on opening and returning to view. While visible, they coalesce renewals
+triggered by signed-in reads to at most once every five minutes. Presence checks, background queries, and push
+handling leave the expiry alone. A foreground `jive whoami` renews the computer session. The daemon's periodic
+presence check-ins continue to leave the expiry alone. Pipeline session lifetimes are independent.
+
 Queries (`ssh:publicKey`, `accounts:me`, `approvalDevices:list`) cannot write in Convex, so they check the session
 without moving its end. There is no upper limit: a session used at least once a day never ends, until it is signed
 out. The end a client got at sign-in goes stale with the first use, so `accounts:me` returns the current one as
@@ -61,6 +66,7 @@ its account and passkey.
 | `keychain:phoneLinkChallenge`, `keychain:openPhoneLink` | actions | Open a phone link, once an existing passkey answered an assertion for it: an approved request whose session may add one passkey |
 | `keychain:removePasskeyChallenge`, `keychain:removePasskey` | actions | Remove a passkey, once another of the account's answered an assertion for it |
 | `accounts:me` | query | The session's account and passkeys, and when the session ends (`sessionExpiresAt`), or null |
+| `sessions:renew` | mutation | Extend a live account session to 24 hours from foreground use. Returns `{ username, sessionExpiresAt }` or null for a signed-out session |
 | `accounts:setUsername` | mutation | Set what the account is shown as: 3 to 32 letters, digits and inner hyphens, unique ignoring case. A name an account had stays its own |
 | `accounts:gitIdentity` | query | Read the signed-in account's Git commit identity, returning gitUsername and gitEmail as strings or null |
 | `accounts:setGitIdentity` | mutation | Update either Git commit identity field. Omit a field to keep it, or set it to null or a blank string to clear it. Returns both fields |

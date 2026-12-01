@@ -1,0 +1,100 @@
+import { expect, setSystemTime, test } from "bun:test";
+import { convexTest } from "convex-test";
+import { api, internal } from "../convex/_generated/api";
+import { SESSION_MS } from "../convex/model/sessions";
+import { sha256Hex } from "../convex/model/tokens";
+import schema from "../convex/schema";
+
+const modules = {
+  "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
+  "../convex/linkedDevices.ts": () => import("../convex/linkedDevices"),
+  "../convex/accounts.ts": () => import("../convex/accounts"),
+  "../convex/sessions.ts": () => import("../convex/sessions"),
+};
+
+const T0 = Date.UTC(2026, 11, 1);
+const hour = 60 * 60 * 1000;
+const args = { sessionToken: "person" };
+const computer = { kind: "computer", publicKey: "machine-key", osName: "Desk", keyStorage: "file" } as const;
+
+async function fixture() {
+  const t = convexTest(schema, modules);
+  const sessionId = await t.run(async ({ db }) => {
+    const accountId = await db.insert("accounts", { username: "viewer", webAuthnUserId: "viewer", createdAt: T0 });
+    return db.insert("sessions", { accountId, tokenHash: await sha256Hex(args.sessionToken), origin: "browser", createdAt: T0, expiresAt: T0 + SESSION_MS });
+  });
+  return { t, session: () => t.run(({ db }) => db.get(sessionId)) };
+}
+
+test("a person who only reads and opens daily stays signed in", async () => {
+  setSystemTime(T0);
+  try {
+    const { t } = await fixture();
+    const opened = await t.mutation(api.sessions.renew, args);
+    expect(opened?.username).toBe("viewer");
+    expect(opened?.sessionExpiresAt).toBeGreaterThanOrEqual(T0 + SESSION_MS);
+    for (const elapsed of [6 * hour, 23 * hour, 46 * hour, 69 * hour]) {
+      setSystemTime(T0 + elapsed);
+      expect((await t.query(api.accounts.me, args))?.username).toBe("viewer");
+      const renewed = await t.mutation(api.sessions.renew, args);
+      expect(renewed?.sessionExpiresAt).toBeGreaterThanOrEqual(T0 + elapsed + SESSION_MS);
+      expect(renewed?.sessionExpiresAt).toBeLessThan(T0 + elapsed + SESSION_MS + 1000);
+    }
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("background reads and presence-only check-ins do not keep a session alive", async () => {
+  setSystemTime(T0);
+  try {
+    const { t, session } = await fixture();
+    setSystemTime(T0 + 23 * hour);
+    expect((await t.query(api.accounts.me, args))?.sessionExpiresAt).toBe(T0 + SESSION_MS);
+    expect(await t.mutation(internal.linkedDevices.checkIn, { ...args, device: computer })).toEqual({ status: "recorded" });
+    expect((await session())?.expiresAt).toBe(T0 + SESSION_MS);
+    setSystemTime(T0 + SESSION_MS);
+    expect(await t.query(api.accounts.me, args)).toBeNull();
+    expect(await t.mutation(api.sessions.renew, args)).toBeNull();
+    expect(await t.mutation(internal.linkedDevices.checkIn, { ...args, device: computer, renew: true })).toMatchObject({ status: "refused" });
+    expect((await session())?.expiresAt).toBe(T0 + SESSION_MS);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a foreground computer check-in renews only its live session, and sign-out cannot be reversed", async () => {
+  setSystemTime(T0);
+  try {
+    const { t, session } = await fixture();
+    setSystemTime(T0 + 20 * hour);
+    expect(await t.mutation(internal.linkedDevices.checkIn, { ...args, device: computer, renew: true })).toEqual({ status: "recorded" });
+    const renewed = (await session())?.expiresAt;
+    expect(renewed).toBeGreaterThanOrEqual(T0 + 20 * hour + SESSION_MS);
+    setSystemTime(T0 + 21 * hour);
+    expect(await t.mutation(internal.linkedDevices.checkIn, { ...args, device: { ...computer, publicKey: "another" }, renew: true })).toMatchObject({ status: "refused" });
+    expect((await session())?.expiresAt).toBe(renewed);
+    await t.mutation(api.sessions.signOut, args);
+    const revoked = await session();
+    expect(revoked?.revokedAt).toBeGreaterThanOrEqual(T0 + 21 * hour);
+    expect(await t.mutation(api.sessions.renew, args)).toBeNull();
+    expect(await t.mutation(internal.linkedDevices.checkIn, { ...args, device: computer, renew: true })).toMatchObject({ status: "refused" });
+    expect(await session()).toEqual(revoked);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a phone check-in cannot renew a session even if the internal call receives a renew flag", async () => {
+  setSystemTime(T0);
+  try {
+    const { t, session } = await fixture();
+    setSystemTime(T0 + 23 * hour);
+    expect(await t.mutation(internal.linkedDevices.checkIn, {
+      ...args, device: { kind: "phone", osName: "Phone", secretHash: "app-secret" }, renew: true,
+    })).toEqual({ status: "recorded" });
+    expect((await session())?.expiresAt).toBe(T0 + SESSION_MS);
+  } finally {
+    setSystemTime();
+  }
+});
