@@ -7,8 +7,8 @@ import { publicConvexServer, publicConvexServerOf } from "./convexServers";
 /**
  * The outside systems an organization can be connected to, whether it is, and the resources Jive holds under each
  * (`organizations:connectors`). Only what is recorded: no credential, and GitHub and npm are asked nothing.
- * - `github`: not connected, since no GitHub connector is installed here yet. `account` is the GitHub account the
- *   organization's repositories come from, and its resources are those repositories.
+ * - `github`: connected when the organization can use a GitHub sign-in. The account is the connected login when
+ *   available, or the organization's bound GitHub login. Its resources are the recorded repositories.
  * - `npm`: connected once Jive holds an npm token for the organization, whether or not npm still accepts it. Its
  *   resources are the packages Jive made ready to publish from one of those repositories.
  * - `convex`: connected once the organization has its Convex server, its one resource.

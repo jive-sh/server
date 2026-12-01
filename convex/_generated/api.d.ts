@@ -109,6 +109,27 @@ export declare const api: {
       { requestId: string; token: string },
       null
     >;
+    connect: FunctionReference<
+      "action",
+      "public",
+      { blob: string; sessionToken: string; system: "github" },
+      | { account: string; previousNotEnded?: string; status: "connected" }
+      | { reason: string; status: "refused" }
+    >;
+    connectable: FunctionReference<
+      "query",
+      "public",
+      { sessionToken: string; system: "github" },
+      { organizations: Array<string> }
+    >;
+    disconnect: FunctionReference<
+      "action",
+      "public",
+      { organizationName: string; sessionToken: string; system: "github" },
+      | { notEnded?: string; status: "disconnected" }
+      | { status: "missing" }
+      | { reason: string; status: "refused" }
+    >;
   };
   connectorCredentials: {
     issue: FunctionReference<
@@ -824,11 +845,31 @@ export declare const internal: {
     >;
   };
   connections: {
+    mayConnect: FunctionReference<
+      "mutation",
+      "internal",
+      { sessionToken: string },
+      | {
+          owner: Id<"accounts">;
+          status: "allowed";
+          uses: Array<{
+            organization: Id<"organizations">;
+            reach: Array<string>;
+          }>;
+        }
+      | { reason: string; status: "refused" }
+    >;
     openNpmConnectionRequest: FunctionReference<
       "action",
       "internal",
       { organizationName: string },
       { deploymentUrl: string; requestId: string }
+    >;
+    ownedOrganization: FunctionReference<
+      "query",
+      "internal",
+      { organizationName: string; sessionToken: string },
+      Id<"organizations"> | null
     >;
     redeemNpmConnectionRequest: FunctionReference<
       "mutation",
@@ -1508,5 +1549,6 @@ export declare const internal: {
 
 export declare const components: {
   packageRegistryNpm: import("jive-resource-connector-package-registry-npm/_generated/component.js").ComponentApi<"packageRegistryNpm">;
+  gitHostGithub: import("jive-connector-git-host-github/_generated/component.js").ComponentApi<"gitHostGithub">;
   accountKeys: import("../components/accountKeys/_generated/component.js").ComponentApi<"accountKeys">;
 };

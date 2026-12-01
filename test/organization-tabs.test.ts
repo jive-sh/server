@@ -18,6 +18,7 @@ const NOT_SIGNED_IN = "The session token opens no live session. Sign in again.";
 
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
+  "../convex/connections.ts": () => import("../convex/connections"),
   "../convex/organizations.ts": () => import("../convex/organizations"),
   "../convex/organizationMemberships.ts": () => import("../convex/organizationMemberships"),
 };
@@ -127,6 +128,26 @@ describe("who may read them", () => {
 });
 
 describe("connectors", () => {
+  test("GitHub sign-in lists owned organizations and refuses unauthorized or token requests before exchange", async () => {
+    const { t, b, owner } = await fixture();
+    const requests = serve(() => new Response("unexpected exchange", { status: 500 }));
+    const system = "github" as const;
+    const connectable = (sessionToken: string) => t.query(api.connections.connectable, { sessionToken, system });
+    const connect = (sessionToken: string, blob: string) => t.action(api.connections.connect, { sessionToken, system, blob });
+
+    expect(await connectable("owner")).toEqual({ organizations: ["org-a"] });
+    expect(await connectable("member")).toEqual({ organizations: [] });
+    expect(await connectable("nobody")).toEqual({ organizations: [] });
+    await t.run((ctx) => ctx.db.insert("organizationMemberships", { organizationId: b, accountId: owner, role: "owner" }));
+    expect(await connectable("owner")).toEqual({ organizations: ["org-a", "org-b"] });
+
+    const code = JSON.stringify({ code: "fixture", codeVerifier: "v".repeat(43), redirectUri: "http://127.0.0.1:51739/callback" });
+    expect(await connect("nobody", code)).toEqual({ status: "refused", reason: NOT_SIGNED_IN });
+    expect(await connect("member", code)).toMatchObject({ status: "refused" });
+    expect(await connect("owner", "fixture-token")).toEqual({ status: "refused", reason: "Only a system's one-time code can be connected." });
+    expect(requests).toEqual([]);
+  });
+
   test("a member reads the three in order, with the organization's own repositories, packages and server", async () => {
     const { t, a, repository, foreign } = await fixture();
     await inComponent(t)("packageRegistryNpm", async (ctx) => {
