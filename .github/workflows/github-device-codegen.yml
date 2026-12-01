@@ -1,0 +1,40 @@
+name: Generate server GitHub device API
+
+on:
+  push:
+    branches: [verify/github-app-sign-in-20261201]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CONVEX_AGENT_MODE: anonymous
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Generate API against an anonymous fixture
+        run: |
+          bunx convex init
+          bun -e '
+            const env = await Bun.file(".env.local").text();
+            if (!/^CONVEX_DEPLOYMENT=anonymous:/m.test(env) || !/^CONVEX_URL=http:\/\/127\.0\.0\.1:/m.test(env)) {
+              throw new Error("Expected the runner’s anonymous loopback deployment");
+            }
+            const {publicKey} = await crypto.subtle.generateKey(
+              {name:"RSASSA-PKCS1-v1_5",modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:"SHA-256"}, true, ["sign","verify"]);
+            const key = await crypto.subtle.exportKey("jwk", publicKey);
+            const jwks = "data:text/plain;charset=utf-8;base64," + Buffer.from(JSON.stringify({keys:[{...key,kid:"ci-fixture",alg:"RS256"}]})).toString("base64");
+            const status = await Bun.spawn(["bunx","convex","env","set","GITHUB_ACTIONS_JWKS",jwks], {stdout:"inherit",stderr:"inherit"}).exited;
+            if (status !== 0) process.exit(status);
+          '
+          bunx convex codegen
+      - uses: actions/upload-artifact@v4
+        with:
+          name: generated-server-api
+          path: convex/_generated
+          if-no-files-found: error
