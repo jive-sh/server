@@ -1,12 +1,17 @@
 import { Effect, Option, Result, Schema, SchemaIssue, pipe } from "effect";
+import { npmBlob } from "jive-connector-package-registry-npm";
 import validateNpmPackageName from "validate-npm-package-name";
 import { components } from "../_generated/api";
 import type { ProvisionResult, ResourceImplementation } from "./resourceKinds";
 
 /**
- * jive-resource-connector-package-registry-npm, the `connector-package-registry` implementation installed here as
- * `packageRegistryNpm`. The organization's npm account comes from `accountKeys`, which holds its sealed token; the
- * connector stores no credential, so it is passed on every call.
+ * The `connector-package-registry` implementation, jive-connector-package-registry-npm, installed here as
+ * `packageRegistryNpm`. Organizations name it by the package it replaced, jive-resource-connector-package-registry-npm:
+ * the name is stored in their rows, and the component's own rows are the ones that package stored.
+ *
+ * The organization's npm account stays in `accountKeys`. Each provisioning connects the component with it again, so the
+ * component never acts with a token the organization has since replaced; `endable` is false, so nothing here ever ends
+ * that token at npm. A repository may ask for any package: which one is its own, the component's binding decides.
  *
  * The caller's repository, workflow and environment are the ones npm's trusted publisher is registered for: a deploy
  * job's own, or the pipeline a person named, which is the one that publishes. Neither is handed the token.
@@ -34,16 +39,25 @@ export const packageRegistryNpm: ResourceImplementation = {
     }
     const account = await ctx.runAction(components.accountKeys.npmConnection.token, { organizationId: caller.organizationId });
     if (account === null) return { status: "refused", reason: `the organization ${organizationName} has not connected an npm account to Jive` };
-    const result = await ctx.runAction(components.packageRegistryNpm.resource.ensureInstance, {
-      instance: { packageName },
-      caller: {
-        codeRepository: { id: caller.codeRepositoryId, owner: caller.repository.owner, name: caller.repository.name },
-        environment: caller.maybeEnvironment.value,
-        workflowFile: caller.workflowFile,
+    const npm = components.packageRegistryNpm;
+    const organization = caller.organizationId;
+    const holder = `repository:${caller.codeRepositoryId}`;
+    const connected = await ctx.runAction(npm.connection.connect, { organization, reach: ["*"], blob: npmBlob({ token: account.token, endable: false }) });
+    if (connected.status === "refused") return { status: "refused", reason: connected.reason };
+    const { connection } = connected;
+    await ctx.runMutation(npm.connection.allow, { connection, organization, holder, grants: [{ resourceType: "package", instance: "*", permission: "publish" }] });
+    const created = await ctx.runAction(npm.packages.create, {
+      connection,
+      caller: { holder, organization },
+      spec: {
+        name: packageName,
+        access: "public",
+        publishers: [{ repository: { owner: caller.repository.owner, name: caller.repository.name }, workflowFile: caller.workflowFile, environment: caller.maybeEnvironment.value }],
       },
-      account,
     });
-    // The public `personNeeded` is the page a person opens; where npm hands the answer to a program (`resultUrl`) stays here.
-    return result.status === "personNeeded" ? { status: "personNeeded", reason: result.reason, url: result.url } : result;
+    if (created.status !== "ready") return created;
+    const instanceId = await ctx.runQuery(npm.resource.instanceId, { packageName });
+    if (instanceId === null) throw new Error(`${packageName} was provisioned and has no row`);
+    return { status: "ready", instanceId, instance: { packageName } };
   },
 };

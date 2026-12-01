@@ -72,6 +72,7 @@ let otherSigningKey: CryptoKey;
 let registry: ReturnType<typeof Bun.serve>;
 let devServer: DevServer | undefined;
 let convexUrl: string;
+let holdPublisherResponseFor: string | undefined;
 
 async function idToken(claims: Record<string, unknown>, key = signingKey): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
@@ -142,6 +143,7 @@ beforeAll(async () => {
   registry = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
+    idleTimeout: 60,
     async fetch(request) {
       const url = new URL(request.url);
       npm.requests.push(`${request.method} ${url.pathname}`);
@@ -158,6 +160,14 @@ beforeAll(async () => {
       if (trust !== null) {
         if (!authorized) return new Response("no", { status: 401 });
         if (request.method === "GET") return Response.json(npm.trust);
+        if (request.method === "POST" && decodeURIComponent(trust[1]!) === holdPublisherResponseFor) {
+          const [config] = (await request.json()) as Array<any>;
+          npm.trust.push({ id: "accepted-during-timeout", type: config.type, claims: config.claims });
+          npm.trustRequests += 1;
+          holdPublisherResponseFor = undefined;
+          await Bun.sleep(35_000);
+          return Response.json([config]);
+        }
         if (otp === null) return challenge();
         if (request.method === "DELETE") {
           npm.trust = npm.trust.filter((config) => config.id !== decodeURIComponent(trust[2]!));
@@ -404,11 +414,37 @@ describe("provisioning", () => {
   }, TIMEOUT);
 
   test("another deploy job's claim answers inProgress, and the package provisions once it is released", async () => {
-    await convex(["run", "--component", "packageRegistryNpm", "resource:claim", JSON.stringify({ packageName: PACKAGE, holder: "another-job" })]);
+    await convex(["run", "--component", "packageRegistryNpm", "resource:claim", JSON.stringify({ packageName: PACKAGE, holder: "another-job", expiresInMs: 60_000 })]);
     expect((await provision(await signedIn({}))).body.value).toEqual({ status: "inProgress", retryAfterSeconds: 10 });
     expect(await packagesProvision(await signedIn({}))).toMatchObject({ body: { value: { status: "inProgress" } } });
     await convex(["run", "--component", "packageRegistryNpm", "resource:release", JSON.stringify({ packageName: PACKAGE, holder: "another-job" })]);
     expect(await provision(await signedIn({}))).toMatchObject({ body: { value: { status: "ready" } } });
+  }, TIMEOUT);
+
+  test("a timed-out registration can be reconciled by the same repository", async () => {
+    const name = PACKAGE + "-retry";
+    const previousTrust = npm.trust;
+    const previousRequests = npm.trustRequests;
+    npm.packages.set(name, { maintainers: ["jive-test-account"], publishedBy: [] });
+    npm.trust = [];
+    holdPublisherResponseFor = name;
+    try {
+      const session = await signedIn({});
+      const input = { instance: { packageName: name } };
+      expect(await provision(session, input)).toMatchObject({
+        httpStatus: 200,
+        body: { status: "success", value: { status: "refused", reason: expect.stringContaining("took too long") } },
+      });
+      expect(npm.trustRequests).toBe(previousRequests + 1);
+      expect(await provision(session, input)).toMatchObject({
+        body: { status: "success", value: { status: "ready", instance: { packageName: name } } },
+      });
+      expect(npm.trustRequests).toBe(previousRequests + 1);
+    } finally {
+      holdPublisherResponseFor = undefined;
+      npm.trust = previousTrust;
+      npm.trustRequests = previousRequests;
+    }
   }, TIMEOUT);
 
   test("another repository asking for the same package name is refused", async () => {
