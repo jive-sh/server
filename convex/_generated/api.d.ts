@@ -1508,5 +1508,6 @@ export declare const internal: {
 
 export declare const components: {
   packageRegistryNpm: import("jive-resource-connector-package-registry-npm/_generated/component.js").ComponentApi<"packageRegistryNpm">;
+  npmConnector: import("jive-connector-package-registry-npm/_generated/component.js").ComponentApi<"npmConnector">;
   accountKeys: import("../components/accountKeys/_generated/component.js").ComponentApi<"accountKeys">;
 };
