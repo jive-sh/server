@@ -28,11 +28,19 @@ const checkWorkerGrant = makeFunctionReference<"query", { organization: "jive-sh
 
 export const workerAuthority = internalQuery({
   args: workerGrantArgs,
+  returns: v.union(v.null(), v.object({
+    account: v.id("accounts"), deployment: v.string(), device: v.id("linkedDevices"), deviceName: v.string(),
+    organizationId: v.id("organizations"), sessionExpiresAt: v.number(),
+  })),
   handler: (ctx, input) => workerGrantAuthority(ctx.db, input),
 });
 
 export const workerPublicKeys = internalQuery({
   args: {},
+  returns: v.array(v.object({
+    alg: v.literal("ES256"), crv: v.literal("P-256"), kid: v.string(), kty: v.literal("EC"),
+    use: v.literal("sig"), x: v.string(), y: v.string(),
+  })),
   handler: async (ctx) => {
     const organization = await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "jive-sh")).unique();
     if (organization?.convexServer?.hosting !== "managed") return [];
