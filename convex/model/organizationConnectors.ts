@@ -7,8 +7,8 @@ import { publicConvexServer, publicConvexServerOf } from "./convexServers";
 /**
  * The outside systems an organization can be connected to, whether it is, and the resources Jive holds under each
  * (`organizations:connectors`). Only what is recorded: no credential, and GitHub and npm are asked nothing.
- * - `github`: not connected, since no GitHub connector is installed here yet. `account` is the GitHub account the
- *   organization's repositories come from, and its resources are those repositories.
+ * - `github`: connected when the organization can use a GitHub sign-in. The account is the connected login when
+ *   available, or the organization's bound GitHub login. Its resources are the recorded repositories.
  * - `npm`: connected once Jive holds an npm token for the organization, whether or not npm still accepts it. Its
  *   resources are the packages Jive made ready to publish from one of those repositories.
  * - `convex`: connected once the organization has its Convex server, its one resource.
@@ -35,12 +35,18 @@ export async function readConnectors(ctx: QueryCtx, organization: Doc<"organizat
   const named = new Map<string, Infer<typeof codeRepository>>(repositories.map(({ _id, owner, name }) => [_id, { owner, name }]));
   const { hasToken } = await ctx.runQuery(components.accountKeys.npmConnection.status, { organizationId: organization._id });
   const packages = await ctx.runQuery(components.packageRegistryNpm.resource.packagesOfCodeRepositories, { codeRepositoryIds: [...named.keys()] });
+  const github = await ctx.runQuery(components.gitHostGithub.connection.ofOrganization, { organization: organization._id });
+  const githubStatus = github.status === "connected"
+    ? await ctx.runQuery(components.gitHostGithub.connection.status, { connection: github.connection, organization: organization._id })
+    : github;
   const server = organization.convexServer;
   return [
     {
       kind: "github",
-      state: "notConnected",
-      ...(organization.githubOwner === undefined ? {} : { account: organization.githubOwner.login }),
+      state: githubStatus.status === "connected" ? "connected" : "notConnected",
+      ...(githubStatus.status === "connected"
+        ? { account: githubStatus.account.name }
+        : organization.githubOwner === undefined ? {} : { account: organization.githubOwner.login }),
       resources: { repositories: [...named.values()].sort((left, right) => byName(`${left.owner}/${left.name}`, `${right.owner}/${right.name}`)) },
     },
     {

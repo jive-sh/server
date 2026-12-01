@@ -1,5 +1,6 @@
 import { defineApp } from "convex/server";
 import { v } from "convex/values";
+import gitHostGithub from "jive-connector-git-host-github/convex.config.js";
 import npmConnector from "jive-connector-package-registry-npm/convex.config.js";
 import accountKeys from "./components/accountKeys/convex.config.js";
 
@@ -14,6 +15,7 @@ const app = defineApp({
 app.use(npmConnector, { name: "packageRegistryNpm", env: { NPM_REGISTRY_URL: app.env.NPM_REGISTRY_URL, CONNECTION_KEY: app.env.CONNECTION_KEY } });
 // Keep the side-by-side mount while the provisioning switch settles.
 app.use(npmConnector, { name: "npmConnector", env: { NPM_REGISTRY_URL: app.env.NPM_REGISTRY_URL, CONNECTION_KEY: app.env.CONNECTION_KEY } });
+app.use(gitHostGithub, { env: { CONNECTION_KEY: app.env.CONNECTION_KEY } });
 app.use(accountKeys, { env: { CONNECTION_KEY: app.env.CONNECTION_KEY } });
 
 export default app;
