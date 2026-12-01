@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { Effect } from 'effect';
 import { fromBase64Url } from '../convex/model/tokens';
-import { signWorkerToken } from '../convex/model/worker-signing-key';
+import { signWorkerToken } from '../convex/model/workerSigningKey';
 import { workerSigningFixture } from './worker-signing-fixture';
 
 test('worker tokens are scoped to their organization, purpose and ten-minute lifetime', async () => {

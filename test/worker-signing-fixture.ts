@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import { seal, type ConnectionKey } from "../convex/model/sealing";
 import { toBase64Url } from "../convex/model/tokens";
-import type { WorkerSigningKey } from "../convex/model/worker-signing-key";
+import type { WorkerSigningKey } from "../convex/model/workerSigningKey";
 
 export async function workerSigningFixture(organization: string, sealingKey: ConnectionKey): Promise<WorkerSigningKey> {
   const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);

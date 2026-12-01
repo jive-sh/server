@@ -15,9 +15,9 @@ import { accountOfSession, mayCreateOrganizations, maySeedAdopt, NOT_THE_OWNER, 
 import { REGISTRATIONS } from "./model/registrations";
 import { NOT_SIGNED_IN, resolveSession } from "./model/sessions";
 import { initializeOwnerMembership, membershipOf, NOT_A_MEMBER, organizationsForMember } from "./model/organizationMembership";
-import { workerGrantAuthority } from "./model/worker-grants";
+import { workerGrantAuthority } from "./model/workerGrants";
 import { parseConnectionKey } from "./model/sealing";
-import { signWorkerToken } from "./model/worker-signing-key";
+import { signWorkerToken } from "./model/workerSigningKey";
 
 const workerGrantArgs = {
   organization: v.literal("jive-sh"), purpose: v.union(v.literal("work"), v.literal("intake")),

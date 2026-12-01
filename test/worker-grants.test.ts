@@ -6,7 +6,7 @@ import { v } from "convex/values";
 import schema from "../convex/schema";
 import accountKeysSchema from "../convex/components/accountKeys/schema";
 import { mutation } from "../convex/components/accountKeys/_generated/server";
-import { workerRequestMessage } from "../convex/model/worker-grants";
+import { workerRequestMessage } from "../convex/model/workerGrants";
 import { fromBase64Url, sha256Hex, toBase64Url } from "../convex/model/tokens";
 import { workerSigningFixture } from "./worker-signing-fixture";
 
