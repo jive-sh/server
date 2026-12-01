@@ -40,6 +40,8 @@ const npm = {
   trust: [] as Array<{ id: string; type: string; claims: any }>,
   trustRequests: 0,
   oneTimePasswords: [] as Array<string>,
+  /** Every request the registry was sent, as `GET /path`. */
+  requests: [] as Array<string>,
 };
 
 /** Convex's Management API as the fake serves it: Jive's team and its token, its projects, deployments and minted keys. */
@@ -136,6 +138,7 @@ beforeAll(async () => {
     port: 0,
     async fetch(request) {
       const url = new URL(request.url);
+      npm.requests.push(`${request.method} ${url.pathname}`);
       const authorized = request.headers.get("authorization") === `Bearer ${NPM_TOKEN}`;
       const otp = request.headers.get("npm-otp");
       if (otp !== null) npm.oneTimePasswords.push(otp);
@@ -380,6 +383,41 @@ describe("provisioning", () => {
     expect((await provision(await signedIn({ repository_id: "900003", repository: "chaine-dance/impostor" }))).body.value)
       .toEqual({ status: "refused", reason: `${PACKAGE} is provisioned for another code repository` });
   }, TIMEOUT);
+
+  describe("a name npm gives no new package, which npm's URLs would read as the package another repository is bound to", () => {
+    /** Each reaches PACKAGE's URL, or a package npm would keep apart from it only by its capitals. */
+    const names = [
+      "@chaine.dance/x/../@chaine.dance%2fjive-test-package",
+      "@chaine.dance/x/%2e%2e/@chaine.dance%2fjive-test-package",
+      "@chaine.dance/x\\..\\@chaine.dance%2fjive-test-package",
+      "@chaine.dance%2fjive-test-package",
+      "@chaine.dance\\jive-test-package",
+      "@chaine.dance/jive-test-package?x",
+      "@chaine.dance/jive-test-package#x",
+      "@chaine.dance/jive-test\t-package",
+      "@chaine.dance/Jive-Test-Package",
+    ];
+    const refusedFor = (name: string) => ({ status: "refused", reason: `${JSON.stringify(name)} isn't a name npm gives a new package` });
+    /** What the connector keeps: every package's row and every claim on one. */
+    const kept = async () => await Promise.all(["packages", "provisioningClaims"].map((table) =>
+      convex(["run", "--component", "packageRegistryNpm", "--inline-query", `return await ctx.db.query("${table}").collect()`])));
+
+    test.each([
+      { caller: "provision", call: async (sessionToken: string, packageName: string) => (await provision(sessionToken, { instance: { packageName } })).body.value },
+      { caller: "packages:provision", call: async (sessionToken: string, packageName: string) => (await callAction("packages:provision", { sessionToken, registry: "npm", packageName })).body.value },
+    ])("is refused by $caller before npm is asked or anything is stored", async ({ call }) => {
+      const sessionToken = await signedIn({ repository_id: "900003", repository: "chaine-dance/impostor" });
+      const before = { kept: await kept(), trust: structuredClone(npm.trust) };
+      npm.requests.length = 0;
+      const answers: Array<{ name: string; answer: unknown; requests: Array<string> }> = [];
+      for (const name of names) {
+        const answer = await call(sessionToken, name);
+        answers.push({ name, answer, requests: npm.requests.splice(0) });
+      }
+      expect(answers).toEqual(names.map((name) => ({ name, answer: refusedFor(name), requests: [] })));
+      expect({ kept: await kept(), trust: npm.trust }).toEqual(before);
+    }, TIMEOUT);
+  });
 
   test("a job on an unprotected branch signs in but may not provision a package", async () => {
     expect((await provision(await signedIn({ ref_protected: "false" }))).body.value)
