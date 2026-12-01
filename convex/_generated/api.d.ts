@@ -21,6 +21,12 @@ import type { GenericId as Id } from "convex/values";
  */
 export declare const api: {
   accounts: {
+    gitIdentity: FunctionReference<
+      "query",
+      "public",
+      { sessionToken: string },
+      { gitEmail: string | null; gitUsername: string | null }
+    >;
     me: FunctionReference<
       "query",
       "public",
@@ -31,6 +37,16 @@ export declare const api: {
         sessionExpiresAt: number;
         username: string;
       }
+    >;
+    setGitIdentity: FunctionReference<
+      "mutation",
+      "public",
+      {
+        gitEmail?: string | null;
+        gitUsername?: string | null;
+        sessionToken: string;
+      },
+      { gitEmail: string | null; gitUsername: string | null }
     >;
     setUsername: FunctionReference<
       "mutation",

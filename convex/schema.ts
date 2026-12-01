@@ -55,6 +55,8 @@ export default defineSchema({
   accounts: defineTable({
     username: v.string(),
     chosenUsername: v.optional(v.string()),
+    gitUsername: v.optional(v.string()),
+    gitEmail: v.optional(v.string()),
     webAuthnUserId: v.string(),
     createdAt: v.number(),
   }).index("by_username", ["username"]),

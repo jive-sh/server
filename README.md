@@ -62,6 +62,8 @@ its account and passkey.
 | `keychain:removePasskeyChallenge`, `keychain:removePasskey` | actions | Remove a passkey, once another of the account's answered an assertion for it |
 | `accounts:me` | query | The session's account and passkeys, and when the session ends (`sessionExpiresAt`), or null |
 | `accounts:setUsername` | mutation | Set what the account is shown as: 3 to 32 letters, digits and inner hyphens, unique ignoring case. A name an account had stays its own |
+| `accounts:gitIdentity` | query | Read the signed-in account's Git commit identity, returning gitUsername and gitEmail as strings or null |
+| `accounts:setGitIdentity` | mutation | Update either Git commit identity field. Omit a field to keep it, or set it to null or a blank string to clear it. Returns both fields |
 | `sessions:signOut` | mutation | Signs out the device that presents it: every session it holds |
 | `signInRequests:open`, `:describe`, `:claim`, `:addCaller` | action, query, action, action | Sign a program in (below) |
 | `signInRequests:refuse` | mutation | Refuse a request opened for the caller's account |

@@ -31,6 +31,8 @@ export type DataModel = {
     document: {
       chosenUsername?: string;
       createdAt: number;
+      gitEmail?: string;
+      gitUsername?: string;
       username: string;
       webAuthnUserId: string;
       _id: Id<"accounts">;
@@ -41,6 +43,8 @@ export type DataModel = {
       | "_id"
       | "chosenUsername"
       | "createdAt"
+      | "gitEmail"
+      | "gitUsername"
       | "username"
       | "webAuthnUserId";
     indexes: {
