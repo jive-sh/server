@@ -666,56 +666,6 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
-  workflowCatalog: {
-    document: {
-      active?: { collectedAt: number; generation: string };
-      attempt?: { generation: string; startedAt: number };
-      lastError?: { at: number; reason: string };
-      _id: Id<"workflowCatalog">;
-      _creationTime: number;
-    };
-    fieldPaths:
-      | "_creationTime"
-      | "_id"
-      | "active"
-      | "active.collectedAt"
-      | "active.generation"
-      | "attempt"
-      | "attempt.generation"
-      | "attempt.startedAt"
-      | "lastError"
-      | "lastError.at"
-      | "lastError.reason";
-    indexes: {
-      by_id: ["_id"];
-      by_creation_time: ["_creationTime"];
-    };
-    searchIndexes: {};
-    vectorIndexes: {};
-  };
-  workflowCatalogPages: {
-    document: {
-      generation: string;
-      workflows: Array<{
-        description: string;
-        name: string;
-        npmUrl: string;
-        publishedAt: number;
-        repositoryUrl: string | null;
-        version: string;
-      }>;
-      _id: Id<"workflowCatalogPages">;
-      _creationTime: number;
-    };
-    fieldPaths: "_creationTime" | "_id" | "generation" | "workflows";
-    indexes: {
-      by_id: ["_id"];
-      by_creation_time: ["_creationTime"];
-      by_generation: ["generation", "_creationTime"];
-    };
-    searchIndexes: {};
-    vectorIndexes: {};
-  };
 };
 
 /**
