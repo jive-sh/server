@@ -349,7 +349,12 @@ export declare const api: {
     add: FunctionReference<
       "mutation",
       "public",
-      { name: string; role: "owner" | "member"; sessionToken: string; username: string },
+      {
+        name: string;
+        role: "owner" | "member";
+        sessionToken: string;
+        username: string;
+      },
       null
     >;
     list: FunctionReference<
@@ -374,7 +379,12 @@ export declare const api: {
     setRole: FunctionReference<
       "mutation",
       "public",
-      { name: string; role: "owner" | "member"; sessionToken: string; username: string },
+      {
+        name: string;
+        role: "owner" | "member";
+        sessionToken: string;
+        username: string;
+      },
       null
     >;
   };
