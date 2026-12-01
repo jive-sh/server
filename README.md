@@ -458,6 +458,10 @@ The token's audience is that organization and it expires at the earlier of ten m
 The server reads the current sealed signing key from `accountKeys`. With no active key it refuses grants and
 `GET /.well-known/jwks.json` returns an empty key set. Populating the key store is a separate operation.
 
+The 0.35.0 issuer release uses the existing production deploy key. Its manifest runs no after-deploy hook,
+declares no environment writes, and leaves the current custom domains in place. The backend checks that the
+key names the configured production deployment before pushing functions.
+
 ## Handing a connector's credential to a pipeline
 
 Alex (2026-11-29): "I think we need to work towards a jive api which venda the right connector tokens to the asking

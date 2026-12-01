@@ -47,7 +47,7 @@
       "runsOnPullRequests": true,
       "runsOn": "ubuntu-latest",
       "requiredSecrets": [
-        "CONVEX_TEAM_ACCESS_TOKEN",
+        "CONVEX_DEPLOY_KEY",
         "NPM_TOKEN"
       ]
     },
@@ -58,42 +58,11 @@
       "region": "aws-us-east-1",
       "environments": {
         "latest": {
-          "environmentVariables": {
-            "WEBSITE_DOMAIN": {
-              "value": "jive.sh"
-            },
-            "GITHUB_ACTIONS_JWKS": {
-              "value": "https://token.actions.githubusercontent.com/.well-known/jwks"
-            },
-            "CONNECTION_KEY": {
-              "generateOnce": {
-                "type": "randomBytes",
-                "bytes": 32,
-                "prefix": "1:"
-              }
-            },
-            "CONVEX_TEAM_ACCESS_TOKEN": {
-              "fromSecret": "CONVEX_TEAM_ACCESS_TOKEN"
-            },
-            "CONVEX_TEAM_ID": {
-              "value": "551884"
-            },
-            "NPM_TOKEN": {
-              "fromSecret": "NPM_TOKEN"
-            }
-          },
-          "customDomains": [
-            {
-              "domain": "api.jive.sh",
-              "destination": "convexCloud",
-              "canonical": true
-            }
-          ]
+          "environmentVariables": {},
+          "customDomains": []
         }
       },
-      "afterDeploy": {
-        "function": "deploys:afterDeploy"
-      },
+      "afterDeploy": null,
       "provisionWithJive": null
     }
   }
