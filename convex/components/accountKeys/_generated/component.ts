@@ -140,4 +140,27 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
     };
+    workerSigningKeys: {
+      active: FunctionReference<
+        "query",
+        "internal",
+        { organizationId: string },
+        null | {
+          keyId: string;
+          keyVersion: number;
+          organization: string;
+          publicKey: {
+            alg: "ES256";
+            crv: "P-256";
+            kid: string;
+            kty: "EC";
+            use: "sig";
+            x: string;
+            y: string;
+          };
+          sealed: string;
+        },
+        Name
+      >;
+    };
   };

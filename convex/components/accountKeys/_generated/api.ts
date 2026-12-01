@@ -123,6 +123,28 @@ export const api: {
       { signature: ArrayBuffer }
     >;
   };
+  workerSigningKeys: {
+    active: FunctionReference<
+      "query",
+      "public",
+      { organizationId: string },
+      null | {
+        keyId: string;
+        keyVersion: number;
+        organization: string;
+        publicKey: {
+          alg: "ES256";
+          crv: "P-256";
+          kid: string;
+          kty: "EC";
+          use: "sig";
+          x: string;
+          y: string;
+        };
+        sealed: string;
+      }
+    >;
+  };
 } = anyApi as any;
 
 /**

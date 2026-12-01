@@ -504,6 +504,18 @@ export declare const api: {
           | { reason: string; status: "unavailable" };
       }>
     >;
+    workerToken: FunctionReference<
+      "action",
+      "public",
+      {
+        organization: "jive-sh";
+        purpose: "work" | "intake";
+        sessionToken: string;
+        signature: string;
+        signedAt: number;
+      },
+      { deployment: string; expiresAt: number; token: string }
+    >;
     workflows: FunctionReference<
       "action",
       "public",
@@ -1263,6 +1275,39 @@ export declare const internal: {
       "internal",
       { organizationName: string },
       boolean
+    >;
+    workerAuthority: FunctionReference<
+      "query",
+      "internal",
+      {
+        organization: "jive-sh";
+        purpose: "work" | "intake";
+        sessionToken: string;
+        signature: string;
+        signedAt: number;
+      },
+      null | {
+        account: Id<"accounts">;
+        deployment: string;
+        device: Id<"linkedDevices">;
+        deviceName: string;
+        organizationId: Id<"organizations">;
+        sessionExpiresAt: number;
+      }
+    >;
+    workerPublicKeys: FunctionReference<
+      "query",
+      "internal",
+      {},
+      Array<{
+        alg: "ES256";
+        crv: "P-256";
+        kid: string;
+        kty: "EC";
+        use: "sig";
+        x: string;
+        y: string;
+      }>
     >;
   };
   pipelineSessions: {

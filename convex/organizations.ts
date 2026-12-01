@@ -1,5 +1,6 @@
 import { ConvexError, v, type Infer } from "convex/values";
-import { Option } from "effect";
+import { Effect, Option } from "effect";
+import { makeFunctionReference } from "convex/server";
 import { components, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, query, type DatabaseReader } from "./_generated/server";
@@ -14,6 +15,57 @@ import { accountOfSession, mayCreateOrganizations, maySeedAdopt, NOT_THE_OWNER, 
 import { REGISTRATIONS } from "./model/registrations";
 import { NOT_SIGNED_IN, resolveSession } from "./model/sessions";
 import { initializeOwnerMembership, membershipOf, NOT_A_MEMBER, organizationsForMember } from "./model/organizationMembership";
+import { workerGrantAuthority } from "./model/worker-grants";
+import { parseConnectionKey } from "./model/sealing";
+import { signWorkerToken } from "./model/worker-signing-key";
+
+const workerGrantArgs = {
+  organization: v.literal("jive-sh"), purpose: v.union(v.literal("work"), v.literal("intake")),
+  sessionToken: v.string(), signedAt: v.number(), signature: v.string(),
+};
+type GrantAuthority = Awaited<ReturnType<typeof workerGrantAuthority>>;
+const checkWorkerGrant = makeFunctionReference<"query", { organization: "jive-sh"; purpose: "work" | "intake"; sessionToken: string; signedAt: number; signature: string }, GrantAuthority>("organizations:workerAuthority");
+
+export const workerAuthority = internalQuery({
+  args: workerGrantArgs,
+  handler: (ctx, input) => workerGrantAuthority(ctx.db, input),
+});
+
+export const workerPublicKeys = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const organization = await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "jive-sh")).unique();
+    if (organization?.convexServer?.hosting !== "managed") return [];
+    const key = await ctx.runQuery(components.accountKeys.workerSigningKeys.active, { organizationId: organization._id });
+    return key === null || key.organization !== organization.name ? [] : [key.publicKey];
+  },
+});
+
+export const workerToken = action({
+  args: workerGrantArgs,
+  returns: v.object({ deployment: v.string(), token: v.string(), expiresAt: v.number() }),
+  handler: async (ctx, input): Promise<{ deployment: string; token: string; expiresAt: number }> => {
+    const refused = () => new ConvexError("Worker grant is unavailable.");
+    const authority = await ctx.runQuery(checkWorkerGrant, input);
+    if (authority === null) throw refused();
+    const keyRef = components.accountKeys.workerSigningKeys.active;
+    const keyArgs = { organizationId: authority.organizationId };
+    const activeKey = await ctx.runQuery(keyRef, keyArgs);
+    if (activeKey === null) throw refused();
+    const result = await Effect.runPromise(Effect.result(Effect.gen(function* () {
+      const sealingKey = yield* parseConnectionKey(process.env.CONNECTION_KEY);
+      return yield* signWorkerToken({ ...authority, activeKey, sealingKey, organization: input.organization, purpose: input.purpose, now: Date.now() });
+    })));
+    if (result._tag === "Failure") throw refused();
+    const latest = await ctx.runQuery(checkWorkerGrant, input);
+    const latestKey = await ctx.runQuery(keyRef, keyArgs);
+    if (latest === null || latest.account !== authority.account || latest.device !== authority.device
+      || latest.organizationId !== authority.organizationId || latest.deployment !== authority.deployment
+      || result.success.expiresAt > latest.sessionExpiresAt
+      || latestKey?.keyId !== activeKey.keyId || latestKey.sealed !== activeKey.sealed) throw refused();
+    return { deployment: authority.deployment, ...result.success };
+  },
+});
 
 /**
  * The organizations this account belongs to, from explicit membership rows: each

@@ -447,6 +447,17 @@ with `sessions:signOut`. The mint refuses this server's own deployment.
 
 Until 0.22.3 any account could act for any organization; 0.22.3 to 0.23 named the one account in code.
 
+## Worker grants for skill refinement
+
+The installed Skill-sync daemon requests a work or feedback-intake grant through the local Jive daemon. Jive
+signs the organization, purpose, timestamp and session hash with the linked computer's machine key.
+`organizations:workerToken` checks that signature and the session's current owner membership before using
+the signing key for the configured managed `jive-sh` deployment.
+
+The token's audience is that organization and it expires at the earlier of ten minutes or the session's expiry.
+The server reads the current sealed signing key from `accountKeys`. With no active key it refuses grants and
+`GET /.well-known/jwks.json` returns an empty key set. Populating the key store is a separate operation.
+
 ## Handing a connector's credential to a pipeline
 
 Alex (2026-11-29): "I think we need to work towards a jive api which venda the right connector tokens to the asking

@@ -143,6 +143,49 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
+  workerSigningKeys: {
+    document: {
+      keyId: string;
+      keyVersion: number;
+      organization: string;
+      organizationId: string;
+      publicKey: {
+        alg: "ES256";
+        crv: "P-256";
+        kid: string;
+        kty: "EC";
+        use: "sig";
+        x: string;
+        y: string;
+      };
+      sealed: string;
+      _id: Id<"workerSigningKeys">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "keyId"
+      | "keyVersion"
+      | "organization"
+      | "organizationId"
+      | "publicKey"
+      | "publicKey.alg"
+      | "publicKey.crv"
+      | "publicKey.kid"
+      | "publicKey.kty"
+      | "publicKey.use"
+      | "publicKey.x"
+      | "publicKey.y"
+      | "sealed";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_organization: ["organizationId", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
 };
 
 /**

@@ -1,4 +1,4 @@
-import { httpRouter } from "convex/server";
+import { httpRouter, makeFunctionReference } from "convex/server";
 import { Schema } from "effect";
 import { internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
@@ -55,6 +55,15 @@ const websiteHeaders = async (): Promise<Record<string, string>> => ({
 });
 
 const http = httpRouter();
+
+http.route({
+  path: "/.well-known/jwks.json",
+  method: "GET",
+  handler: httpAction(async (ctx) => {
+    const keys = await ctx.runQuery(makeFunctionReference<"query">("organizations:workerPublicKeys"), {});
+    return Response.json({ keys }, { headers: { "cache-control": "no-store" } });
+  }),
+});
 
 /** `POST /device-check-in`: a phone's app or a browser says which device its session is on (`linkedDevices.ts`). */
 http.route({

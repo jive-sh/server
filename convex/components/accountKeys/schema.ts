@@ -6,6 +6,15 @@ import { v } from "convex/values";
  * component cannot reference the app's tables. The app resolves a session or a code repository, then passes the id.
  */
 export default defineSchema({
+  /** Only a separately authorized operation can populate these rows. Grant issuance is read-only. */
+  workerSigningKeys: defineTable({
+    organizationId: v.string(),
+    organization: v.string(),
+    keyId: v.string(),
+    keyVersion: v.number(),
+    sealed: v.string(),
+    publicKey: v.object({ kty: v.literal("EC"), crv: v.literal("P-256"), x: v.string(), y: v.string(), alg: v.literal("ES256"), use: v.literal("sig"), kid: v.string() }),
+  }).index("by_organization", ["organizationId"]),
   /**
    * One ed25519 SSH key per account. `sealedPrivateKey` is the PKCS#8, AES-256-GCM sealed under `CONNECTION_KEY`
    * version `keyVersion`. `publicKey` is the OpenSSH line.
