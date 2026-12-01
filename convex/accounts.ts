@@ -1,6 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { mutation, query } from "./_generated/server";
+import { accountPreferenceFields, accountPreferences } from "./model/accountPreferences";
 import { NOT_SIGNED_IN, resolveAndExtendSession, resolveSession } from "./model/sessions";
 import { setUsername as storeUsername, usernameOf } from "./model/usernames";
 
@@ -97,5 +98,31 @@ export const setGitIdentity = mutation({
     }
     await ctx.db.patch(account._id, { gitUsername: name, gitEmail: email });
     return identityOf({ gitUsername: name, gitEmail: email });
+  },
+});
+
+/** The account's chosen preferences. Unset fields are left for the client to default. */
+export const preferences = query({
+  args: { sessionToken: v.string() },
+  returns: accountPreferences,
+  handler: async (ctx, { sessionToken }) => {
+    const session = await resolveSession(ctx.db, sessionToken);
+    const account = session === null ? null : await ctx.db.get(session.accountId);
+    if (account === null) throw new ConvexError(NOT_SIGNED_IN);
+    return account.preferences ?? {};
+  },
+});
+
+/** Update the supplied fields together and keep the choices already stored for omitted fields. */
+export const setPreferences = mutation({
+  args: { sessionToken: v.string(), ...accountPreferenceFields },
+  returns: accountPreferences,
+  handler: async (ctx, { sessionToken, ...changes }) => {
+    const session = await resolveAndExtendSession(ctx.db, sessionToken);
+    const account = session === null ? null : await ctx.db.get(session.accountId);
+    if (account === null) throw new ConvexError(NOT_SIGNED_IN);
+    const preferences = { ...account.preferences, ...changes };
+    await ctx.db.patch(account._id, { preferences });
+    return preferences;
   },
 });

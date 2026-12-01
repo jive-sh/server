@@ -33,6 +33,11 @@ export type DataModel = {
       createdAt: number;
       gitEmail?: string;
       gitUsername?: string;
+      preferences?: {
+        appearance?: "system" | "light" | "dark";
+        tabStyle?: "flat" | "boxed";
+        theme?: "ink" | "slate" | "paper" | "terminal" | "bloom" | "bold";
+      };
       username: string;
       webAuthnUserId: string;
       _id: Id<"accounts">;
@@ -45,6 +50,10 @@ export type DataModel = {
       | "createdAt"
       | "gitEmail"
       | "gitUsername"
+      | "preferences"
+      | "preferences.appearance"
+      | "preferences.tabStyle"
+      | "preferences.theme"
       | "username"
       | "webAuthnUserId";
     indexes: {

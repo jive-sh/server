@@ -1,0 +1,27 @@
+diff --git a/src/internal/modules/client-package/impl.ts b/src/internal/modules/client-package/impl.ts
+--- a/src/internal/modules/client-package/impl.ts
++++ b/src/internal/modules/client-package/impl.ts
+@@ -112,8 +112,21 @@
+         (e) => `Cannot copy ${CONVEX_GENERATED_DIR}/${file} into the client: ${e.message}`,
+       );
+     }
+-    yield* write(resolve(packageDir, "index.js"), indexJs(urls, { environment, sourceCommitSha: context.sourceCommitSha, version }));
+-    yield* write(resolve(packageDir, "index.d.ts"), INDEX_D_TS);
++    // A backend can supply dependency-free TypeScript exports alongside the generated Convex API.
++    const extensionPath = resolve("client-exports.ts");
++    const hasExtension = yield* Effect.mapError(fs.exists(extensionPath), (e) => e.message);
++    const extraExport = hasExtension ? 'export * from "./client-exports.js";\n' : "";
++    if (hasExtension) {
++      const source = yield* Effect.mapError(fs.readFileString(extensionPath), (e) => e.message);
++      const js = yield* Effect.try({
++        try: () => new Bun.Transpiler({ loader: "ts" }).transformSync(source),
++        catch: (e) => "Cannot transpile client-exports.ts: " + String(e),
++      });
++      yield* write(resolve(packageDir, "client-exports.js"), js);
++      yield* write(resolve(packageDir, "client-exports.ts"), source);
++    }
++    yield* write(resolve(packageDir, "index.js"), indexJs(urls, { environment, sourceCommitSha: context.sourceCommitSha, version }) + extraExport);
++    yield* write(resolve(packageDir, "index.d.ts"), INDEX_D_TS + extraExport);
+     yield* write(resolve(packageDir, "package.json"), `${JSON.stringify({
+       name: packageJson.jive[BACKEND_CONVEX_KEY].clientPackageName,
+       version,

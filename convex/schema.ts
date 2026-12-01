@@ -1,3 +1,4 @@
+import { accountPreferences } from "./model/accountPreferences";
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { convexServer } from "./model/convexServers";
@@ -57,6 +58,7 @@ export default defineSchema({
     chosenUsername: v.optional(v.string()),
     gitUsername: v.optional(v.string()),
     gitEmail: v.optional(v.string()),
+    preferences: v.optional(accountPreferences),
     webAuthnUserId: v.string(),
     createdAt: v.number(),
   }).index("by_username", ["username"]),

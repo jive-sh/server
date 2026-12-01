@@ -64,6 +64,8 @@ its account and passkey.
 | `accounts:setUsername` | mutation | Set what the account is shown as: 3 to 32 letters, digits and inner hyphens, unique ignoring case. A name an account had stays its own |
 | `accounts:gitIdentity` | query | Read the signed-in account's Git commit identity, returning gitUsername and gitEmail as strings or null |
 | `accounts:setGitIdentity` | mutation | Update either Git commit identity field. Omit a field to keep it, or set it to null or a blank string to clear it. Returns both fields |
+| `accounts:preferences` | query | Read the signed-in account's chosen appearance, theme, and tab style. Fields are absent until chosen |
+| `accounts:setPreferences` | mutation | Update the supplied appearance, theme, or tabStyle fields and return the current preferences. Omitted fields keep their previous values |
 | `sessions:signOut` | mutation | Signs out the device that presents it: every session it holds |
 | `signInRequests:open`, `:describe`, `:claim`, `:addCaller` | action, query, action, action | Sign a program in (below) |
 | `signInRequests:refuse` | mutation | Refuse a request opened for the caller's account |
@@ -72,6 +74,10 @@ its account and passkey.
 | `linkedDevices:signOut`, `:turnOnRemoteApproval`, `:turnOffRemoteApproval` | mutations | Sign one device out; have sign-in requests pushed to it or not (below) |
 | `keychain:list`, `keychain:renamePasskey` | query, mutation | The account's SSH public key and passkeys |
 | `approvalDevices:enable`, `:disable`, `:list` | mutation, mutation, query | Turn phone approval on or off for a phone's Expo push token, and list the account's phones (below) |
+
+Both preferences calls require the account's own live session. `@jive-sh/server-client` exports the supported
+choices as `APPEARANCE_CHOICES`, `LOOK_NAMES`, and `TAB_STYLES`. Clients supply their display defaults for
+preferences the account has yet to choose.
 
 **Changing which passkeys open an account takes a passkey it already has** (`convex/keychain.ts`). A session alone changes
 none: each change takes an assertion by one of the account's own passkeys over a challenge issued to that session for that

@@ -38,6 +38,16 @@ export declare const api: {
         username: string;
       }
     >;
+    preferences: FunctionReference<
+      "query",
+      "public",
+      { sessionToken: string },
+      {
+        appearance?: "system" | "light" | "dark";
+        tabStyle?: "flat" | "boxed";
+        theme?: "ink" | "slate" | "paper" | "terminal" | "bloom" | "bold";
+      }
+    >;
     setGitIdentity: FunctionReference<
       "mutation",
       "public",
@@ -47,6 +57,21 @@ export declare const api: {
         sessionToken: string;
       },
       { gitEmail: string | null; gitUsername: string | null }
+    >;
+    setPreferences: FunctionReference<
+      "mutation",
+      "public",
+      {
+        appearance?: "system" | "light" | "dark";
+        sessionToken: string;
+        tabStyle?: "flat" | "boxed";
+        theme?: "ink" | "slate" | "paper" | "terminal" | "bloom" | "bold";
+      },
+      {
+        appearance?: "system" | "light" | "dark";
+        tabStyle?: "flat" | "boxed";
+        theme?: "ink" | "slate" | "paper" | "terminal" | "bloom" | "bold";
+      }
     >;
     setUsername: FunctionReference<
       "mutation",
