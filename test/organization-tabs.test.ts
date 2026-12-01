@@ -33,6 +33,7 @@ const packageRegistryNpmModules = {
 const gitHostGithubModules = {
   "../github/_generated/api.ts": () => import("../node_modules/jive-connector-git-host-github/src/component/_generated/api"),
   "../github/connection.ts": () => import("../node_modules/jive-connector-git-host-github/src/component/connection"),
+  "../github/deviceSignIn.ts": () => import("../node_modules/jive-connector-git-host-github/src/component/deviceSignIn"),
 };
 
 async function fixture() {
@@ -65,7 +66,10 @@ type Insert = { readonly db: { insert(table: string, row: object): Promise<strin
 const inComponent = (t: object) => (t as { runInComponent(component: string, write: (ctx: Insert) => Promise<unknown>): Promise<unknown> }).runInComponent;
 
 const realFetch = globalThis.fetch;
-const environment = { CONVEX_TEAM_ID: process.env.CONVEX_TEAM_ID, CONVEX_TEAM_ACCESS_TOKEN: process.env.CONVEX_TEAM_ACCESS_TOKEN };
+const environment = {
+  CONVEX_TEAM_ID: process.env.CONVEX_TEAM_ID, CONVEX_TEAM_ACCESS_TOKEN: process.env.CONVEX_TEAM_ACCESS_TOKEN,
+  CONNECTION_KEY: process.env.CONNECTION_KEY, GITHUB_WEB_URL: process.env.GITHUB_WEB_URL,
+};
 afterEach(() => {
   globalThis.fetch = realFetch;
   for (const [name, value] of Object.entries(environment)) {
@@ -128,6 +132,39 @@ describe("who may read them", () => {
 });
 
 describe("connectors", () => {
+  test("the app can start and poll GitHub only as the account that owns the selected organization", async () => {
+    const { t, a, b, owner } = await fixture();
+    await t.run((ctx) => ctx.db.insert("organizationMemberships", { organizationId: b, accountId: owner, role: "owner" }));
+    process.env.CONNECTION_KEY = `1:${btoa("k".repeat(32))}`;
+    process.env.GITHUB_WEB_URL = "http://127.0.0.1:37101";
+    const requests: string[] = [];
+    globalThis.fetch = Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      requests.push(request.url);
+      if (request.url !== "http://127.0.0.1:37101/login/device/code") throw new Error("Unexpected GitHub request");
+      return Response.json({
+        device_code: "d".repeat(40), user_code: "ABCD-2345", verification_uri: "https://github.com/login/device",
+        expires_in: 900, interval: 5,
+      });
+    }, { preconnect: realFetch.preconnect });
+    const start = (sessionToken: string, organizationName: string) => t.action(api.connections.startGitHub, { sessionToken, organizationName });
+    const poll = (sessionToken: string, requestId: string) => t.action(api.connections.pollGitHub, { sessionToken, requestId });
+    expect(await start("member", "org-a")).toMatchObject({ status: "refused" });
+    expect(await start("stranger", "org-a")).toMatchObject({ status: "refused" });
+    expect(await start("nobody", "org-a")).toEqual({ status: "refused", reason: NOT_SIGNED_IN });
+    expect(requests).toEqual([]);
+
+    const started = await start("owner", "org-a");
+    expect(started).toMatchObject({ status: "started", userCode: "ABCD-2345", verificationUrl: "https://github.com/login/device" });
+    if (started.status !== "started") throw new Error("Expected device authorization to start");
+    expect(await poll("owner", started.requestId)).toMatchObject({ status: "pending" });
+    expect(await poll("stranger", started.requestId)).toMatchObject({ status: "refused" });
+    expect(await poll("nobody", started.requestId)).toEqual({ status: "refused", reason: NOT_SIGNED_IN });
+    await t.mutation(internal.organizationMemberships.set, { organizationId: a, accountId: owner, role: "member" });
+    expect(await poll("owner", started.requestId)).toMatchObject({ status: "refused" });
+    expect(requests).toEqual(["http://127.0.0.1:37101/login/device/code"]);
+  });
+
   test("GitHub sign-in lists owned organizations and refuses unauthorized or token requests before exchange", async () => {
     const { t, b, owner } = await fixture();
     const requests = serve(() => new Response("unexpected exchange", { status: 500 }));

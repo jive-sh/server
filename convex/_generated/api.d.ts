@@ -130,6 +130,30 @@ export declare const api: {
       | { status: "missing" }
       | { reason: string; status: "refused" }
     >;
+    pollGitHub: FunctionReference<
+      "action",
+      "public",
+      { requestId: string; sessionToken: string },
+      | { pollAfterMs: number; status: "pending" }
+      | { account: string; previousNotEnded?: string; status: "connected" }
+      | { reason: string; status: "refused" }
+      | { reason: string; status: "denied" }
+      | { status: "expired" }
+    >;
+    startGitHub: FunctionReference<
+      "action",
+      "public",
+      { organizationName: string; sessionToken: string },
+      | {
+          expiresAt: number;
+          pollAfterMs: number;
+          requestId: string;
+          status: "started";
+          userCode: string;
+          verificationUrl: string;
+        }
+      | { reason: string; status: "refused" }
+    >;
   };
   connectorCredentials: {
     issue: FunctionReference<
@@ -857,6 +881,21 @@ export declare const internal: {
     >;
   };
   connections: {
+    githubSignInAccess: FunctionReference<
+      "query",
+      "internal",
+      { organizationName?: string; sessionToken: string },
+      | {
+          organization?: Id<"organizations">;
+          owner: Id<"accounts">;
+          status: "allowed";
+          uses: Array<{
+            organization: Id<"organizations">;
+            reach: Array<string>;
+          }>;
+        }
+      | { reason: string; status: "refused" }
+    >;
     mayConnect: FunctionReference<
       "mutation",
       "internal",

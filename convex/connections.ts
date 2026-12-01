@@ -78,6 +78,8 @@ export const completeNpmConnection = action({
 });
 
 const system = v.literal("github");
+const refused = v.object({ status: v.literal("refused"), reason: v.string() });
+const connected = v.object({ status: v.literal("connected"), account: v.string(), previousNotEnded: v.optional(v.string()) });
 
 /** What a refused `connect` says to a person who owns no organization a GitHub sign-in could serve. */
 const NOTHING_TO_SERVE = "No organization this account owns is bound to a GitHub account, so a sign-in would reach nothing.";
@@ -91,11 +93,7 @@ const NOTHING_TO_SERVE = "No organization this account owns is bound to a GitHub
  */
 export const connect = action({
   args: { sessionToken: v.string(), system, blob: v.string() },
-  returns: v.union(
-    /** `previousNotEnded`: why the sign-in this one replaced still works at the system. */
-    v.object({ status: v.literal("connected"), account: v.string(), previousNotEnded: v.optional(v.string()) }),
-    v.object({ status: v.literal("refused"), reason: v.string() }),
-  ),
+  returns: v.union(connected, refused),
   handler: async (ctx, { sessionToken, blob }) => {
     // Decided before the code is looked at, so whoever may not connect learns nothing about it.
     const decided = await ctx.runMutation(internal.connections.mayConnect, { sessionToken });
@@ -107,6 +105,57 @@ export const connect = action({
       status: "connected" as const,
       account: answer.account.name,
       ...(answer.previousNotEnded === undefined ? {} : { previousNotEnded: answer.previousNotEnded }),
+    };
+  },
+});
+
+/** Starts GitHub device authorization for the owner of the organization whose Connect button was used. */
+export const startGitHub = action({
+  args: { sessionToken: v.string(), organizationName: v.string() },
+  returns: v.union(v.object({
+    status: v.literal("started"), requestId: v.string(), userCode: v.string(),
+    verificationUrl: v.string(), expiresAt: v.number(), pollAfterMs: v.number(),
+  }), refused),
+  handler: async (ctx, args) => {
+    const authorized = await ctx.runQuery(internal.connections.githubSignInAccess, args);
+    if (authorized.status === "refused") return authorized;
+    if (authorized.organization === undefined) return { status: "refused" as const, reason: NOTHING_TO_SERVE };
+    return await ctx.runAction(components.gitHostGithub.deviceSignIn.start, { owner: authorized.owner, organization: authorized.organization });
+  },
+});
+
+/** The app supplies the request id, and the session determines who may finish or read it. */
+export const pollGitHub = action({
+  args: { sessionToken: v.string(), requestId: v.string() },
+  returns: v.union(
+    v.object({ status: v.literal("pending"), pollAfterMs: v.number() }), connected, refused,
+    v.object({ status: v.literal("denied"), reason: v.string() }), v.object({ status: v.literal("expired") }),
+  ),
+  handler: async (ctx, { sessionToken, requestId }) => {
+    const authorized = await ctx.runQuery(internal.connections.githubSignInAccess, { sessionToken });
+    if (authorized.status === "refused") return authorized;
+    return await ctx.runAction(components.gitHostGithub.deviceSignIn.poll, { owner: authorized.owner, uses: authorized.uses, requestId });
+  },
+});
+
+export const githubSignInAccess = internalQuery({
+  args: { sessionToken: v.string(), organizationName: v.optional(v.string()) },
+  returns: v.union(v.object({
+    status: v.literal("allowed"), owner: v.id("accounts"), organization: v.optional(v.id("organizations")),
+    uses: v.array(v.object({ organization: v.id("organizations"), reach: v.array(v.string()) })),
+  }), refused),
+  handler: async (ctx, { sessionToken, organizationName }) => {
+    const account = await accountOfSession(ctx.db, sessionToken);
+    if (account === null) return { status: "refused" as const, reason: NOT_SIGNED_IN };
+    const { owned, uses } = await githubUsesOfAccount(ctx.db, account._id);
+    const selected = owned.find(({ name }) => name === organizationName);
+    if (organizationName !== undefined && !uses.some(({ organization }) => organization === selected?._id)) {
+      return { status: "refused" as const, reason: "This organization is unavailable for GitHub sign-in." };
+    }
+    if (uses.length === 0) return { status: "refused" as const, reason: NOTHING_TO_SERVE };
+    return {
+      status: "allowed" as const, owner: account._id, ...(selected === undefined ? {} : { organization: selected._id }),
+      uses: uses.map(({ organization, reach }) => ({ organization, reach: [...reach] })),
     };
   },
 });
