@@ -4,6 +4,7 @@ import { internal, api } from "../convex/_generated/api";
 import schema from "../convex/schema";
 import accountKeysSchema from "../convex/components/accountKeys/schema";
 import packageRegistryNpmSchema from "../node_modules/jive-resource-connector-package-registry-npm/src/component/schema";
+import gitHostGithubSchema from "../node_modules/jive-connector-git-host-github/src/component/schema";
 import { billingOf } from "../convex/model/organizationBilling";
 import { sha256Hex } from "../convex/model/tokens";
 
@@ -28,11 +29,16 @@ const packageRegistryNpmModules = {
   "../component/_generated/api.ts": () => import("../node_modules/jive-resource-connector-package-registry-npm/src/component/_generated/api"),
   "../component/resource.ts": () => import("../node_modules/jive-resource-connector-package-registry-npm/src/component/resource"),
 };
+const gitHostGithubModules = {
+  "../github/_generated/api.ts": () => import("../node_modules/jive-connector-git-host-github/src/component/_generated/api"),
+  "../github/connection.ts": () => import("../node_modules/jive-connector-git-host-github/src/component/connection"),
+};
 
 async function fixture() {
   const t = convexTest(schema, modules);
   t.registerComponent("accountKeys", accountKeysSchema, accountKeysModules);
   t.registerComponent("packageRegistryNpm", packageRegistryNpmSchema, packageRegistryNpmModules);
+  t.registerComponent("gitHostGithub", gitHostGithubSchema, gitHostGithubModules);
   const accounts = ["owner", "member", "stranger"] as const;
   const hashes = await Promise.all(accounts.map(sha256Hex));
   const ids = await t.run(async (ctx) => {
@@ -136,6 +142,18 @@ describe("connectors", () => {
     const connected = await read();
     expect(connected).toEqual([github, npm("connected"), convex] as never);
     expect(JSON.stringify(connected)).not.toContain("sealed");
+
+    await inComponent(t)("gitHostGithub", async (ctx) => {
+      const connection = await ctx.db.insert("connections", {
+        organization: "account:fixture", shared: true, system: "github",
+        account: { id: "42", name: "octocat" }, reach: [], sealed: "sealed-github",
+        keyVersion: 1, expiresAt: null, refreshable: false, refreshLockedUntil: 0, connectedAt: 1,
+      });
+      await ctx.db.insert("connectionUses", { connection, organization: a, system: "github", reach: ["acme"] });
+    });
+    const withGithub = await read();
+    expect(withGithub[0]).toEqual({ ...github, state: "connected", account: "octocat" } as never);
+    expect(JSON.stringify(withGithub)).not.toContain("sealed-github");
   });
 
   test("an organization with nothing recorded answers three empty ones", async () => {

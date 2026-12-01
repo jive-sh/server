@@ -44,7 +44,9 @@ export async function readConnectors(ctx: QueryCtx, organization: Doc<"organizat
     {
       kind: "github",
       state: githubStatus.status === "connected" ? "connected" : "notConnected",
-      ...(githubStatus.status === "connected" ? { account: githubStatus.account.name } : {}),
+      ...(githubStatus.status === "connected"
+        ? { account: githubStatus.account.name }
+        : organization.githubOwner === undefined ? {} : { account: organization.githubOwner.login }),
       resources: { repositories: [...named.values()].sort((left, right) => byName(`${left.owner}/${left.name}`, `${right.owner}/${right.name}`)) },
     },
     {
