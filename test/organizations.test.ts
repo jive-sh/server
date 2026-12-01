@@ -6,9 +6,8 @@ import { TEST_CONNECTION_KEY, TIMEOUT, convex, generateGithubActionsJwks, initLo
 import { createSoftwarePasskey } from "./support/softwareAuthenticator";
 
 /**
- * `organizations:list`, inside Convex's runtime: a signed-in account reads each organization's name and the code
- * repositories registered to it, and a dead session reads nothing. Jive records no membership yet, so the list names
- * no members or roles.
+ * `organizations:list`, inside Convex's runtime: a new account with no memberships reads no organizations,
+ * including organizations with registered repositories. A dead session reads nothing.
  */
 
 let devServer: DevServer | undefined;
@@ -25,7 +24,7 @@ afterAll(async () => {
 });
 
 describe("the organizations on Jive", () => {
-  test("a signed-in account reads each organization with its code repositories; a dead session is refused", async () => {
+  test("a new account reads no organizations; a dead session is refused", async () => {
     // Unique per run, ids included: the local deployment keeps what earlier runs registered.
     const run = crypto.randomUUID().slice(0, 8);
     const organizationName = `jive-test-organizations-${run}`;
@@ -39,10 +38,7 @@ describe("the organizations on Jive", () => {
     const listed = await client.query(api.organizations.list, { sessionToken: account.sessionToken });
     const names = listed.map(({ name }) => name);
     expect(names).toEqual([...names].sort());
-    expect(listed.find(({ name }) => name === organizationName)).toEqual({
-      name: organizationName,
-      codeRepositories: [{ owner: "jive-test-owner", name: "first-repository" }, { owner: "jive-test-owner", name: "second-repository" }],
-    });
+    expect(listed).toEqual([]);
     await expect(client.query(api.organizations.list, { sessionToken: "jive_session_unknown" })).rejects.toThrow("The session token opens no live session. Sign in again.");
   }, TIMEOUT);
 });

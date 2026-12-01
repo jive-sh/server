@@ -27,7 +27,8 @@ export interface ConvexCloudDeployment {
 }
 
 const Project = Schema.Struct({ id: Schema.Number, slug: Schema.String });
-const Deployment = Schema.Struct({ name: Schema.String, deploymentType: Schema.String, deploymentUrl: Schema.String, kind: Schema.String });
+const CloudDeployment = Schema.Struct({ name: Schema.String, deploymentType: Schema.String, deploymentUrl: Schema.String, kind: Schema.Literal("cloud"), reference: Schema.optionalKey(Schema.String) });
+const ListedDeployment = Schema.Union([CloudDeployment, Schema.Struct({ kind: Schema.Literal("local") })]);
 const DeployKey = Schema.Struct({ deployKey: Schema.String });
 /** How long a minted deploy key lives: long enough for the deploy job that asked to push, then it expires on its own. */
 export const DEPLOY_KEY_LIFETIME_MS = 60 * 60 * 1000;
@@ -98,30 +99,38 @@ export async function createProject(api: ManagementApi, input: { readonly team: 
 }
 
 /** The project's cloud production deployment, when it has one. */
-export async function findProductionDeployment(api: ManagementApi, input: { readonly project: ConvexProject }): Promise<ConvexCloudDeployment | undefined> {
+export async function findProductionDeployment(api: ManagementApi, input: { readonly project: ConvexProject; readonly url?: string; readonly reference?: string }): Promise<ConvexCloudDeployment | undefined> {
   const purpose = `list the deployments of project "${input.project.slug}"`;
   const listed = await request(api, { method: "GET", path: `/projects/${input.project.id}/list_deployments`, purpose });
   if (listed.status === 404) throw new Error(`Convex has no project ${input.project.id} any more`);
-  const deployments = await decode(Schema.Array(Deployment), listed.json, purpose);
-  const existing = deployments.find((deployment) => deployment.kind === "cloud" && deployment.deploymentType === "prod");
+  const deployments = await decode(Schema.Array(ListedDeployment), listed.json, purpose);
+  const cloud = deployments.filter((deployment) => deployment.kind === "cloud");
+  const matches = cloud.filter((deployment) => deployment.deploymentType === "prod" && (input.url === undefined || deployment.deploymentUrl === input.url));
+  if (matches.length > 1) throw new Error(`Convex project "${input.project.slug}" has ambiguous production deployments`);
+  const existing = matches[0];
+  if (existing !== undefined && input.reference !== undefined && existing.reference !== input.reference) {
+    throw new Error(`Convex project "${input.project.slug}" has an unexpected production deployment reference`);
+  }
   return existing === undefined ? undefined : { name: existing.name, deploymentUrl: existing.deploymentUrl };
 }
 
-/** The project's cloud production deployment, created in `region` when it has none. */
-export async function ensureProductionDeployment(api: ManagementApi, input: {
+/** The caller must hold the reservation's sole deployment allocation claim. */
+export async function createProductionDeployment(api: ManagementApi, input: {
   readonly project: ConvexProject;
   readonly region: string;
+  readonly reference: string;
 }): Promise<ConvexCloudDeployment> {
-  const existing = await findProductionDeployment(api, { project: input.project });
-  if (existing !== undefined) return existing;
   const createPurpose = `create a production deployment in project "${input.project.slug}"`;
   const created = await request(api, {
     method: "POST",
     path: `/projects/${input.project.id}/create_deployment`,
-    body: { type: "prod", reference: "production", region: input.region },
+    body: { type: "prod", reference: input.reference, region: input.region },
     purpose: createPurpose,
   });
-  const deployment = await decode(Deployment, created.json, createPurpose);
+  const deployment = await decode(CloudDeployment, created.json, createPurpose);
+  if (deployment.deploymentType !== "prod" || deployment.reference !== input.reference) {
+    throw new Error(`Convex returned an unexpected deployment for project "${input.project.slug}"`);
+  }
   return { name: deployment.name, deploymentUrl: deployment.deploymentUrl };
 }
 

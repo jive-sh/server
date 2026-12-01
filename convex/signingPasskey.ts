@@ -62,6 +62,8 @@ export const ensure = action({
     const passkey = await ctx.runAction(components.accountKeys.npmConnection.ensurePasskey, caller);
     // Another account's call may have created it between the check and the creation.
     await authorizePasskeyCaller(ctx, caller);
+    const current = await ctx.runQuery(internal.npmSessions.callerForRepository, repository);
+    if (current === null || current.accountId !== caller.accountId || current.organizationId !== caller.organizationId) throw new ConvexError(NOT_SIGNED_IN);
     return passkey;
   },
 });
@@ -81,6 +83,8 @@ export const sign = action({
       organizationId: caller.organizationId,
       challenge: fromBase64(challenge),
     });
+    const current = await ctx.runQuery(internal.npmSessions.callerForRepository, repository);
+    if (current === null || current.accountId !== caller.accountId || current.organizationId !== caller.organizationId) throw new ConvexError(NOT_SIGNED_IN);
     return { signature: toBase64(signed.signature) };
   },
 });

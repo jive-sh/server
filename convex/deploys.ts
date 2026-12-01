@@ -2,22 +2,21 @@ import { v } from "convex/values";
 import { Option } from "effect";
 import { components, internal } from "./_generated/api";
 import { internalAction } from "./_generated/server";
-import { createManagedConvexServer } from "./model/convexServers";
 import { REGISTRATIONS } from "./model/registrations";
 
 /**
  * Run by the deploy after the push (`backend-convex.afterDeploy`), with the commit and the environment the hook
  * passes: gives every account without an SSH key one (`ssh:afterDeploy`) and every session, machine and phone from before linked devices a row (`linkedDevices:backfill`), then registers `REGISTRATIONS`, storing each
- * organization's npm connection from the deployment variable its registration names, and creating the managed Convex
- * server, in Jive's own team, of each organization whose registration asks for one and which has none yet, and binding
+ * organization's npm connection from the deployment variable its registration names, and checking each registered
+ * organization's existing Convex server without allocating a replacement, and binding
  * it to the repository its registration names, and recording the owner of each one that has none
  * (`organizations:recordRegisteredOwner`). Running it again creates nothing.
  */
 export const afterDeploy = internalAction({
   args: { sourceCommitSha: v.string(), environment: v.string() },
-  returns: v.object({ accounts: v.number(), created: v.number(), repositories: v.number(), npmConnections: v.number(), convexServers: v.number(), ownersRecorded: v.number(), devices: v.object({ sessions: v.number(), machines: v.number(), approvalDevices: v.number() }), phoneCheckIns: v.object({ phones: v.number(), lastAt: v.optional(v.number()) }) }),
+  returns: v.object({ accounts: v.number(), created: v.number(), repositories: v.number(), npmConnections: v.number(), convexServers: v.number(), ownersRecorded: v.number(), devices: v.object({ sessions: v.number(), machines: v.number(), approvalDevices: v.number() }), phoneCheckIns: v.object({ phones: v.number(), lastAt: v.optional(v.number()) }), memberships: v.object({ organizations: v.number(), withoutOwner: v.number(), registeredWithOwner: v.number() }) }),
   handler: async (ctx, args) => {
-    const hasTeamToken = (process.env.CONVEX_TEAM_ACCESS_TOKEN ?? "").trim() !== "";
+    await ctx.runMutation(internal.organizations.initializeMemberships, {});
     const keys = await ctx.runAction(internal.ssh.afterDeploy, args);
     const devices = await ctx.runMutation(internal.linkedDevices.backfill, {});
     const phoneCheckIns = await ctx.runQuery(internal.linkedDevices.phoneCheckIns, {});
@@ -50,18 +49,13 @@ export const afterDeploy = internalAction({
       }
       if (registration.managedConvexServer) {
         const existing = await ctx.runQuery(internal.organizations.convexServerOf, { organizationId });
-        if (existing === null || existing.convexServer === undefined) {
-          if (!hasTeamToken) {
-            console.log(`${registration.organizationName} has no Convex server: the deployment has no CONVEX_TEAM_ACCESS_TOKEN`);
-          } else {
-            const created = await createManagedConvexServer({ organizationName: registration.organizationName });
-            await ctx.runMutation(internal.organizations.recordConvexServer, { organizationId, convexServer: created });
-            convexServers += 1;
-          }
+        if (existing?.convexServer?.hosting !== "managed") {
+          throw new Error(`The registered organization ${registration.organizationName} needs its existing managed deployment recorded before deploying.`);
         }
         await ctx.runMutation(internal.organizations.bindConvexServerToRegistered, { organizationId, githubRepositoryId: registration.convexServerRepositoryId });
       }
     }
-    return { ...keys, repositories, npmConnections, convexServers, ownersRecorded, devices, phoneCheckIns };
+    const memberships = await ctx.runQuery(internal.organizations.membershipCounts, {});
+    return { ...keys, repositories, npmConnections, convexServers, ownersRecorded, devices, phoneCheckIns, memberships };
   },
 });

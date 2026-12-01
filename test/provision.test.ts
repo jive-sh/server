@@ -49,6 +49,12 @@ const CONVEX_TEAM = 4242;
 const CONVEX_TEAM_TOKEN = "convex-team-test-token";
 const TEAM_OF_TOKEN = new Map([[CONVEX_TEAM_TOKEN, CONVEX_TEAM]]);
 const convexCloud = {
+  loseProjectResponse: false,
+  loseDeploymentResponse: false,
+  refuseDeploymentList: false,
+  refuseDeployment: false,
+  projectCreates: 0,
+  deploymentCreates: 0,
   /** What every call is answered with instead, when a test asks for it. */
   notJson: undefined as string | undefined,
   /** This server's own project and deployment are there from the start, as in production. */
@@ -214,17 +220,28 @@ beforeAll(async () => {
         return found === undefined ? Response.json({ code: "ProjectNotFound" }, { status: 404 }) : Response.json({ id: found.id, slug: found.slug, teamId: team });
       }
       if (path === `/teams/${team}/create_project`) {
+        convexCloud.projectCreates += 1;
         const created = { id: convexCloud.projects.length + 1, slug: body.projectName as string, team };
         convexCloud.projects.push(created);
+        if (convexCloud.loseProjectResponse) { convexCloud.loseProjectResponse = false; return Response.json({ lost: true }); }
         return Response.json({ id: created.id, slug: created.slug, projectId: created.id });
       }
       const deployments = path.match(/^\/projects\/(\d+)\/(list_deployments|create_deployment)$/);
       if (deployments !== null) {
         const projectId = Number(deployments[1]);
-        if (deployments[2] === "list_deployments") return Response.json(convexCloud.deployments.filter((d) => d.projectId === projectId));
+        if (deployments[2] === "list_deployments") {
+          if (convexCloud.refuseDeploymentList) {
+            convexCloud.refuseDeploymentList = false;
+            return new Response("unavailable", { status: 503 });
+          }
+          return Response.json(convexCloud.deployments.filter((d) => d.projectId === projectId));
+        }
+        convexCloud.deploymentCreates += 1;
+        if (convexCloud.refuseDeployment) { convexCloud.refuseDeployment = false; return new Response("unavailable", { status: 503 }); }
         const name = `happy-otter-${100 + convexCloud.deployments.length}`;
         const created = { projectId, name, deploymentType: body.type as string, deploymentUrl: `http://127.0.0.1:${managementApi.port}/deployment/${name}`, kind: "cloud", reference: body.reference, region: body.region };
         convexCloud.deployments.push(created);
+        if (convexCloud.loseDeploymentResponse) { convexCloud.loseDeploymentResponse = false; return Response.json({ lost: true }); }
         return Response.json(created);
       }
       const deployKey = path.match(/^\/deployments\/([^/]+)\/create_deploy_key$/);
@@ -246,6 +263,17 @@ beforeAll(async () => {
   const seeded = JSON.parse(await convex(["run", "seed:organizationWithRepository", JSON.stringify({ organizationName: "jive-test", repository: REPOSITORY })]));
   expect(seeded.organizationId).toBeString();
   await configureNpm("jive-test");
+
+  // Existing registered organizations arrive with targets; a server release must never allocate replacements.
+  for (const organizationName of ["jive-sh", "open-empires"]) {
+    const organizationId = await convex(["run", "seed:organization", JSON.stringify({ organizationName })]);
+    const projectId = convexCloud.projects.length + 1;
+    convexCloud.projects.push({ id: projectId, slug: organizationName, team: CONVEX_TEAM });
+    const name = `existing-${organizationName}`;
+    const deploymentUrl = `http://127.0.0.1:${managementApi.port}/deployment/${name}`;
+    convexCloud.deployments.push({ projectId, name, deploymentType: "prod", deploymentUrl, kind: "cloud" });
+    await convex(["run", "organizations:recordConvexServer", JSON.stringify({ organizationId: JSON.parse(organizationId), convexServer: { hosting: "managed", url: deploymentUrl, team: CONVEX_TEAM } })]);
+  }
 
   // Connected the way a person does: `bun run connect-npm`, its hidden answer piped in, checking the token
   // against the fake registry's /-/whoami.
@@ -480,6 +508,81 @@ describe("organizations and their Convex servers", () => {
   const provisionServer = (sessionToken: string, name: string) => provision(sessionToken, { kind: KIND_CONVEX, instance: { name } });
   const createOrganization = (sessionToken: string, name: string, convexServer: unknown) =>
     callAction("organizations:create", { sessionToken, name, convexServer });
+  test("managed allocation fence: both registered names refuse create and preserve their existing deployments", async () => {
+    const projects = convexCloud.projectCreates;
+    const deployments = convexCloud.deploymentCreates;
+    for (const name of ["jive-sh", "open-empires"]) {
+      const organizationId = await organizationIdOf(name);
+      const readTarget = async () => JSON.parse(await convex(["run", "organizations:convexServerOf", JSON.stringify({ organizationId })]));
+      const original = await readTarget();
+      expect(original.convexServer.url).toContain(`/deployment/existing-${name}`);
+      expect((await createOrganization(person.sessionToken, name, { hosting: "managed" })).body).toMatchObject({
+        status: "error", errorData: `An organization named ${name} already exists.`,
+      });
+      expect(await readTarget()).toEqual(original);
+    }
+    expect(convexCloud.projectCreates).toBe(projects);
+    expect(convexCloud.deploymentCreates).toBe(deployments);
+  }, TIMEOUT);
+  test("managed allocation fence: concurrency and completed retries allocate only once", async () => {
+    const name = `fence-concurrent-${run}`;
+    const projects = convexCloud.projectCreates;
+    const deployments = convexCloud.deploymentCreates;
+    const replies = await Promise.all(Array.from({ length: 6 }, () => createOrganization(person.sessionToken, name, { hosting: "managed" })));
+    expect(replies.some(reply => reply.body.status === "success")).toBe(true);
+    const retry = await createOrganization(person.sessionToken, name, { hosting: "managed" });
+    expect({ replies: replies.map(({ body }) => body), retry: retry.body }).toMatchObject({ retry: { status: "success" } });
+    expect(convexCloud.projectCreates - projects).toBe(1);
+    expect(convexCloud.deploymentCreates - deployments).toBe(1);
+  }, TIMEOUT);
+
+  test("managed allocation fence: unknown project response never adopts a slug or allocates again", async () => {
+    const name = `fence-project-${run}`;
+    convexCloud.loseProjectResponse = true;
+    const projects = convexCloud.projectCreates;
+    expect((await createOrganization(person.sessionToken, name, { hosting: "managed" })).body.status).toBe("error");
+    expect((await createOrganization(person.sessionToken, name, { hosting: "managed" })).body.status).toBe("error");
+    expect(convexCloud.projectCreates - projects).toBe(1);
+    expect(convexCloud.deployments.some(d => d.projectId === convexCloud.projects.find(p => p.slug === name)?.id)).toBe(false);
+  }, TIMEOUT);
+
+  test("managed allocation fence: a lost deployment response recovers the proven project's target", async () => {
+    const name = `fence-deployment-${run}`;
+    convexCloud.loseDeploymentResponse = true;
+    const projects = convexCloud.projectCreates;
+    const deployments = convexCloud.deploymentCreates;
+    expect((await createOrganization(person.sessionToken, name, { hosting: "managed" })).body.status).toBe("error");
+    const retry = await createOrganization(person.sessionToken, name, { hosting: "managed" });
+    expect(retry.body.status).toBe("success");
+    expect(convexCloud.projectCreates - projects).toBe(1);
+    expect(convexCloud.deploymentCreates - deployments).toBe(1);
+    expect((await createOrganization(person.sessionToken, name, { hosting: "managed" })).body).toEqual(retry.body);
+  }, TIMEOUT);
+
+  test("managed allocation fence: retries resume a recorded project before the deployment request", async () => {
+    const name = `fence-recorded-project-${run}`;
+    convexCloud.refuseDeploymentList = true;
+    const projects = convexCloud.projectCreates;
+    const deployments = convexCloud.deploymentCreates;
+    expect((await createOrganization(person.sessionToken, name, { hosting: "managed" })).body.status).toBe("error");
+    expect(convexCloud.projectCreates - projects).toBe(1);
+    expect(convexCloud.deploymentCreates - deployments).toBe(0);
+    const selfHosted = await createOrganization(person.sessionToken, name, { hosting: "selfHosted", url: "https://self-hosted.example", adminKey: "fake-key" });
+    expect(selfHosted.body.status).toBe("error");
+    const replies = await Promise.all(Array.from({ length: 4 }, () => createOrganization(person.sessionToken, name, { hosting: "managed" })));
+    expect(replies.some(reply => reply.body.status === "success")).toBe(true);
+    expect(convexCloud.projectCreates - projects).toBe(1);
+    expect(convexCloud.deploymentCreates - deployments).toBe(1);
+  }, TIMEOUT);
+
+  test("managed allocation fence: a project with an uncertain missing deployment never reallocates", async () => {
+    const name = `fence-pending-${run}`;
+    convexCloud.refuseDeployment = true;
+    const deployments = convexCloud.deploymentCreates;
+    expect((await createOrganization(person.sessionToken, name, { hosting: "managed" })).body.status).toBe("error");
+    expect((await createOrganization(person.sessionToken, name, { hosting: "managed" })).body.status).toBe("error");
+    expect(convexCloud.deploymentCreates - deployments).toBe(1);
+  }, TIMEOUT);
   /**
    * Registers a repository to an organization. No seed adopts an organization a person created, so its repository is
    * imported as a row; one with no organization yet is seeded.
@@ -557,6 +660,7 @@ describe("organizations and their Convex servers", () => {
     mkdirSync(resolve(SERVER_DIR, ".test-home"), { recursive: true });
     writeFileSync(rows, `${JSON.stringify({ name: `legacy-${run}`, convexServer: { hosting: "selfHosted", url: "https://attacker.example" } })}\n`);
     await convex(["import", "--table", "organizations", "--append", "--yes", rows]);
+    await convex(["run", "organizations:initializeMemberships", "{}"]);
     rmSync(rows);
     const seeded = await run_(["bunx", "convex", "run", "seed:organization", JSON.stringify({ organizationName: `legacy-${run}` })]);
     expect(seeded.exitCode).not.toBe(0);
@@ -571,7 +675,9 @@ describe("organizations and their Convex servers", () => {
     expect(listed.find((organization) => organization.name === name)).toEqual({ name, codeRepositories: [], convexServer: { hosting: "selfHosted", url: "https://convex.acme.example" } });
     expect(JSON.stringify(listed)).not.toContain("acme-admin-key");
     const anyone = new ConvexHttpClient(convexUrl);
-    expect(await anyone.query(api.organizations.convexServerUrl, { name })).toBe("https://convex.acme.example");
+    expect(await anyone.query(api.organizations.convexServerUrl, { name })).toBeNull();
+    expect(await anyone.query(api.organizations.convexServerUrl, { name, sessionToken: other.sessionToken })).toBeNull();
+    expect(await anyone.query(api.organizations.convexServerUrl, { name, sessionToken: person.sessionToken })).toBe("https://convex.acme.example");
     expect(await anyone.query(api.organizations.convexServerUrl, { name: `missing-${run}` })).toBeNull();
 
     const { body } = await provisionServer(await deployJobOf(name, "s"), name);
@@ -594,6 +700,7 @@ describe("organizations and their Convex servers", () => {
     const file = resolve(SERVER_DIR, ".test-home", `${table}-${crypto.randomUUID()}.jsonl`);
     writeFileSync(file, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
     await convex(["import", "--table", table, "--append", "--yes", file]);
+    if (table === "organizations") await convex(["run", "organizations:initializeMemberships", "{}"]);
     rmSync(file);
   };
   /** A deploy job of a repository of the organization, with `claims` over the defaults. */
@@ -804,6 +911,7 @@ describe("organizations and their Convex servers", () => {
       { name: `broken-${run}`, seeded: true, ownerAccountId: ownerId, convexServer: { hosting: "managed", url: address(`broken-${run}`), team: CONVEX_TEAM } },
     ].map((row) => `${JSON.stringify(row)}\n`).join(""));
     await convex(["import", "--table", "organizations", "--append", "--yes", rows]);
+    await convex(["run", "organizations:initializeMemberships", "{}"]);
     rmSync(rows);
     usageRequests.length = 0;
     const usage = await new ConvexHttpClient(convexUrl).action(api.organizations.usage, { sessionToken: person.sessionToken });
@@ -853,16 +961,26 @@ describe("organizations and their Convex servers", () => {
     expect((await provisionServer(bareJob, bare)).body.value).toEqual({ status: "refused", reason: `the organization ${bare} has no Convex server yet` });
   }, TIMEOUT);
 
-  test("the deploy's after-deploy step gives jive-sh and open-empires managed servers in Jive's own team once, and registers open-empires-organization, twice without change", async () => {
+  test("the deploy's after-deploy step preserves existing registered targets and allocates nothing, twice without change", async () => {
     const args = JSON.stringify({ sourceCommitSha: "a1b2c3d", environment: "latest" });
+    const projectCreates = convexCloud.projectCreates;
+    const deploymentCreates = convexCloud.deploymentCreates;
     const first = JSON.parse(await convex(["run", "deploys:afterDeploy", args]));
     const second = JSON.parse(await convex(["run", "deploys:afterDeploy", args]));
     expect(first.repositories).toBe(1);
-    expect(second).toEqual({ ...first, created: 0, convexServers: 0, ownersRecorded: 0 });
+    expect(first.convexServers).toBe(0);
+    expect(convexCloud.projectCreates).toBe(projectCreates);
+    expect(convexCloud.deploymentCreates).toBe(deploymentCreates);
+    expect(first.memberships.registeredWithOwner).toBe(2);
+    expect(second).toEqual({
+      ...first, created: 0, convexServers: 0, ownersRecorded: 0,
+      devices: { sessions: 0, machines: 0, approvalDevices: 0 },
+    });
     const listed = await new ConvexHttpClient(convexUrl).query(api.organizations.list, { sessionToken: person.sessionToken });
-    // The local deployment keeps each server from an earlier run, made by that run's fake, so only its shape is checked.
     for (const organizationName of ["jive-sh", "open-empires"]) {
-      expect(listed.find((organization) => organization.name === organizationName)!.convexServer).toEqual({ hosting: "managed", url: expect.any(String) });
+      expect(listed.find((organization) => organization.name === organizationName)?.convexServer).toEqual({
+        hosting: "managed", url: `http://127.0.0.1:${managementApi.port}/deployment/existing-${organizationName}`,
+      });
     }
     const registered = await convex(["run", "--inline-query", `return await ctx.db.query("codeRepositories").filter((q) => q.eq(q.field("name"), "open-empires-organization")).collect()`]);
     expect(registered.match(/1475377365/g)).toHaveLength(1);
@@ -1067,7 +1185,7 @@ describe("organizations and their Convex servers", () => {
       const codeRepositoryId = JSON.parse(await convex(["run", "--inline-query", `return (await ctx.db.query("codeRepositories").collect()).find((r) => r.repositoryId === "${run}-p-again")._id`]));
       const target = { organizationId: await organizationIdOf(name), codeRepositoryId };
       for (const path of ["organizations:deployTarget", "organizations:bindConvexServer"]) {
-        expect(JSON.parse(await convex(["run", path, JSON.stringify({ ...target, askedByAccountId: otherId })]))).toEqual({ status: "refused", reason: "This account doesn't own this organization." });
+        expect(JSON.parse(await convex(["run", path, JSON.stringify({ ...target, askedByAccountId: otherId })]))).toEqual({ status: "refused", reason: "This organization is unavailable to this account." });
       }
       expect(await boundTo(name)).toBeUndefined();
       expect(JSON.parse(await convex(["run", "organizations:bindConvexServer", JSON.stringify({ ...target, askedByAccountId: ownerId })])).status).toBe("allowed");

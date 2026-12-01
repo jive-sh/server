@@ -176,10 +176,14 @@ code repository that deploys to it (`convex/model/deployTarget.ts`). A name alre
 refused before anything is created in Convex. A created organization is bound to no GitHub account, so no repository
 joins it yet.
 
-`organizations:list` returns, to any signed-in account, every organization's name, the code repositories registered to
-it and its `convexServer` (`{ hosting, url }`) when it has one. `organizations:convexServerUrl({ name })` returns an organization's server
-address, or null, with no session: an organization package's `deploy-plan` runs in the build job, which cannot sign
-in. Jive records no membership yet, so nothing names members or roles.
+`organizations:list` returns only the organizations the account is a member of, with their registered repositories and
+`convexServer` (`{ hosting, url }`) when present. `organizations:convexServerUrl({ name, sessionToken })` reads a member's
+recorded server address, or null. Without a live session or membership it returns null, just as for a missing name.
+CI build planning calls `organizationBuildPlan:authenticatedUrl({ name })` with an Actions ID token passed through
+`ConvexHttpClient.setAuth`, audience `https://api.jive.sh`, never as a function argument. Convex verifies the JWT;
+the query allows only the shared pipeline on main after push or workflow_dispatch, resolves both immutable repository
+and owner IDs, and returns only that repository's organization's recorded URL. It creates no session, key or resource.
+Builds need no deploy environment; the existing pipeline sign-in and credential paths still require one.
 
 **What each managed organization costs.** Convex bills Jive's team as one bill, so `organizations:usage({ sessionToken })`
 returns, to the account that owns the organizations, each managed organization's usage this calendar month (UTC), read
@@ -396,9 +400,16 @@ organization has one server, created with the organization.
 
 ## Who may act for an organization
 
-An organization's record names its owner, one account (`organizations.ownerAccountId`, `model/organizationOwner.ts`).
-Only that account's session provisions for it, reads its usage (`organizations:usage`), or uses its npm connection and
-signing passkey (`npmSessions`, `signingPasskey`). An organization with no owner belongs to no one.
+`organizationMemberships` is the authorization source: a live account session sees only organizations with its explicit
+membership, including their repositories and recorded server address. A new account has no memberships and sees an empty
+list. Missing, foreign and unauthenticated server-address reads all return null. Owner operations (usage, provisioning,
+npm and signing) additionally require an owner membership. No public mutation grants membership.
+
+`organizations:initializeMemberships`, run by the deploy hook, converts each recorded legacy owner into an owner
+membership once. `membershipsInitialized` prevents a later deploy from restoring revoked membership, even while
+`ownerAccountId` remains on the legacy organization record. New organizations initialize their owner's membership in
+the insertion transaction. Internal membership administration can grant, change or revoke a membership; it is not a
+public account API. Usage and person provisioning recheck authorization after external calls before returning data.
 - `organizations:create` records the creating account. It stays limited to `fir-brick-lens` until Alex says who else may
   create one, so owning an organization is no right to create another.
 - A deploy records `fir-brick-lens` on each organization in `REGISTRATIONS` that has no owner
@@ -501,8 +512,10 @@ implementations listed in `convex/model/registrations.ts`, idempotently, so a re
 anyone running the commands below. Today it lists `open-empires`, with `open-empires/open-empires-organization` and
 `convex-deployment`, and `jive-sh`, bound to the GitHub organization jive-sh (id 214628231), with its npm connection
 stored from the deployment variable `NPM_TOKEN` on every deploy. Each registration with `managedConvexServer` (both
-today) gets its managed server, the same way `organizations:create` makes one, when it has none. The same step gives every account without an SSH key
-one (`ssh:afterDeploy`), and records the owner of each registered organization that has none.
+today) must have its managed server recorded already: one that has none stops the deploy, and a deploy never creates a server. The same step gives every account without an SSH key
+one (`ssh:afterDeploy`), turns each recorded owner into an owner membership (`organizations:initializeMemberships`),
+records the owner of each registered organization that has none, and prints how many organizations have no owner
+membership, which no account sees, and how many registered ones have one (`organizations:membershipCounts`).
 
 Until `codeRepositories.provision` and a CLI call that creates a connection exist, a deployment admin registers
 repositories and connections by hand.
@@ -561,8 +574,10 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
 - `test/linked-devices.test.ts`: one row a device, check-ins and what each is refused, active and signed out, history and
   its limits, the backfill, names and trust, remote approval, the keychain, what no answer holds, and a second account
   refused everywhere.
-- `test/organizations.test.ts`: a signed-in account reads each organization with its code repositories; a dead
-  session is refused.
+- `test/organizations.test.ts`: an account with no memberships reads no organizations; a dead session is refused.
+- `test/membership-isolation.test.ts`: exported queries/actions in Convex's in-memory test runtime deny unauthenticated and nonmember reads, isolate A
+  from B including nested repositories and npm access, preserve owner membership, refuse public membership grants,
+  enforce revocation across repeated migrations, and withhold usage after revocation during its external read.
 - `test/ssh.test.ts`: a signed-in account's key is created once, read by `ssh-keygen -l` as ED25519, and stored
   sealed; a git commit signature assembled from `ssh:sign` the way `ssh-keygen -Y sign` assembles one over an
   agent passes the real `ssh-keygen -Y verify` (and fails for another commit); an SSH authentication blob's
@@ -617,7 +632,7 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
 
 ## Not built yet
 
-- The other resources' calls, organization membership (so no organization names its members or anyone's role), and a
+- The other resources' calls, public membership management, and a
   GitHub connection (design doc §3, §7).
 - The third way to a session: one Jive mints for a compute provider running an agent workflow, which waits on the
   compute resource kind.

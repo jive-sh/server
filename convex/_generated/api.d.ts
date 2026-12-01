@@ -337,11 +337,19 @@ export declare const api: {
       { hasToken: boolean; passkeyRegistered: boolean }
     >;
   };
+  organizationBuildPlan: {
+    authenticatedUrl: FunctionReference<
+      "query",
+      "public",
+      { name: string },
+      null | string
+    >;
+  };
   organizations: {
     convexServerUrl: FunctionReference<
       "query",
       "public",
-      { name: string },
+      { name: string; sessionToken?: string },
       null | string
     >;
     create: FunctionReference<
@@ -738,6 +746,11 @@ export declare const internal: {
           machines: number;
           sessions: number;
         };
+        memberships: {
+          organizations: number;
+          registeredWithOwner: number;
+          withoutOwner: number;
+        };
         npmConnections: number;
         ownersRecorded: number;
         phoneCheckIns: { lastAt?: number; phones: number };
@@ -889,6 +902,70 @@ export declare const internal: {
       { repositoryName: string; repositoryOwner: string; sessionToken: string },
       null | { accountId: string; organizationId: string }
     >;
+    markForRepository: FunctionReference<
+      "mutation",
+      "internal",
+      { repositoryName: string; repositoryOwner: string; sessionToken: string },
+      null
+    >;
+  };
+  organizationCreations: {
+    claim: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        id: Id<"organizationCreations">;
+        sessionToken: string;
+        step: "project" | "deployment";
+      },
+      boolean
+    >;
+    managed: FunctionReference<
+      "action",
+      "internal",
+      { name: string; sessionToken: string },
+      | { hosting: "managed"; url: string }
+      | { hosting: "selfHosted"; url: string }
+    >;
+    recordProject: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        id: Id<"organizationCreations">;
+        project: { id: number; slug: string; team: number };
+      },
+      null
+    >;
+    reserve: FunctionReference<
+      "mutation",
+      "internal",
+      { name: string; sessionToken: string },
+      | {
+          server:
+            | { hosting: "managed"; url: string }
+            | { hosting: "selfHosted"; url: string };
+          status: "ready";
+        }
+      | {
+          accountId: Id<"accounts">;
+          id: Id<"organizationCreations">;
+          project?: { id: number; slug: string; team: number };
+          projectRequested: boolean;
+          status: "pending";
+        }
+    >;
+  };
+  organizationMemberships: {
+    set: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        accountId: Id<"accounts">;
+        organizationId: Id<"organizations">;
+        role: "owner" | "member" | null;
+      },
+      null
+    >;
   };
   organizations: {
     bindConvexServer: FunctionReference<
@@ -975,6 +1052,7 @@ export declare const internal: {
         }
       | { reason: string; status: "refused" }
     >;
+    initializeMemberships: FunctionReference<"mutation", "internal", {}, null>;
     insert: FunctionReference<
       "mutation",
       "internal",
@@ -993,6 +1071,7 @@ export declare const internal: {
             };
         createdByAccountId: Id<"accounts">;
         name: string;
+        sessionToken?: string;
       },
       Id<"organizations">
     >;
@@ -1001,6 +1080,16 @@ export declare const internal: {
       "internal",
       { name: string },
       boolean
+    >;
+    membershipCounts: FunctionReference<
+      "query",
+      "internal",
+      {},
+      {
+        organizations: number;
+        registeredWithOwner: number;
+        withoutOwner: number;
+      }
     >;
     ownedManagedServers: FunctionReference<
       "query",

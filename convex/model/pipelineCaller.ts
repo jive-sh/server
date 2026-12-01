@@ -51,6 +51,11 @@ export interface PipelineCaller {
   readonly job: PipelineJob;
 }
 
+/** A job as its claims show it, before anything asks for an environment, which only a deploy job has. */
+export interface PipelineIdentity extends Omit<PipelineCaller, "environment"> {
+  readonly maybeEnvironment: Option.Option<string>;
+}
+
 /** The only workflow file Jive signs in: npm matches the calling workflow, and every Jive package's is this. */
 export const PIPELINE_WORKFLOW_FILE = "pipeline.yml";
 
@@ -83,12 +88,25 @@ function workflowFileOf(workflowRef: string): Option.Option<string> {
 }
 
 /**
- * Decodes the caller's identity and refuses a job that may not sign in: one without an environment, from a pull
- * request or anything but a push or a manual run, from a workflow other than `pipeline.yml`, or on a self-hosted
+ * Decodes the caller's identity and refuses a job that may not sign in: `authorizePipelineIdentity`'s refusals, and a
+ * job with no environment.
+ */
+export function authorizePipelineCaller(identity: unknown): Effect.Effect<PipelineCaller, PipelineSignInRefused> {
+  return Effect.gen(function* () {
+    const { maybeEnvironment, ...job } = yield* authorizePipelineIdentity(identity);
+    if (Option.isNone(maybeEnvironment)) {
+      return yield* new PipelineSignInRefused({ reason: "the job runs in no GitHub Actions environment; a deploy job names the environment it publishes to" });
+    }
+    return { ...job, environment: maybeEnvironment.value };
+  });
+}
+
+/**
+ * Decodes the caller's identity and refuses a job Jive answers nothing: one from a pull request or anything but a push or a manual run, from a workflow other than `pipeline.yml`, or on a self-hosted
  * runner (npm refuses those trusted publishes anyway). Whether its ref is protected is recorded, not checked: each
  * capability decides that for itself. Every reason names what to change; none repeats the token.
  */
-export function authorizePipelineCaller(identity: unknown): Effect.Effect<PipelineCaller, PipelineSignInRefused> {
+export function authorizePipelineIdentity(identity: unknown): Effect.Effect<PipelineIdentity, PipelineSignInRefused> {
   return Effect.gen(function* () {
     const claims = yield* pipe(
       Schema.decodeUnknownEffect(GithubActionsClaims)(identity),
@@ -106,9 +124,6 @@ export function authorizePipelineCaller(identity: unknown): Effect.Effect<Pipeli
         reason: `only .github/workflows/${PIPELINE_WORKFLOW_FILE} may sign in; this job runs ${claims.workflow_ref}`,
       });
     }
-    if (claims.environment === undefined) {
-      return yield* new PipelineSignInRefused({ reason: "the job runs in no GitHub Actions environment; a deploy job names the environment it publishes to" });
-    }
     const eventName = claims.event_name;
     if (eventName !== "push" && eventName !== "workflow_dispatch") {
       return yield* new PipelineSignInRefused({ reason: `a ${eventName} run may not sign in; only push and workflow_dispatch may` });
@@ -120,7 +135,7 @@ export function authorizePipelineCaller(identity: unknown): Effect.Effect<Pipeli
       repositoryId: claims.repository_id,
       repositoryOwnerId: claims.repository_owner_id,
       repository: { owner, name },
-      environment: claims.environment,
+      maybeEnvironment: Option.fromUndefinedOr(claims.environment),
       workflowFile: maybeWorkflowFile.value,
       job: {
         ref: claims.ref,

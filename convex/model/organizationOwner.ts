@@ -1,9 +1,10 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader } from "../_generated/server";
 import { resolveSession } from "./sessions";
+import { organizationsForMember } from "./organizationMembership";
 
 /**
- * Who may act for an organization: the account its record names as its owner (`organizations.ownerAccountId`), decided
+ * Who may act for an organization: an account with an explicit owner membership, decided
  * from the account of a live session, never from a handle or an id the caller passes. `organizations:create` records
  * the creating account; a deploy records `REGISTERED_OWNER_USERNAME` on the registered organizations
  * (`organizations:recordRegisteredOwner`). An organization whose record names no owner belongs to no one.
@@ -27,9 +28,9 @@ export async function accountOfSession(db: DatabaseReader, sessionToken: string)
 /** Whether this account may create an organization. */
 export const mayCreateOrganizations = (account: Doc<"accounts">): boolean => account.username === REGISTERED_OWNER_USERNAME;
 
-/** Every organization whose record names this account as its owner. */
+/** Every organization where this account currently holds an owner membership. */
 export const organizationsOwnedBy = (db: DatabaseReader, accountId: Id<"accounts">): Promise<ReadonlyArray<Doc<"organizations">>> =>
-  db.query("organizations").withIndex("by_owner_account", (q) => q.eq("ownerAccountId", accountId)).collect();
+  organizationsForMember(db, accountId, true);
 
 export type OwnedRepository =
   | { readonly status: "found"; readonly organization: Doc<"organizations">; readonly repository: Doc<"codeRepositories"> }

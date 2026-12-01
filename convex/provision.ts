@@ -96,6 +96,17 @@ export async function provisionInstance(ctx: ActionCtx, input: {
     return refused(`the organization ${configured.organizationName} configured ${configured.implementation} for ${input.kind}, which this server has not installed`);
   }
   const result = await implementation.ensureInstance(ctx, { instance: input.instance, caller, organizationName: configured.organizationName });
+  // External providers can yield while the session or membership is revoked. Never return their credentials then.
+  if (ProvisionActor.$is("Person")(caller.actor)) {
+    const current = await ctx.runMutation(internal.provision.personCaller, {
+      sessionToken: input.sessionToken,
+      ...(input.pipeline === undefined ? {} : { pipeline: input.pipeline }),
+    });
+    if (current.status === "refused") return refused(current.reason);
+    if (current.organizationId !== caller.organizationId || current.codeRepositoryId !== caller.codeRepositoryId) {
+      return refused("The organization is unavailable to this account.");
+    }
+  }
   const asker = ProvisionActor.$match(caller.actor, { Pipeline: () => "its deploy job", Person: () => "the organization's owner" });
   const environment = Option.getOrElse(caller.maybeEnvironment, () => "no environment");
   console.log(`provision ${input.kind} ${JSON.stringify(input.instance)} for ${caller.repository.owner}/${caller.repository.name} (${environment}), asked by ${asker}: ${result.status}`);

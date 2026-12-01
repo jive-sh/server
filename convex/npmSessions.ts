@@ -1,6 +1,6 @@
 import { ConvexError, v } from "convex/values";
 import { components, internal } from "./_generated/api";
-import { action, internalQuery, query } from "./_generated/server";
+import { action, internalMutation, internalQuery, query, type DatabaseReader } from "./_generated/server";
 import { accountOfSession, NOT_THE_OWNER, ownedRepositoryNamed } from "./model/organizationOwner";
 import { NOT_SIGNED_IN } from "./model/sessions";
 
@@ -37,7 +37,16 @@ export const markPasskeyRegistered = action({
   args: repositoryArgs,
   returns: v.null(),
   handler: async (ctx, repository) => {
-    const caller = await ctx.runQuery(internal.npmSessions.callerForRepository, repository);
+    return await ctx.runMutation(internal.npmSessions.markForRepository, repository);
+  },
+});
+
+/** Authorization and the component write share one mutation transaction, so revocation cannot intervene. */
+export const markForRepository = internalMutation({
+  args: repositoryArgs,
+  returns: v.null(),
+  handler: async (ctx, repository) => {
+    const caller = await callerOf(ctx.db, repository);
     if (caller === null) throw new ConvexError(NOT_SIGNED_IN);
     await ctx.runMutation(components.accountKeys.npmConnection.markRegistered, { organizationId: caller.organizationId });
     return null;
@@ -49,23 +58,25 @@ export const markPasskeyRegistered = action({
  * Refuses an account that doesn't own the organization (`model/organizationOwner.ts`).
  * A repository that isn't registered to one the account owns is a setup failure, not a dead session.
  */
+async function callerOf(db: DatabaseReader, { sessionToken, repositoryOwner, repositoryName }: { readonly sessionToken: string; readonly repositoryOwner: string; readonly repositoryName: string }) {
+  // The repository is looked up only in the account's own organizations: every caller of this acts for the organization.
+  const account = await accountOfSession(db, sessionToken);
+  if (account === null) return null;
+  const found = await ownedRepositoryNamed(db, { accountId: account._id, owner: repositoryOwner, name: repositoryName });
+  switch (found.status) {
+    case "ownsNone":
+      throw new ConvexError(NOT_THE_OWNER);
+    case "notOwned":
+      throw new ConvexError(NOT_REGISTERED);
+    case "ambiguous":
+      throw new ConvexError(AMBIGUOUS);
+    case "found":
+      return { organizationId: found.organization._id, accountId: account._id };
+  }
+}
+
 export const callerForRepository = internalQuery({
   args: repositoryArgs,
   returns: v.union(v.null(), v.object({ organizationId: v.string(), accountId: v.string() })),
-  handler: async (ctx, { sessionToken, repositoryOwner, repositoryName }) => {
-    // The repository is looked up only in the account's own organizations: every caller of this acts for the organization.
-    const account = await accountOfSession(ctx.db, sessionToken);
-    if (account === null) return null;
-    const found = await ownedRepositoryNamed(ctx.db, { accountId: account._id, owner: repositoryOwner, name: repositoryName });
-    switch (found.status) {
-      case "ownsNone":
-        throw new ConvexError(NOT_THE_OWNER);
-      case "notOwned":
-        throw new ConvexError(NOT_REGISTERED);
-      case "ambiguous":
-        throw new ConvexError(AMBIGUOUS);
-      case "found":
-        return { organizationId: found.organization._id, accountId: account._id };
-    }
-  },
+  handler: (ctx, repository) => callerOf(ctx.db, repository),
 });

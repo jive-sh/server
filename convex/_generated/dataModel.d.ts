@@ -294,6 +294,58 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
+  organizationCreations: {
+    document: {
+      accountId: Id<"accounts">;
+      deploymentRequested: boolean;
+      name: string;
+      project?: { id: number; slug: string; team: number };
+      projectRequested: boolean;
+      _id: Id<"organizationCreations">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "accountId"
+      | "deploymentRequested"
+      | "name"
+      | "project"
+      | "project.id"
+      | "project.slug"
+      | "project.team"
+      | "projectRequested";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_name: ["name", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
+  organizationMemberships: {
+    document: {
+      accountId: Id<"accounts">;
+      organizationId: Id<"organizations">;
+      role: "owner" | "member";
+      _id: Id<"organizationMemberships">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      "_creationTime" | "_id" | "accountId" | "organizationId" | "role";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_account: ["accountId", "_creationTime"];
+      by_organization_and_account: [
+        "organizationId",
+        "accountId",
+        "_creationTime",
+      ];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
   organizations: {
     document: {
       convexServer?:
@@ -310,6 +362,7 @@ export type DataModel = {
           };
       createdByAccountId?: Id<"accounts">;
       githubOwner?: { id: string; login: string };
+      membershipsInitialized?: boolean;
       name: string;
       ownerAccountId?: Id<"accounts">;
       seeded?: boolean;
@@ -328,6 +381,7 @@ export type DataModel = {
       | "githubOwner"
       | "githubOwner.id"
       | "githubOwner.login"
+      | "membershipsInitialized"
       | "name"
       | "ownerAccountId"
       | "seeded";

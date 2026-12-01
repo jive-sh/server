@@ -39,6 +39,14 @@ export const pipelineJob = v.object({
  * npm package) are held in that resource's component, and the organization's npm connection in `accountKeys`.
  */
 export default defineSchema({
+  /** A permanent allocation fence. An uncertain external create is never retried by allocating again. */
+  organizationCreations: defineTable({
+    name: v.string(),
+    accountId: v.id("accounts"),
+    projectRequested: v.boolean(),
+    project: v.optional(v.object({ id: v.number(), slug: v.string(), team: v.number() })),
+    deploymentRequested: v.boolean(),
+  }).index("by_name", ["name"]),
   /**
    * A person. `webAuthnUserId` is the WebAuthn user handle their passkeys were registered with (random, drawn
    * before the account exists), and `username`, the name given at sign-up, is derived from it and never changes.
@@ -276,7 +284,15 @@ export default defineSchema({
    * Absent for an organization whose repositories are each registered by hand. `convexServer` is the organization's
    * Convex server, managed or self-hosted (`model/convexServers.ts`); absent until it has one.
    */
+  organizationMemberships: defineTable({
+    organizationId: v.id("organizations"),
+    accountId: v.id("accounts"),
+    role: v.union(v.literal("owner"), v.literal("member")),
+  }).index("by_account", ["accountId"]).index("by_organization_and_account", ["organizationId", "accountId"]),
+
   organizations: defineTable({
+    /** Once migrated, a revoked membership must never be recreated from the legacy owner field. */
+    membershipsInitialized: v.optional(v.boolean()),
     name: v.string(),
     githubOwner: v.optional(v.object({ id: v.string(), login: v.string() })),
     convexServer: v.optional(convexServer),

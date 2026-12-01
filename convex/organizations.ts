@@ -2,16 +2,16 @@ import { ConvexError, v } from "convex/values";
 import { components, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, query, type DatabaseReader } from "./_generated/server";
-import { CONVEX_DEPLOYMENT_IMPLEMENTATION, convexServer, convexServerChoice, createManagedConvexServer, ORGANIZATION_NAME, publicConvexServer, publicConvexServerOf, type ConvexServer } from "./model/convexServers";
+import { CONVEX_DEPLOYMENT_IMPLEMENTATION, convexServer, convexServerChoice, ORGANIZATION_NAME, publicConvexServer, publicConvexServerOf, type ConvexServer } from "./model/convexServers";
 import { currentMonthUsage, readCurrentMonthUsage } from "./model/convexDeploymentUsage";
 import { deployTargetOf } from "./model/deployTarget";
 import { accountOfSession, mayCreateOrganizations, maySeedAdopt, NOT_THE_OWNER, organizationsOwnedBy, REGISTERED_OWNER_USERNAME } from "./model/organizationOwner";
 import { REGISTRATIONS } from "./model/registrations";
 import { NOT_SIGNED_IN, resolveSession } from "./model/sessions";
+import { initializeOwnerMembership, membershipOf, NOT_A_MEMBER, organizationsForMember } from "./model/organizationMembership";
 
 /**
- * The organizations on Jive. Jive records no organization membership yet (README, "Not built yet"), so no
- * organization names its members or anyone's role, and every signed-in account sees the same list: each
+ * The organizations this account belongs to, from explicit membership rows: each
  * organization's name, the code repositories registered to it, and its Convex server (`model/convexServers.ts`) once
  * it has one. Organizations come from `create`, from `model/registrations.ts`, which is public in this repository, or
  * from a deployment admin's `seed:*` run.
@@ -25,8 +25,9 @@ export const list = query({
     convexServer: v.optional(publicConvexServer),
   })),
   handler: async (ctx, { sessionToken }) => {
-    if (await resolveSession(ctx.db, sessionToken) === null) throw new ConvexError(NOT_SIGNED_IN);
-    const organizations = await ctx.db.query("organizations").withIndex("by_name").collect();
+    const session = await resolveSession(ctx.db, sessionToken);
+    if (session === null) throw new ConvexError(NOT_SIGNED_IN);
+    const organizations = await organizationsForMember(ctx.db, session.accountId);
     return await Promise.all(organizations.map(async (organization) => {
       const repositories = await ctx.db.query("codeRepositories").withIndex("by_organization", (q) => q.eq("organizationId", organization._id)).collect();
       return {
@@ -42,8 +43,8 @@ export const list = query({
  * Creates an organization with its Convex server, owned by the signed-in person, who must be the one account that may
  * create one (`model/organizationOwner.ts`). They choose the server: `managed`, where Jive creates the
  * server in its own Convex team, or `selfHosted`, the address and admin key of a Convex backend they run. Refuses a
- * name already taken, checked before a managed server is created and again when the
- * organization is recorded. The new organization is bound to no GitHub account, so no repository joins it yet.
+ * name already taken. Managed allocation is fenced by `organizationCreations` before any external create;
+ * retries recover only its recorded project. The new organization is bound to no GitHub account, so no repository joins it yet.
  */
 export const create = action({
   args: { sessionToken: v.string(), name: v.string(), convexServer: convexServerChoice },
@@ -54,14 +55,16 @@ export const create = action({
     if (caller.status === "notSignedIn") throw new ConvexError(NOT_SIGNED_IN);
     if (caller.status === "mayNotCreate") throw new ConvexError("This account may not create an organization.");
     if (!ORGANIZATION_NAME.test(name)) throw new ConvexError("An organization name is 3 to 64 lowercase letters, digits and inner hyphens.");
+    if (REGISTRATIONS.some(registration => registration.organizationName === name)) throw new ConvexError(`An organization named ${name} already exists.`);
     if (choice.hosting === "selfHosted" && !/^https?:\/\/[^/\s]+/.test(choice.url)) {
       throw new ConvexError("A self-hosted Convex server's address is an http or https URL.");
     }
+    if (choice.hosting === "managed") {
+      return { name, convexServer: await ctx.runAction(internal.organizationCreations.managed, { sessionToken, name }) };
+    }
     if (await ctx.runQuery(internal.organizations.isNameTaken, { name })) throw new ConvexError(`An organization named ${name} already exists.`);
-    const created: ConvexServer = choice.hosting === "managed"
-      ? await createManagedConvexServer({ organizationName: name })
-      : { hosting: "selfHosted", url: choice.url };
-    const organizationId = await ctx.runMutation(internal.organizations.insert, { name, convexServer: created, createdByAccountId: caller.accountId });
+    const created: ConvexServer = { hosting: "selfHosted", url: choice.url };
+    const organizationId = await ctx.runMutation(internal.organizations.insert, { name, convexServer: created, createdByAccountId: caller.accountId, sessionToken });
     if (choice.hosting === "selfHosted") await ctx.runAction(components.accountKeys.convexServer.save, { organizationId, credential: choice.adminKey });
     return { name, convexServer: publicConvexServerOf(created) };
   },
@@ -81,12 +84,14 @@ async function readDeployTarget(db: DatabaseReader, target: {
   readonly askedByAccountId?: Id<"accounts"> | undefined;
 }) {
   const organization = await db.get(target.organizationId);
+  if (target.askedByAccountId !== undefined && (await membershipOf(db, target.organizationId, target.askedByAccountId))?.role !== "owner") {
+    return { status: "refused" as const, reason: NOT_A_MEMBER };
+  }
   const bound = organization?.convexServer?.codeRepositoryId;
   return deployTargetOf({
     organization,
     repository: await db.get(target.codeRepositoryId),
     boundRepository: bound === undefined ? null : await db.get(bound),
-    askedByAccountId: target.askedByAccountId,
   });
 }
 
@@ -185,6 +190,7 @@ export const recordRegisteredOwner = internalMutation({
     const account = await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", REGISTERED_OWNER_USERNAME)).unique();
     if (account === null) return false;
     await ctx.db.patch(organization._id, { ownerAccountId: account._id });
+    await initializeOwnerMembership(ctx.db, (await ctx.db.get(organization._id))!);
     return true;
   },
 });
@@ -197,13 +203,24 @@ export const isNameTaken = internalQuery({
 
 /** Records a new organization with its Convex server, owned by its creator, and configures its `convex-deployment` implementation. */
 export const insert = internalMutation({
-  args: { name: v.string(), convexServer, createdByAccountId: v.id("accounts") },
+  args: { name: v.string(), convexServer, createdByAccountId: v.id("accounts"), sessionToken: v.optional(v.string()) },
   returns: v.id("organizations"),
-  handler: async (ctx, { name, convexServer, createdByAccountId }) => {
-    if (await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", name)).unique() !== null) {
+  handler: async (ctx, { name, convexServer, createdByAccountId, sessionToken }) => {
+    if (sessionToken !== undefined) {
+      const account = await accountOfSession(ctx.db, sessionToken);
+      if (account === null || account._id !== createdByAccountId || !mayCreateOrganizations(account)) throw new ConvexError(NOT_SIGNED_IN);
+    }
+    const reservation = await ctx.db.query("organizationCreations").withIndex("by_name", q => q.eq("name", name)).unique();
+    if (reservation !== null && (convexServer.hosting !== "managed" || reservation.accountId !== createdByAccountId || sessionToken === undefined)) {
+      throw new ConvexError("The organization name is reserved for managed creation.");
+    }
+    const existing = await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", name)).unique();
+    if (existing !== null) {
+      if (reservation !== null && existing.createdByAccountId === createdByAccountId && existing.convexServer?.url === convexServer.url && existing.convexServer.hosting === convexServer.hosting && (await organizationsOwnedBy(ctx.db, createdByAccountId)).some(row => row._id === existing._id)) return existing._id;
       throw new ConvexError(`An organization named ${name} already exists.`);
     }
     const organizationId = await ctx.db.insert("organizations", { name, convexServer, createdByAccountId, ownerAccountId: createdByAccountId });
+    await initializeOwnerMembership(ctx.db, (await ctx.db.get(organizationId))!);
     await ctx.db.insert("resourceImplementations", { organizationId, kind: "convex-deployment", implementation: CONVEX_DEPLOYMENT_IMPLEMENTATION });
     return organizationId;
   },
@@ -231,15 +248,17 @@ export const convexServerOf = internalQuery({
 });
 
 /**
- * An organization's Convex server address, or null when it has none: what an organization package's `deploy-plan`
- * names as its deploy's URL. It runs in the build job, which cannot sign in, so this needs no session; `list` shows the
- * same address to any signed-in account.
+ * A member's organization's recorded server address. Missing, nonmember and unauthenticated reads all return null.
+ * Build planning uses its separately verified, repository-scoped CI route.
  */
 export const convexServerUrl = query({
-  args: { name: v.string() },
+  args: { name: v.string(), sessionToken: v.optional(v.string()) },
   returns: v.union(v.null(), v.string()),
-  handler: async (ctx, { name }) => {
+  handler: async (ctx, { name, sessionToken }) => {
+    const session = sessionToken === undefined ? null : await resolveSession(ctx.db, sessionToken);
+    if (session === null) return null;
     const organization = await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", name)).unique();
+    if (organization === null || await membershipOf(ctx.db, organization._id, session.accountId) === null) return null;
     return organization?.convexServer?.url ?? null;
   },
 });
@@ -269,12 +288,46 @@ export const usage = action({
     if (token === undefined || token.trim() === "" || !Number.isInteger(team) || team <= 0) {
       throw new ConvexError("This Jive server has no Convex team to read usage from.");
     }
-    return await Promise.all(caller.managed.map(async ({ name, url }) => {
+    const result = await Promise.all(caller.managed.map(async ({ name, url }) => {
       try {
         return { name, usage: { status: "measured" as const, ...await readCurrentMonthUsage({ deploymentUrl: url, token: token.trim() }) } };
       } catch {
         return { name, usage: { status: "unavailable" as const, reason: "Its Convex deployment did not report its usage." } };
       }
     }));
+    const current = await ctx.runQuery(internal.organizations.ownedManagedServers, { sessionToken, team });
+    if (current.status === "notSignedIn") throw new ConvexError(NOT_SIGNED_IN);
+    if (current.status !== "owner") throw new ConvexError(NOT_A_MEMBER);
+    return result.filter(({ name }) => current.managed.some((server) => server.name === name && caller.managed.some((previous) => previous.name === name && previous.url === server.url)));
+  },
+});
+
+/**
+ * How many organizations a live account can reach, as numbers only: the deploy prints them, so a deploy that left a
+ * registered organization with no owner shows it. `registeredWithOwner` counts `REGISTRATIONS` that exist here and have
+ * an owner membership; `withoutOwner` counts every organization that has none, which no account can see.
+ */
+export const membershipCounts = internalQuery({
+  args: {},
+  returns: v.object({ organizations: v.number(), withoutOwner: v.number(), registeredWithOwner: v.number() }),
+  handler: async (ctx) => {
+    const organizations = await ctx.db.query("organizations").collect();
+    const owners = new Set((await ctx.db.query("organizationMemberships").collect()).filter(({ role }) => role === "owner").map(({ organizationId }) => organizationId));
+    const registered = new Set(REGISTRATIONS.map(({ organizationName }) => organizationName));
+    return {
+      organizations: organizations.length,
+      withoutOwner: organizations.filter(({ _id }) => !owners.has(_id)).length,
+      registeredWithOwner: organizations.filter(({ _id, name }) => registered.has(name) && owners.has(_id)).length,
+    };
+  },
+});
+
+/** Migrates existing owners once; deleting a membership after this is permanent across deployments. */
+export const initializeMemberships = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    for (const organization of await ctx.db.query("organizations").collect()) await initializeOwnerMembership(ctx.db, organization);
+    return null;
   },
 });

@@ -26,7 +26,7 @@ export interface Registration {
    * secret, then deploying, replaces the token every jive-sh pipeline is handed.
    */
   readonly npmConnectionFromDeploymentVariable: Option.Option<string>;
-  /** Whether a deploy creates the organization's managed Convex server, in Jive's own team, when it has none (`model/convexServers.ts`). */
+  /** Whether a deploy requires this organization's existing managed Convex server; a missing mapping never allocates a replacement. */
   readonly managedConvexServer: boolean;
   /** GitHub's id of the one repository that deploys the organization's Convex server. */
   readonly convexServerRepositoryId: string;

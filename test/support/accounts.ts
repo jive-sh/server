@@ -32,6 +32,7 @@ export async function organizationOwnedBy(username: string, input: {
     await importRow("organizations", { name: input.organizationName, seeded: true, ownerAccountId });
     const organizationId = await idOf(`ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "${input.organizationName}")).first()`);
     await importRow("codeRepositories", { organizationId, ...input.repository });
+    await convex(["run", "organizations:initializeMemberships", "{}"]);
     return { organizationId };
   } finally {
     rmSync(directory, { recursive: true, force: true });
