@@ -1,3 +1,4 @@
+import { workflow } from "./model/workflowValues";
 import { accountPreferences } from "./model/accountPreferences";
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
@@ -42,6 +43,16 @@ export const pipelineJob = v.object({
  * npm package) are held in that resource's component, and the organization's npm connection in `accountKeys`.
  */
 export default defineSchema({
+  workflowCatalog: defineTable({
+    active: v.optional(v.object({ generation: v.string(), collectedAt: v.number() })),
+    attempt: v.optional(v.object({ generation: v.string(), startedAt: v.number() })),
+    lastError: v.optional(v.object({ at: v.number(), reason: v.string() })),
+  }),
+  workflowCatalogPages: defineTable({
+    generation: v.string(),
+    workflows: v.array(workflow),
+  }).index("by_generation", ["generation"]),
+
   /** A permanent allocation fence. An uncertain external create is never retried by allocating again. */
   organizationCreations: defineTable({
     name: v.string(),

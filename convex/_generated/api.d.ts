@@ -823,6 +823,24 @@ export declare const api: {
       { signature: ArrayBuffer }
     >;
   };
+  workflows: {
+    list: FunctionReference<
+      "query",
+      "public",
+      { sessionToken: string },
+      {
+        collectedAt: number | null;
+        workflows: Array<{
+          description: string;
+          name: string;
+          npmUrl: string;
+          publishedAt: number;
+          repositoryUrl: string | null;
+          version: string;
+        }>;
+      }
+    >;
+  };
 };
 
 /**
@@ -1777,6 +1795,66 @@ export declare const internal: {
       "internal",
       { sessionToken: string },
       null | { sealed: null | { keyVersion: number; sealedPrivateKey: string } }
+    >;
+  };
+  workflows: {
+    begin: FunctionReference<
+      "mutation",
+      "internal",
+      { generation: string },
+      null | Array<string>
+    >;
+    discard: FunctionReference<
+      "mutation",
+      "internal",
+      { generation: string },
+      null
+    >;
+    finish: FunctionReference<
+      "mutation",
+      "internal",
+      { error?: string; generation: string },
+      { collectedAt: number; soleWorkflow: string | null } | null
+    >;
+    refresh: FunctionReference<
+      "action",
+      "internal",
+      {},
+      | {
+          collectedAt: number;
+          soleWorkflow: string | null;
+          status: "collected";
+        }
+      | { reason: string; status: "failed" }
+      | { status: "busy" }
+    >;
+    refreshOnDeploy: FunctionReference<
+      "action",
+      "internal",
+      { environment: string; sourceCommitSha: string },
+      | {
+          collectedAt: number;
+          soleWorkflow: string | null;
+          status: "collected";
+        }
+      | { reason: string; status: "failed" }
+      | { status: "busy" }
+    >;
+    stage: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        generation: string;
+        workflows: Array<{
+          description: string;
+          name: string;
+          npmUrl: string;
+          publishedAt: number;
+          repositoryUrl: string | null;
+          version: string;
+        }>;
+      },
+      null
     >;
   };
 };

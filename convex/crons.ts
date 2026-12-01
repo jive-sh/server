@@ -6,4 +6,6 @@ const crons = cronJobs();
 // The hour is one nobody is signing in at, and nothing depends on when it runs.
 crons.daily("delete old login history", { hourUTC: 9, minuteUTC: 17 }, internal.linkedDevices.prune, {});
 
+crons.hourly("collect public workflows", { minuteUTC: 23 }, internal.workflows.refresh, {});
+
 export default crons;
