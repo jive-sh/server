@@ -3,7 +3,8 @@ import { convexTest } from "convex-test";
 import { internal, api } from "../convex/_generated/api";
 import schema from "../convex/schema";
 import accountKeysSchema from "../convex/components/accountKeys/schema";
-import packageRegistryNpmSchema from "../node_modules/jive-resource-connector-package-registry-npm/src/component/schema";
+import packageRegistryNpmSchema from "../node_modules/jive-connector-package-registry-npm/src/component/schema";
+import gitHostGithubSchema from "../node_modules/jive-connector-git-host-github/src/component/schema";
 import { billingOf } from "../convex/model/organizationBilling";
 import { sha256Hex } from "../convex/model/tokens";
 
@@ -17,6 +18,7 @@ const NOT_SIGNED_IN = "The session token opens no live session. Sign in again.";
 
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
+  "../convex/connections.ts": () => import("../convex/connections"),
   "../convex/organizations.ts": () => import("../convex/organizations"),
   "../convex/organizationMemberships.ts": () => import("../convex/organizationMemberships"),
 };
@@ -25,14 +27,19 @@ const accountKeysModules = {
   "../convex/components/accountKeys/npmConnection.ts": () => import("../convex/components/accountKeys/npmConnection"),
 };
 const packageRegistryNpmModules = {
-  "../component/_generated/api.ts": () => import("../node_modules/jive-resource-connector-package-registry-npm/src/component/_generated/api"),
-  "../component/resource.ts": () => import("../node_modules/jive-resource-connector-package-registry-npm/src/component/resource"),
+  "../component/_generated/api.ts": () => import("../node_modules/jive-connector-package-registry-npm/src/component/_generated/api"),
+  "../component/resource.ts": () => import("../node_modules/jive-connector-package-registry-npm/src/component/resource"),
+};
+const gitHostGithubModules = {
+  "../github/_generated/api.ts": () => import("../node_modules/jive-connector-git-host-github/src/component/_generated/api"),
+  "../github/connection.ts": () => import("../node_modules/jive-connector-git-host-github/src/component/connection"),
 };
 
 async function fixture() {
   const t = convexTest(schema, modules);
   t.registerComponent("accountKeys", accountKeysSchema, accountKeysModules);
   t.registerComponent("packageRegistryNpm", packageRegistryNpmSchema, packageRegistryNpmModules);
+  t.registerComponent("gitHostGithub", gitHostGithubSchema, gitHostGithubModules);
   const accounts = ["owner", "member", "stranger"] as const;
   const hashes = await Promise.all(accounts.map(sha256Hex));
   const ids = await t.run(async (ctx) => {
@@ -121,6 +128,26 @@ describe("who may read them", () => {
 });
 
 describe("connectors", () => {
+  test("GitHub sign-in lists owned organizations and refuses unauthorized or token requests before exchange", async () => {
+    const { t, b, owner } = await fixture();
+    const requests = serve(() => new Response("unexpected exchange", { status: 500 }));
+    const system = "github" as const;
+    const connectable = (sessionToken: string) => t.query(api.connections.connectable, { sessionToken, system });
+    const connect = (sessionToken: string, blob: string) => t.action(api.connections.connect, { sessionToken, system, blob });
+
+    expect(await connectable("owner")).toEqual({ organizations: ["org-a"] });
+    expect(await connectable("member")).toEqual({ organizations: [] });
+    expect(await connectable("nobody")).toEqual({ organizations: [] });
+    await t.run((ctx) => ctx.db.insert("organizationMemberships", { organizationId: b, accountId: owner, role: "owner" }));
+    expect(await connectable("owner")).toEqual({ organizations: ["org-a", "org-b"] });
+
+    const code = JSON.stringify({ code: "fixture", codeVerifier: "v".repeat(43), redirectUri: "http://127.0.0.1:51739/callback" });
+    expect(await connect("nobody", code)).toEqual({ status: "refused", reason: NOT_SIGNED_IN });
+    expect(await connect("member", code)).toMatchObject({ status: "refused" });
+    expect(await connect("owner", "fixture-token")).toEqual({ status: "refused", reason: "Only a system's one-time code can be connected." });
+    expect(requests).toEqual([]);
+  });
+
   test("a member reads the three in order, with the organization's own repositories, packages and server", async () => {
     const { t, a, repository, foreign } = await fixture();
     await inComponent(t)("packageRegistryNpm", async (ctx) => {
@@ -136,6 +163,18 @@ describe("connectors", () => {
     const connected = await read();
     expect(connected).toEqual([github, npm("connected"), convex] as never);
     expect(JSON.stringify(connected)).not.toContain("sealed");
+
+    await inComponent(t)("gitHostGithub", async (ctx) => {
+      const connection = await ctx.db.insert("connections", {
+        organization: "account:fixture", shared: true, system: "github",
+        account: { id: "42", name: "octocat" }, reach: [], sealed: "sealed-github",
+        keyVersion: 1, expiresAt: null, refreshable: false, refreshLockedUntil: 0, connectedAt: 1,
+      });
+      await ctx.db.insert("connectionUses", { connection, organization: a, system: "github", reach: ["acme"] });
+    });
+    const withGithub = await read();
+    expect(withGithub[0]).toEqual({ ...github, state: "connected", account: "octocat" } as never);
+    expect(JSON.stringify(withGithub)).not.toContain("sealed-github");
   });
 
   test("an organization with nothing recorded answers three empty ones", async () => {
