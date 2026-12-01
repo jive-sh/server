@@ -1,0 +1,151 @@
+import { expect, test } from "bun:test";
+import { convexTest } from "convex-test";
+import { ConvexError } from "convex/values";
+import type { Id } from "../convex/_generated/dataModel";
+import { api, internal } from "../convex/_generated/api";
+import { SESSION_ADMIN_REQUIRED, UPDATE_FOR_SESSIONS } from "../convex/model/sessionAdmins";
+import { NOT_SIGNED_IN } from "../convex/model/sessions";
+import { approveSignInRequest, UNUSABLE_SIGN_IN_REQUEST } from "../convex/model/signInRequests";
+import { sha256Hex } from "../convex/model/tokens";
+import schema from "../convex/schema";
+
+const modules = {
+  "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
+  "../convex/linkedDevices.ts": () => import("../convex/linkedDevices"),
+  "../convex/sessions.ts": () => import("../convex/sessions"),
+  "../convex/signInRequests.ts": () => import("../convex/signInRequests"),
+  "../convex/approvalDevices.ts": () => import("../convex/approvalDevices"),
+};
+
+async function fixture() {
+  const t = convexTest(schema, modules);
+  const refs = await t.run(async ({ db }) => {
+    const now = Date.now();
+    const accountId = await db.insert("accounts", { username: "owner", webAuthnUserId: "owner", createdAt: now });
+    const strangerId = await db.insert("accounts", { username: "stranger", webAuthnUserId: "stranger", createdAt: now });
+    const passkeyId = await db.insert("passkeys", { accountId, credentialId: "credential", publicKey: "pub", createdAt: now });
+    const outsidePasskey = await db.insert("passkeys", { accountId: strangerId, credentialId: "outside", publicKey: "pub", createdAt: now });
+    const add = async (id: Id<"accounts">, sessionToken: string, role?: boolean) => {
+      const deviceId = await db.insert("linkedDevices", { accountId: id, kind: "phone", trusted: false, firstSeenAt: now, lastCheckInAt: now, secretHash: sessionToken, sessionAdmin: role });
+      const sessionId = await db.insert("sessions", { accountId: id, deviceId, tokenHash: await sha256Hex(sessionToken), origin: "browser", createdAt: now, expiresAt: now + 60_000 });
+      return { deviceId, sessionId, sessionToken };
+    };
+    const admin = await add(accountId, "admin", true);
+    const member = await add(accountId, "member", false);
+    const target = await add(accountId, "target", false);
+    const foreign = await add(strangerId, "foreign", true);
+    const requestId = await db.insert("signInRequests", { forAccountId: accountId, previousDeviceId: target.deviceId, claimSecretHash: "claim", expiresAt: now + 60_000 });
+    return { admin, member, target, foreign, requestId, accountId, strangerId, passkeyId, outsidePasskey, now };
+  });
+  return { t, ...refs };
+}
+
+async function refusal(call: Promise<unknown>) {
+  const result = await call.catch((error: unknown) => error);
+  expect(result).toBeInstanceOf(ConvexError);
+  return (result as ConvexError<string>).data;
+}
+
+test("another device's admin state is never authority for the caller, and an admin is scoped to its account", async () => {
+  const { t, admin, member, foreign, target, requestId, passkeyId } = await fixture();
+  for (const { sessionToken, who, reason } of [
+    { sessionToken: member.sessionToken, who: admin.deviceId, reason: SESSION_ADMIN_REQUIRED },
+    { sessionToken: foreign.sessionToken, who: target.deviceId, reason: "That device is not one of this account's devices." },
+    { sessionToken: "unknown", who: admin.deviceId, reason: NOT_SIGNED_IN },
+  ]) {
+    for (const fn of [api.linkedDevices.signOut, api.linkedDevices.turnOffSessionAdmin, api.linkedDevices.forget] as const) {
+      expect(await refusal(t.mutation(fn, { sessionToken, deviceId: who }))).toBe(reason);
+    }
+  }
+  expect(await refusal(t.mutation(api.linkedDevices.forget, { sessionToken: admin.sessionToken, deviceId: admin.deviceId }))).toContain("Sign out");
+  expect(await refusal(t.query(internal.signInRequests.approvalSubject, { sessionToken: member.sessionToken, requestId }))).toBe(SESSION_ADMIN_REQUIRED);
+  expect(await refusal(t.mutation(internal.signInRequests.approveFromDevice, { sessionToken: member.sessionToken, requestId, deviceId: admin.deviceId, passkeyId }))).toBe(SESSION_ADMIN_REQUIRED);
+  expect(await refusal(t.query(internal.signInRequests.approvalSubject, { sessionToken: foreign.sessionToken, requestId }))).toContain("expired or was already used");
+  expect(await refusal(t.mutation(api.signInRequests.refuse, { sessionToken: member.sessionToken, requestId }))).toBe(SESSION_ADMIN_REQUIRED);
+  expect(await refusal(t.query(internal.linkedDevices.sessionAdminSubject, { sessionToken: "unknown" }))).toBe(NOT_SIGNED_IN);
+  expect(await refusal(t.query(internal.signInRequests.approvalSubject, { sessionToken: "unknown", requestId }))).toBe(NOT_SIGNED_IN);
+  await t.run(({ db }) => db.patch(requestId, { previousDeviceId: admin.deviceId }));
+  expect(await refusal(t.query(internal.signInRequests.approvalSubject, { sessionToken: admin.sessionToken, requestId }))).toBe(UNUSABLE_SIGN_IN_REQUEST);
+  const shown = await t.query(api.linkedDevices.list, { sessionToken: member.sessionToken });
+  expect(shown.devices).toHaveLength(3);
+  expect(shown.devices[0]).toMatchObject({ deviceId: member.deviceId, thisDevice: true, sessionAdmin: false, sessionStartedAt: expect.any(Number), activeNow: true });
+});
+
+test("grant and remote approval recheck the device, authority and same-account passkey when committing", async () => {
+  const { t, admin, member, target, requestId, passkeyId, outsidePasskey } = await fixture();
+  expect(await refusal(t.mutation(internal.linkedDevices.grantSessionAdmin, {
+    sessionToken: member.sessionToken, deviceId: target.deviceId, passkeyId,
+  }))).toContain("prompt expired");
+  expect(await refusal(t.mutation(internal.linkedDevices.grantSessionAdmin, {
+    sessionToken: member.sessionToken, deviceId: member.deviceId, passkeyId: outsidePasskey,
+  }))).toContain("prompt expired");
+  expect(await refusal(t.mutation(internal.signInRequests.approveFromDevice, {
+    sessionToken: admin.sessionToken, deviceId: admin.deviceId, requestId, passkeyId: outsidePasskey,
+  }))).toContain("expired or was already used");
+  expect(await refusal(t.mutation(internal.signInRequests.approveFromDevice, {
+    sessionToken: admin.sessionToken, deviceId: member.deviceId, requestId, passkeyId,
+  }))).toBe(UNUSABLE_SIGN_IN_REQUEST);
+  await t.mutation(api.linkedDevices.turnOffSessionAdmin, { sessionToken: admin.sessionToken, deviceId: admin.deviceId });
+  expect(await refusal(t.mutation(internal.signInRequests.approveFromDevice, {
+    sessionToken: admin.sessionToken, deviceId: admin.deviceId, requestId, passkeyId,
+  }))).toBe(SESSION_ADMIN_REQUIRED);
+  expect(await t.run(({ db }) => db.get(requestId))).not.toHaveProperty("approvedAt");
+});
+
+test("migration grants only current legacy recipients, and the last admin may sign out", async () => {
+  const { t, accountId, admin, member, target, requestId, now } = await fixture();
+  const expoPushToken = "ExponentPushToken[migrated]";
+  await t.run(async ({ db }) => {
+    await db.patch(admin.deviceId, { sessionAdmin: undefined });
+    await db.patch(target.deviceId, { sessionAdmin: undefined });
+    await db.insert("approvalDevices", { accountId, deviceId: admin.deviceId, expoPushToken, createdAt: now, label: "Phone" });
+  });
+  await t.mutation(internal.linkedDevices.migrateSessionAdmins, {});
+  expect((await t.run(({ db }) => db.get(admin.deviceId)))?.sessionAdmin).toBe(true);
+  expect((await t.run(({ db }) => db.get(target.deviceId)))?.sessionAdmin).toBe(false);
+  expect((await t.query(internal.approvalDevices.pushTargets, { accountId, requestId })).expoPushTokens).toEqual([expoPushToken]);
+  expect(await t.mutation(api.linkedDevices.signOut, { sessionToken: admin.sessionToken, deviceId: admin.deviceId })).toEqual({ sessionsEnded: 1 });
+  await t.mutation(internal.linkedDevices.migrateSessionAdmins, {});
+  expect((await t.run(({ db }) => db.get(admin.deviceId)))?.sessionAdmin).toBe(false);
+  expect((await t.query(internal.approvalDevices.pushTargets, { accountId, requestId })).expoPushTokens).toEqual([]);
+  expect(await t.mutation(api.sessions.renew, { sessionToken: admin.sessionToken })).toBeNull();
+  expect(await t.mutation(api.linkedDevices.signOut, { sessionToken: member.sessionToken, deviceId: member.deviceId })).toEqual({ sessionsEnded: 1 });
+});
+
+test("a direct link proves its request even after the last admin signs out", async () => {
+  const { t, admin, member, accountId, requestId, passkeyId } = await fixture();
+  await t.run(({ db }) => db.patch(requestId, { approvalLinkHash: "link-hash" }));
+  await t.mutation(api.linkedDevices.signOut, { sessionToken: admin.sessionToken, deviceId: admin.deviceId });
+  const approve = (approvalLinkHash: string) => t.run((ctx) => approveSignInRequest(ctx, {
+    requestId, approvalLinkHash, accountId, passkeyId, sessionId: member.sessionId, maybeTrustedMachineName: undefined,
+  }));
+  expect(await refusal(approve("wrong-link"))).toBe(UNUSABLE_SIGN_IN_REQUEST);
+  await approve("link-hash");
+  expect(await refusal(approve("link-hash"))).toBe(UNUSABLE_SIGN_IN_REQUEST);
+});
+
+test("forget deletes the device and its references atomically while keeping other devices and their independent history", async () => {
+  const { t, admin, target, member, accountId, requestId, now } = await fixture();
+  const refs = await t.run(async ({ db }) => {
+    const event = await db.insert("deviceEvents", { accountId, deviceId: target.deviceId, at: now, event: "request", outcome: "pending", requestId });
+    const otherEvent = await db.insert("deviceEvents", { accountId, deviceId: member.deviceId, at: now, event: "request", outcome: "approved", decidedBySessionId: target.sessionId });
+    const challenge = await db.insert("webAuthnChallenges", { challengeHash: "prompt", purpose: "enableSessionAdmin", accountId, deviceId: target.deviceId, sessionId: target.sessionId, expiresAt: now + 60_000 });
+    const registration = await db.insert("approvalDevices", { accountId, deviceId: target.deviceId, expoPushToken: "ExponentPushToken[forgotten]", label: "Phone", createdAt: now });
+    return { event, otherEvent, challenge, registration };
+  });
+  await t.mutation(api.linkedDevices.forget, { sessionToken: admin.sessionToken, deviceId: target.deviceId });
+  expect(await t.run(async ({ db }) => Promise.all([target.deviceId, target.sessionId, requestId, refs.event, refs.challenge, refs.registration].map((id) => db.get(id))))).toEqual(Array(6).fill(null));
+  expect(await t.run(({ db }) => db.get(refs.otherEvent))).toMatchObject({ deviceId: member.deviceId, outcome: "approved" });
+  expect(await t.run(({ db }) => db.get(refs.otherEvent))).not.toHaveProperty("decidedBySessionId");
+  expect(await t.mutation(api.sessions.renew, { sessionToken: target.sessionToken })).toBeNull();
+});
+
+test("all retired remote approval settings writes tell the app to update", async () => {
+  const { t, member } = await fixture();
+  const { sessionToken, deviceId } = member;
+  const expoPushToken = "ExponentPushToken[old-client]";
+  expect(await refusal(t.mutation(api.approvalDevices.enable, { sessionToken, expoPushToken, label: "Phone" }))).toBe(UPDATE_FOR_SESSIONS);
+  expect(await refusal(t.mutation(api.approvalDevices.disable, { sessionToken, expoPushToken }))).toBe(UPDATE_FOR_SESSIONS);
+  expect(await refusal(t.mutation(api.linkedDevices.turnOnRemoteApproval, { sessionToken, expoPushToken }))).toBe(UPDATE_FOR_SESSIONS);
+  expect(await refusal(t.mutation(api.linkedDevices.turnOffRemoteApproval, { sessionToken, deviceId }))).toBe(UPDATE_FOR_SESSIONS);
+});

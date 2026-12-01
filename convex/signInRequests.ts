@@ -1,3 +1,6 @@
+import { approvalRegistrations } from "./model/approvalDevices";
+import { adminSession } from "./model/sessionAdmins";
+import { challengeFor, authorize } from "./keychain";
 import { ConvexError, v } from "convex/values";
 import { Effect } from "effect";
 import { internal } from "./_generated/api";
@@ -8,8 +11,8 @@ import { OPEN_SIGNATURE_WINDOW_MS, claimMessage, openMessage, verifyMachineSigna
 import { machineKeyNameOf } from "./model/naming";
 import { changeEvent, expireRequestEvents, eventOfRequest, recordEvent } from "./model/deviceEvents";
 import { deviceWithKey, insertDevice, isUnnamedComputer, joinDevices, signedOutSince } from "./model/linkedDevices";
-import { NOT_SIGNED_IN, insertAccountSession, resolveAndExtendSession } from "./model/sessions";
-import { SIGN_IN_REQUEST_MS, UNUSABLE_SIGN_IN_REQUEST, describeMachine, isPending, isUnidentifiedMachine, jiveVersionOf } from "./model/signInRequests";
+import { extendLiveSession, insertAccountSession } from "./model/sessions";
+import { approveSignInRequest, SIGN_IN_REQUEST_MS, UNUSABLE_SIGN_IN_REQUEST, describeMachine, isPending, isUnidentifiedMachine, jiveVersionOf } from "./model/signInRequests";
 import { CLAIM_SECRET_PREFIX, SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
 import { relyingPartyOf } from "./model/webAuthn";
 
@@ -53,11 +56,13 @@ export const open = action({
   handler: async (ctx, { previousSessionToken }) => {
     const relyingParty = await Effect.runPromise(relyingPartyOf(process.env.WEBSITE_DOMAIN));
     const claimSecret = mintSecret(CLAIM_SECRET_PREFIX);
+    const approvalLinkSecret = mintSecret("");
     const { requestId, expiresAt, approvalDevices } = await ctx.runMutation(internal.signInRequests.store, {
       claimSecretHash: await sha256Hex(claimSecret),
+      approvalLinkHash: await sha256Hex(approvalLinkSecret),
       ...(previousSessionToken === undefined ? {} : { previousSessionTokenHash: await sha256Hex(previousSessionToken) }),
     });
-    return { requestId, claimSecret, loginUrl: `${relyingParty.origin}/login?request=${requestId}`, expiresAt, approvalDevices };
+    return { requestId, claimSecret, loginUrl: `${relyingParty.origin}/login?request=${requestId}&approval=${approvalLinkSecret}`, expiresAt, approvalDevices };
   },
 });
 
@@ -75,6 +80,7 @@ const caller = v.object({ programs: v.array(v.string()) });
 export const store = internalMutation({
   args: {
     claimSecretHash: v.string(),
+    approvalLinkHash: v.optional(v.string()),
     previousSessionTokenHash: v.optional(v.string()),
     machine: v.optional(storedMachine),
     callers: v.optional(v.array(caller)),
@@ -83,12 +89,13 @@ export const store = internalMutation({
     location: v.optional(location),
   },
   returns: v.object({ requestId: v.string(), expiresAt: v.number(), approvalDevices: v.number() }),
-  handler: async (ctx, { claimSecretHash, previousSessionTokenHash, machine, callers, jiveVersion, ipAddress, location: where }) => {
+  handler: async (ctx, { claimSecretHash, approvalLinkHash, previousSessionTokenHash, machine, callers, jiveVersion, ipAddress, location: where }) => {
     const expiresAt = Date.now() + SIGN_IN_REQUEST_MS;
     const maybePrevious = previousSessionTokenHash === undefined ? undefined : await previousSessionOf(ctx.db, previousSessionTokenHash);
     const maybeAccountId = maybePrevious?.accountId;
     const id = await ctx.db.insert("signInRequests", {
       claimSecretHash,
+      approvalLinkHash,
       expiresAt,
       ...(machine === undefined ? {} : { machine }),
       ...(callers === undefined ? {} : { callers }),
@@ -118,7 +125,7 @@ export const store = internalMutation({
       ...(ipAddress === undefined ? {} : { ipAddress }),
       ...(where === undefined ? {} : { location: where }),
     });
-    const devices = await ctx.db.query("approvalDevices").withIndex("by_account", (q) => q.eq("accountId", maybeAccountId)).collect();
+    const devices = await approvalRegistrations(ctx.db, maybeAccountId);
     if (devices.length > 0) {
       await ctx.scheduler.runAfter(0, internal.approvalDevices.pushSignInRequest, { accountId: maybeAccountId, requestId: id, expiresAt });
     }
@@ -171,9 +178,11 @@ export const openForMachine = internalAction({
     }
     const relyingParty = await Effect.runPromise(relyingPartyOf(process.env.WEBSITE_DOMAIN));
     const claimSecret = mintSecret(CLAIM_SECRET_PREFIX);
+    const approvalLinkSecret = mintSecret("");
     const where = ipAddress === undefined ? undefined : await coarseLocationOf(ipAddress);
     const { requestId, expiresAt, approvalDevices } = await ctx.runMutation(internal.signInRequests.store, {
       claimSecretHash: await sha256Hex(claimSecret),
+      approvalLinkHash: await sha256Hex(approvalLinkSecret),
       ...(previousSessionToken === undefined ? {} : { previousSessionTokenHash: await sha256Hex(previousSessionToken) }),
       machine: {
         publicKey: opener.publicKey,
@@ -186,7 +195,7 @@ export const openForMachine = internalAction({
       ...(ipAddress === undefined ? {} : { ipAddress }),
       ...(where === undefined ? {} : { location: where }),
     });
-    return { status: "opened", request: { requestId, claimSecret, loginUrl: `${relyingParty.origin}/login?request=${requestId}`, expiresAt, approvalDevices } } as const;
+    return { status: "opened", request: { requestId, claimSecret, loginUrl: `${relyingParty.origin}/login?request=${requestId}&approval=${approvalLinkSecret}`, expiresAt, approvalDevices } } as const;
   },
 });
 
@@ -389,6 +398,62 @@ async function deviceClaiming(db: DatabaseWriter, input: {
   });
 }
 
+/** A notification names a request. Only an admin session of the account it was sent to can act on it. */
+async function adminRequest(db: DatabaseReader, { sessionToken, requestId }: { sessionToken: string; requestId: string }) {
+  const { session, device } = await adminSession(db, sessionToken);
+  const id = db.normalizeId("signInRequests", requestId);
+  const request = id === null ? null : await db.get(id);
+  if (request === null || request.forAccountId !== session.accountId || request.approvedAccountId !== undefined || !isPending(request)
+      || request.previousDeviceId === device._id
+      || (device.publicKey !== undefined && request.machine?.publicKey === device.publicKey)) {
+    throw new ConvexError(UNUSABLE_SIGN_IN_REQUEST);
+  }
+  return { session, device, request };
+}
+
+export const approvalSubject = internalQuery({
+  args: { sessionToken: v.string(), requestId: v.string() },
+  returns: v.object({ deviceId: v.id("linkedDevices"), requestId: v.id("signInRequests") }),
+  handler: async (ctx, args) => {
+    const { device, request } = await adminRequest(ctx.db, args);
+    return { deviceId: device._id, requestId: request._id };
+  },
+});
+
+export const approveOptions = action({
+  args: { sessionToken: v.string(), requestId: v.string() },
+  returns: v.object({ options: v.any() }),
+  handler: async (ctx, args): Promise<{ options: unknown }> => {
+    const subject = await ctx.runQuery(internal.signInRequests.approvalSubject, args);
+    return await challengeFor(ctx, { sessionToken: args.sessionToken, purpose: "approveAsSessionAdmin", ...subject });
+  },
+});
+
+export const approve = action({
+  args: { sessionToken: v.string(), requestId: v.string(), challenge: v.string(), response: v.any(), trustedMachineName: v.optional(v.string()) },
+  returns: v.null(),
+  handler: async (ctx, { sessionToken, requestId, challenge, response, trustedMachineName }): Promise<null> => {
+    const subject = await ctx.runQuery(internal.signInRequests.approvalSubject, { sessionToken, requestId });
+    const { passkeyId } = await authorize(ctx, { sessionToken, challenge, response, purpose: "approveAsSessionAdmin", ...subject });
+    return await ctx.runMutation(internal.signInRequests.approveFromDevice, { sessionToken, ...subject, passkeyId, trustedMachineName });
+  },
+});
+
+export const approveFromDevice = internalMutation({
+  args: { sessionToken: v.string(), requestId: v.id("signInRequests"), deviceId: v.id("linkedDevices"), passkeyId: v.id("passkeys"), trustedMachineName: v.optional(v.string()) },
+  returns: v.null(),
+  handler: async (ctx, { sessionToken, requestId, deviceId, passkeyId, trustedMachineName }) => {
+    const { session, device } = await adminRequest(ctx.db, { sessionToken, requestId });
+    if (device._id !== deviceId || (await ctx.db.get(passkeyId))?.accountId !== session.accountId) {
+      throw new ConvexError(UNUSABLE_SIGN_IN_REQUEST);
+    }
+    await approveSignInRequest(ctx, { requestId, accountId: session.accountId, passkeyId, sessionId: session._id, maybeTrustedMachineName: trustedMachineName });
+    await ctx.db.patch(passkeyId, { lastUsedAt: Date.now() });
+    await extendLiveSession(ctx.db, session);
+    return null;
+  },
+});
+
 /**
  * Refuses a request opened for the caller's account: the program that opened it is told at its next claim, and nobody can
  * approve it any more. One opened for no account, or for another, is refused as one that has expired is.
@@ -397,13 +462,8 @@ export const refuse = mutation({
   args: { sessionToken: v.string(), requestId: v.string() },
   returns: v.null(),
   handler: async (ctx, { sessionToken, requestId }) => {
-    const session = await resolveAndExtendSession(ctx.db, sessionToken);
-    if (session === null) throw new ConvexError(NOT_SIGNED_IN);
-    const id = ctx.db.normalizeId("signInRequests", requestId);
-    const request = id === null ? null : await ctx.db.get(id);
-    if (request === null || request.forAccountId !== session.accountId || request.approvedAccountId !== undefined || !isPending(request)) {
-      throw new ConvexError(UNUSABLE_SIGN_IN_REQUEST);
-    }
+    const { session, request } = await adminRequest(ctx.db, { sessionToken, requestId });
+    await extendLiveSession(ctx.db, session);
     await ctx.db.patch(request._id, { refusedAt: Date.now() });
     const event = await eventOfRequest(ctx.db, { requestId: request._id, accountId: session.accountId });
     if (event !== null) await changeEvent(ctx.db, { event, change: { outcome: "refused", decidedBySessionId: session._id } });

@@ -33,12 +33,12 @@ token.
 **A person's session lasts a day after its last use** (Alex, 2026-11-06: "Let's do session length of a day and then
 the each use you talked about extends the expiry to a day after that moment of use"). It ends a day after sign-in, and
 every mutation or action that acts with it moves its end to a day after that call: each `ssh:sign` (every commit
-signature, push and SSH login through jive's agent), `auth:addPasskeyOptions`, `auth:addPasskey`, the `keychain:*` calls
-and `approvalDevices:enable` and `:disable`. They start with `resolveAndExtendSession` (`convex/model/sessions.ts`).
-Foreground clients call `sessions:renew` on opening and returning to view. While visible, they coalesce renewals
-triggered by signed-in reads to at most once every five minutes. Presence checks, background queries, and push
-handling leave the expiry alone. A foreground `jive whoami` renews the computer session. The daemon's periodic
-presence check-ins continue to leave the expiry alone. Pipeline session lifetimes are independent.
+signature, push and SSH login through jive's agent), `auth:addPasskeyOptions`, `auth:addPasskey`, and Keychain mutations.
+The server checks the session before moving its expiry.
+Each successful signed-in check-in renews the account session for 24 hours. Online computers use
+their regular daemon check-in. Visible app and web clients can also call `sessions:renew` on opening, returning to
+view and while a person is reading. Background queries and notification delivery leave the expiry alone.
+Pipeline session lifetimes are independent.
 
 Queries (`ssh:publicKey`, `accounts:me`, `approvalDevices:list`) cannot write in Convex, so they check the session
 without moving its end. There is no upper limit: a session used at least once a day never ends, until it is signed
@@ -74,12 +74,14 @@ its account and passkey.
 | `accounts:setPreferences` | mutation | Update the supplied appearance, theme, or tabStyle fields and return the current preferences. Omitted fields keep their previous values |
 | `sessions:signOut` | mutation | Signs out the device that presents it: every session it holds |
 | `signInRequests:open`, `:describe`, `:claim`, `:addCaller` | action, query, action, action | Sign a program in (below) |
-| `signInRequests:refuse` | mutation | Refuse a request opened for the caller's account |
+| `signInRequests:refuse` | mutation | A session admin refuses a request opened for the caller's account |
 | `POST <site>/sign-in-requests` | HTTP action | Open a sign-in request for a machine, signed with the machine's key (below) |
 | `linkedDevices:list`, `:history`, `:rename`, `:trust`, `:untrust` | queries, mutations | The account's devices and their login history (below) |
-| `linkedDevices:signOut`, `:turnOnRemoteApproval`, `:turnOffRemoteApproval` | mutations | Sign one device out; have sign-in requests pushed to it or not (below) |
+| `linkedDevices:signOut` | mutation | End this device’s sessions, or another device’s sessions if the caller is a session admin |
 | `keychain:list`, `keychain:renamePasskey` | query, mutation | The account's SSH public key and passkeys |
-| `approvalDevices:enable`, `:disable`, `:list` | mutation, mutation, query | Turn phone approval on or off for a phone's Expo push token, and list the account's phones (below) |
+| `linkedDevices:sessionAdminChallenge`, `:turnOnSessionAdmin` | action, action | Prove a passkey on this device and grant it session admin |
+| `linkedDevices:turnOffSessionAdmin`, `:forget` | mutation, mutation | Clear the role on this device or another if admin, and forget another device if admin |
+| `signInRequests:approveOptions`, `:approve` | action, action | Approve an incoming request with a fresh assertion from a session admin |
 
 Both preferences calls require the account's own live session. `@jive-sh/server-client` exports the supported
 choices as `APPEARANCE_CHOICES`, `LOOK_NAMES`, and `TAB_STYLES`. Clients supply their display defaults for
@@ -99,7 +101,7 @@ none gets no more requests, and what it approved and nobody claimed opens nothin
 `test/keychain.test.ts` and `test/phone-approval.test.ts` hold every step to that.
 
 **A program signs in through a sign-in request**, since it holds no passkey: it calls `signInRequests:open` and keeps
-the claim secret; the person opens the `loginUrl` it returns (`https://jive.sh/login?request=<id>`) and signs in or
+the claim secret; the person opens the `loginUrl` it returns (`https://jive.sh/login?request=<id>&approval=<secret>`) and signs in or
 registers there with a passkey, which approves the request; the program then calls `signInRequests:claim` until it
 answers `approved` with a session token of its own. There is no confirmation code (Alex, 2026-11-01: "a human just
 signs in with the passkey. none of this code bullshit"). A request lasts 10 minutes and
@@ -141,14 +143,13 @@ a check-in, over HTTP so the server sees its address:
   the machine key signs
   `jive-device-check-in\n<publicKey>\n<signedAt>\n<SHA-256 of sessionToken, hex>\n<keyStorage>\n<osName>`.
 
-A check-in lets nobody in, trusts nothing and leaves the session's end where it is. A session whose device nothing
+A successful check-in renews the live session. A session whose device nothing
 identifies yet becomes the reported one; a session of an identified device is refused any other identity, so a copied
 token can't move to another row or rename one. What a device was never told of is absent, never made up: a sign-in from
 before 0.26.0, or from a client that doesn't check in, is a row with its dates and no name, and leaves the list when its
 session ends. A machine's claimed request needs no check-in: its key names the row.
 
-`linkedDevices:list` gives each device's name, kind, trust, last use, place and remote approval; a device is **active now**
-when it is signed in and was used within 15 minutes (a check-in, or any call that moves its session's end).
+`linkedDevices:list` gives each device's name, kind, trust, last use, place, session admin status, and the start of its current session. A device is **active now** when it is signed in and was used within 15 minutes (a check-in, or any call that moves its session's end).
 `linkedDevices:history` gives its newest entries, at most 50 of each outcome: each passkey sign-in, phone link and program's request, with when,
 where, the program chain, whether it was approved, refused or expired, and by which device. History is kept 90 days
 (`convex/crons.ts` deletes older entries daily), and limited per outcome (100 sign-ins and 100 approvals, 50 each of the rest),
@@ -158,15 +159,15 @@ reported (`x-forwarded-for`): what was reported, not proof of where a device is.
 `:trust` and `:untrust` change one device and refuse another account's. `machines:*` are the same for computers only,
 for apps that came before. The deploy's `linkedDevices:backfill` gives every session, machine and phone from before a row.
 
-`linkedDevices:signOut` ends every session the device holds, in one transaction, and turns its remote approval off; it touches
-no other device. A request of that device approved before it and not claimed yet opens nothing, and a session of that
-device that was not known to be its own, opened before it, ends when it turns out to be. `signInRequests:refuse` ends a
-request opened for the account: nobody can approve it, its program's next claim answers `gone`, and the history says which
-device refused it. **Remote approval** is per device: `:turnOnRemoteApproval` takes the calling phone's own Expo push token
-and names no other device, `:turnOffRemoteApproval` is for any device of the account, and a request is pushed to every one
-that has it on. A push token another device of the account holds is refused while that device is identified or signed in,
-until its remote approval is off, so learning a token takes no phone's requests. Approving still takes a passkey on the
-phone that approves.
+A device may sign itself out. Another device on the same account may sign it out or forget it only when the
+calling session belongs to a session admin. Sign-out clears that device's role and push registration. Forgetting
+also deletes its device row, sessions, login history and device-bound requests. A device cannot forget itself.
+
+Turning on session admin takes a fresh passkey assertion on the calling device. A phone may register its push
+token in that ceremony. The migrated role goes to the devices that already received remote approval. A session
+admin or the device itself can turn off its role. Admins approve incoming requests with a request-bound passkey
+assertion. The person's own sign-in link has a separate proof that permits direct approval with a passkey on any
+device. Notifications carry the request ID only.
 
 `keychain:list` gives the account's SSH public key and its passkeys: each one's name, when it was added and last used, and
 whether it opened the caller's session; `keychain:renamePasskey` names one.

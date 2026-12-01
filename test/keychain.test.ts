@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { ConvexHttpClient } from "convex/browser";
 import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
-import { registerAccount } from "./support/accounts";
+import { directApproval, registerAccount } from "./support/accounts";
 import { TEST_CONNECTION_KEY, TIMEOUT, convex, generateGithubActionsJwks, initLocalDeployment, startDevServer, type DevServer } from "./support/localBackend";
 import { createSoftwarePasskey, type SoftwarePasskey } from "./support/softwareAuthenticator";
 
@@ -69,7 +69,7 @@ describe("adding a passkey on this device", () => {
     const account = await newAccount();
     const request = await client.action(api.signInRequests.open, {});
     const { options } = await client.action(api.auth.signInOptions, {});
-    await client.action(api.auth.signIn, { challenge: options.challenge, response: await account.passkey.signIn(options), signInRequestId: request.requestId });
+    await client.action(api.auth.signIn, { challenge: options.challenge, response: await account.passkey.signIn(options), ...directApproval(request) });
     const claimed = await client.action(api.signInRequests.claim, { requestId: request.requestId, claimSecret: request.claimSecret });
     if (claimed.status !== "approved") throw new Error("not approved");
     for (const sessionToken of [account.sessionToken, claimed.sessionToken]) {
@@ -183,7 +183,7 @@ describe("removing a passkey", () => {
   const opened = async (passkey: SoftwarePasskey) => {
     const request = await client.action(api.signInRequests.open, {});
     const { options } = await client.action(api.auth.signInOptions, {});
-    await client.action(api.auth.signIn, { challenge: options.challenge, response: await passkey.signIn(options), signInRequestId: request.requestId });
+    await client.action(api.auth.signIn, { challenge: options.challenge, response: await passkey.signIn(options), ...directApproval(request) });
     return request;
   };
   const answerOf = async (request: { readonly requestId: string; readonly claimSecret: string }) =>

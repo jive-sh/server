@@ -117,6 +117,7 @@ export declare const api: {
       "action",
       "public",
       {
+        approvalLinkSecret?: string;
         challenge: string;
         response: any;
         signInRequestId?: string;
@@ -134,6 +135,7 @@ export declare const api: {
       "action",
       "public",
       {
+        approvalLinkSecret?: string;
         challenge: string;
         response: any;
         signInRequestId?: string;
@@ -279,6 +281,12 @@ export declare const api: {
     >;
   };
   linkedDevices: {
+    forget: FunctionReference<
+      "mutation",
+      "public",
+      { deviceId: string; sessionToken: string },
+      null
+    >;
     history: FunctionReference<
       "query",
       "public",
@@ -322,7 +330,8 @@ export declare const api: {
           name?: string;
           osName?: string;
           phoneLinkedAt?: number;
-          remoteApproval?: "on" | "off";
+          sessionAdmin: boolean;
+          sessionStartedAt?: number;
           signedIn: boolean;
           signedInAt?: number;
           thisDevice: boolean;
@@ -335,6 +344,12 @@ export declare const api: {
       "public",
       { deviceId: string; name: string; sessionToken: string },
       null
+    >;
+    sessionAdminChallenge: FunctionReference<
+      "action",
+      "public",
+      { sessionToken: string },
+      { options: any }
     >;
     signOut: FunctionReference<
       "mutation",
@@ -354,10 +369,27 @@ export declare const api: {
       { deviceId: string; sessionToken: string },
       null
     >;
+    turnOffSessionAdmin: FunctionReference<
+      "mutation",
+      "public",
+      { deviceId: string; sessionToken: string },
+      null
+    >;
     turnOnRemoteApproval: FunctionReference<
       "mutation",
       "public",
       { expoPushToken: string; sessionToken: string },
+      null
+    >;
+    turnOnSessionAdmin: FunctionReference<
+      "action",
+      "public",
+      {
+        challenge: string;
+        expoPushToken?: string;
+        response: any;
+        sessionToken: string;
+      },
       null
     >;
     untrust: FunctionReference<
@@ -705,6 +737,24 @@ export declare const api: {
       },
       "added" | "gone"
     >;
+    approve: FunctionReference<
+      "action",
+      "public",
+      {
+        challenge: string;
+        requestId: string;
+        response: any;
+        sessionToken: string;
+        trustedMachineName?: string;
+      },
+      null
+    >;
+    approveOptions: FunctionReference<
+      "action",
+      "public",
+      { requestId: string; sessionToken: string },
+      { options: any }
+    >;
     claim: FunctionReference<
       "action",
       "public",
@@ -838,6 +888,7 @@ export declare const internal: {
       "mutation",
       "internal",
       {
+        approvalLinkSecret?: string;
         credentialId: string;
         publicKey: string;
         signInRequestId?: string;
@@ -859,6 +910,7 @@ export declare const internal: {
       "internal",
       {
         accountId: Id<"accounts">;
+        approvalLinkSecret?: string;
         passkeyId: Id<"passkeys">;
         signInRequestId?: string;
         tokenHash: string;
@@ -888,14 +940,18 @@ export declare const internal: {
           | "addPasskey"
           | "authorizeAddPasskey"
           | "linkPhone"
-          | "removePasskey";
+          | "removePasskey"
+          | "enableSessionAdmin"
+          | "approveAsSessionAdmin";
       },
       null | {
         accountId?: Id<"accounts">;
         authorizedBy?: Id<"passkeys">;
+        deviceId?: Id<"linkedDevices">;
         phoneLink?: true;
         registration?: { username: string; webAuthnUserId: string };
         removes?: Id<"passkeys">;
+        requestId?: Id<"signInRequests">;
         sessionId?: Id<"sessions">;
       }
     >;
@@ -906,6 +962,7 @@ export declare const internal: {
         accountId?: Id<"accounts">;
         authorizedBy?: Id<"passkeys">;
         challengeHash: string;
+        deviceId?: Id<"linkedDevices">;
         phoneLink?: true;
         purpose:
           | "registration"
@@ -913,9 +970,12 @@ export declare const internal: {
           | "addPasskey"
           | "authorizeAddPasskey"
           | "linkPhone"
-          | "removePasskey";
+          | "removePasskey"
+          | "enableSessionAdmin"
+          | "approveAsSessionAdmin";
         registration?: { username: string; webAuthnUserId: string };
         removes?: Id<"passkeys">;
+        requestId?: Id<"signInRequests">;
         sessionId?: Id<"sessions">;
       },
       null
@@ -1096,7 +1156,6 @@ export declare const internal: {
           longitude: number;
           region?: string;
         };
-        renew?: true;
         sessionToken: string;
       },
       { status: "recorded" } | { reason: string; status: "refused" }
@@ -1107,7 +1166,6 @@ export declare const internal: {
       {
         ipAddress?: string;
         machine: { keyStorage: string; osName: string; publicKey: string };
-        renew?: true;
         sessionToken: string;
         signature: string;
         signedAt: number;
@@ -1127,6 +1185,17 @@ export declare const internal: {
       },
       { status: "recorded" } | { reason: string; status: "refused" }
     >;
+    grantSessionAdmin: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        deviceId: Id<"linkedDevices">;
+        expoPushToken?: string;
+        passkeyId: Id<"passkeys">;
+        sessionToken: string;
+      },
+      null
+    >;
     lastSeenBySession: FunctionReference<
       "query",
       "internal",
@@ -1142,6 +1211,13 @@ export declare const internal: {
         };
       }
     >;
+    migrateSessionAdmins: FunctionReference<"mutation", "internal", {}, null>;
+    migrateSessionAdminsOnDeploy: FunctionReference<
+      "action",
+      "internal",
+      { environment: string; sourceCommitSha: string },
+      null
+    >;
     phoneCheckIns: FunctionReference<
       "query",
       "internal",
@@ -1153,6 +1229,12 @@ export declare const internal: {
       "internal",
       { page?: { before: number; cursor: null | string } },
       null
+    >;
+    sessionAdminSubject: FunctionReference<
+      "query",
+      "internal",
+      { sessionToken: string },
+      Id<"linkedDevices">
     >;
   };
   npmSessions: {
@@ -1576,6 +1658,24 @@ export declare const internal: {
       },
       "added" | "gone"
     >;
+    approvalSubject: FunctionReference<
+      "query",
+      "internal",
+      { requestId: string; sessionToken: string },
+      { deviceId: Id<"linkedDevices">; requestId: Id<"signInRequests"> }
+    >;
+    approveFromDevice: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        deviceId: Id<"linkedDevices">;
+        passkeyId: Id<"passkeys">;
+        requestId: Id<"signInRequests">;
+        sessionToken: string;
+        trustedMachineName?: string;
+      },
+      null
+    >;
     claimWithToken: FunctionReference<
       "mutation",
       "internal",
@@ -1624,6 +1724,7 @@ export declare const internal: {
       "mutation",
       "internal",
       {
+        approvalLinkHash?: string;
         callers?: Array<{ programs: Array<string> }>;
         claimSecretHash: string;
         ipAddress?: string;

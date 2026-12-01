@@ -2,10 +2,10 @@ import { ConvexError, v } from "convex/values";
 import { Effect, Schema, pipe } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { internal } from "./_generated/api";
-import type { Doc } from "./_generated/dataModel";
-import { internalAction, internalMutation, internalQuery, mutation, query, type DatabaseWriter } from "./_generated/server";
-import { registerApproval } from "./model/approvalDevices";
-import { resolveAndExtendSession, resolveSession } from "./model/sessions";
+import { internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import { approvalRegistrations } from "./model/approvalDevices";
+import { resolveSession } from "./model/sessions";
+import { UPDATE_FOR_SESSIONS } from "./model/sessionAdmins";
 import { describeMachine, jiveVersionOf, signInRequestNotification } from "./model/signInRequests";
 
 /**
@@ -28,46 +28,26 @@ export const SIGN_IN_REQUEST_CHANNEL = "sign-in-requests";
 
 const device = v.object({ label: v.string(), createdAt: v.number() });
 
-async function callerOf(db: DatabaseWriter, sessionToken: string): Promise<Doc<"sessions">> {
-  const session = await resolveAndExtendSession(db, sessionToken);
-  if (session === null) throw new ConvexError("Sign in again: this session has expired or was signed out.");
-  return session;
-}
-
-/**
- * Turns phone approval on for this phone. A push token proves nothing of who holds the phone, so one registered to another
- * account is refused whatever device it is on: only that account turns it off (`disable`).
- */
+// Retired clients receive an explicit update message on their previous settings calls.
 export const enable = mutation({
   args: { sessionToken: v.string(), expoPushToken: v.string(), label: v.string() },
   returns: v.null(),
-  handler: async (ctx, { sessionToken, expoPushToken, label }) => {
-    await registerApproval(ctx.db, { session: await callerOf(ctx.db, sessionToken), expoPushToken, label });
-    return null;
-  },
+  handler: () => { throw new ConvexError(UPDATE_FOR_SESSIONS); },
 });
 
-/** Turns phone approval off for this phone; a token of another account is left alone. */
 export const disable = mutation({
   args: { sessionToken: v.string(), expoPushToken: v.string() },
   returns: v.null(),
-  handler: async (ctx, { sessionToken, expoPushToken }) => {
-    const { accountId } = await callerOf(ctx.db, sessionToken);
-    const existing = await ctx.db.query("approvalDevices").withIndex("by_expo_push_token", (q) => q.eq("expoPushToken", expoPushToken)).unique();
-    if (existing !== null && existing.accountId === accountId) await ctx.db.delete(existing._id);
-    return null;
-  },
+  handler: () => { throw new ConvexError(UPDATE_FOR_SESSIONS); },
 });
 
-/** The account's approval devices; null when the session token opens no live session. */
 export const list = query({
   args: { sessionToken: v.string() },
   returns: v.union(v.null(), v.array(device)),
   handler: async (ctx, { sessionToken }) => {
     const session = await resolveSession(ctx.db, sessionToken);
     if (session === null) return null;
-    const devices = await ctx.db.query("approvalDevices").withIndex("by_account", (q) => q.eq("accountId", session.accountId)).collect();
-    return devices.map(({ label, createdAt }) => ({ label, createdAt }));
+    return (await approvalRegistrations(ctx.db, session.accountId)).map(({ label, createdAt }) => ({ label, createdAt }));
   },
 });
 
@@ -76,7 +56,7 @@ export const pushTargets = internalQuery({
   returns: v.object({ title: v.string(), body: v.string(), expoPushTokens: v.array(v.string()) }),
   handler: async (ctx, { accountId, requestId }) => {
     const request = await ctx.db.get(requestId);
-    const devices = await ctx.db.query("approvalDevices").withIndex("by_account", (q) => q.eq("accountId", accountId)).collect();
+    const devices = await approvalRegistrations(ctx.db, accountId);
     const maybeMachine = request?.machine === undefined ? undefined : await describeMachine(ctx.db, { accountId, machine: request.machine });
     const { title, body } = signInRequestNotification({
       maybeJiveVersion: request === null ? undefined : jiveVersionOf(request),

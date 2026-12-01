@@ -3,7 +3,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
 import { TIMEOUT, convex, generateGithubActionsJwks, initLocalDeployment, startDevServer, type DevServer } from "./support/localBackend";
-import { registerAccount } from "./support/accounts";
+import { directApproval, registerAccount } from "./support/accounts";
 import { createSoftwarePasskey, type SoftwarePasskey } from "./support/softwareAuthenticator";
 
 /**
@@ -26,15 +26,15 @@ afterAll(async () => {
   await devServer?.stop();
 });
 
-const register = (passkey: SoftwarePasskey, signInRequestId?: string) => registerAccount(client, passkey, signInRequestId);
+const register = (passkey: SoftwarePasskey, request?: { requestId: string; loginUrl: string }) => registerAccount(client, passkey, request);
 
-async function signIn(passkey: SoftwarePasskey, input: { readonly signInRequestId?: string; readonly origin?: string } = {}) {
+async function signIn(passkey: SoftwarePasskey, input: { readonly approvalLinkSecret?: string; readonly signInRequestId?: string; readonly origin?: string } = {}) {
   const { options } = await client.action(api.auth.signInOptions, {});
   const response = await passkey.signIn(options, input.origin);
   return await client.action(api.auth.signIn, {
     challenge: options.challenge,
     response,
-    ...(input.signInRequestId === undefined ? {} : { signInRequestId: input.signInRequestId }),
+    ...(input.signInRequestId === undefined ? {} : { signInRequestId: input.signInRequestId, approvalLinkSecret: input.approvalLinkSecret }),
   });
 }
 
@@ -112,7 +112,7 @@ describe("a program signing in through a sign-in request", () => {
     const registered = await register(passkey);
 
     const request = await client.action(api.signInRequests.open, {});
-    expect(request.loginUrl).toBe(`https://jive.sh/login?request=${request.requestId}`);
+    expect(request.loginUrl).toStartWith(`https://jive.sh/login?request=${request.requestId}&approval=`);
     expect(request.claimSecret).toStartWith("jive_claim_");
     expect(await client.query(api.signInRequests.describe, { requestId: request.requestId }))
       .toEqual({ status: "pending", callers: [], requestedAt: expect.any(Number) as unknown as number });
@@ -121,7 +121,7 @@ describe("a program signing in through a sign-in request", () => {
     expect(await client.action(api.signInRequests.claim, { requestId: request.requestId, claimSecret: request.claimSecret }))
       .toEqual({ status: "pending" });
 
-    const browser = await signIn(passkey, { signInRequestId: request.requestId });
+    const browser = await signIn(passkey, { ...directApproval(request) });
     expect(await client.action(api.signInRequests.claim, { requestId: request.requestId, claimSecret: "jive_claim_wrong" }))
       .toEqual({ status: "gone" });
     const claimed = await client.action(api.signInRequests.claim, { requestId: request.requestId, claimSecret: request.claimSecret });
@@ -138,14 +138,14 @@ describe("a program signing in through a sign-in request", () => {
     const passkey = await createSoftwarePasskey("jive.sh");
     await register(passkey);
     const request = await client.action(api.signInRequests.open, {});
-    await signIn(passkey, { signInRequestId: request.requestId });
-    expect(await refusal(signIn(passkey, { signInRequestId: request.requestId }))).toContain("expired or was already used");
+    await signIn(passkey, { ...directApproval(request) });
+    expect(await refusal(signIn(passkey, { ...directApproval(request) }))).toContain("expired or was already used");
     expect(await client.query(api.signInRequests.describe, { requestId: "not-an-id" })).toBeNull();
   }, TIMEOUT);
 
   test("registering from the login page approves the request too", async () => {
     const request = await client.action(api.signInRequests.open, {});
-    const registered = await register(await createSoftwarePasskey("jive.sh"), request.requestId);
+    const registered = await register(await createSoftwarePasskey("jive.sh"), request);
     const claimed = await client.action(api.signInRequests.claim, { requestId: request.requestId, claimSecret: request.claimSecret });
     if (claimed.status !== "approved") throw new Error(`expected approved, got ${claimed.status}`);
     expect(await client.query(api.accounts.me, { sessionToken: claimed.sessionToken })).toMatchObject({ username: registered.username });

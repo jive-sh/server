@@ -194,6 +194,7 @@ export type DataModel = {
         "at",
         "_creationTime",
       ];
+      by_deciding_session: ["decidedBySessionId", "_creationTime"];
       by_device: ["deviceId", "at", "_creationTime"];
       by_request: ["requestId", "_creationTime"];
       by_session: ["sessionId", "_creationTime"];
@@ -223,6 +224,7 @@ export type DataModel = {
       phoneLinkedAt?: number;
       publicKey?: string;
       secretHash?: string;
+      sessionAdmin?: boolean;
       signedOutAt?: number;
       trusted: boolean;
       _id: Id<"linkedDevices">;
@@ -249,6 +251,7 @@ export type DataModel = {
       | "phoneLinkedAt"
       | "publicKey"
       | "secretHash"
+      | "sessionAdmin"
       | "signedOutAt"
       | "trusted";
     indexes: {
@@ -541,6 +544,7 @@ export type DataModel = {
   signInRequests: {
     document: {
       addsPasskeyAuthorizedBy?: Id<"passkeys">;
+      approvalLinkHash?: string;
       approvedAccountId?: Id<"accounts">;
       approvedAt?: number;
       approvedPasskeyId?: Id<"passkeys">;
@@ -575,6 +579,7 @@ export type DataModel = {
       | "_creationTime"
       | "_id"
       | "addsPasskeyAuthorizedBy"
+      | "approvalLinkHash"
       | "approvedAccountId"
       | "approvedAt"
       | "approvedPasskeyId"
@@ -603,6 +608,14 @@ export type DataModel = {
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
+      by_approved_machine: [
+        "approvedAccountId",
+        "machine.publicKey",
+        "_creationTime",
+      ];
+      by_asking_machine: ["forAccountId", "machine.publicKey", "_creationTime"];
+      by_opening_session: ["openedBySessionId", "_creationTime"];
+      by_previous_device: ["previousDeviceId", "_creationTime"];
     };
     searchIndexes: {};
     vectorIndexes: {};
@@ -629,6 +642,7 @@ export type DataModel = {
       accountId?: Id<"accounts">;
       authorizedBy?: Id<"passkeys">;
       challengeHash: string;
+      deviceId?: Id<"linkedDevices">;
       expiresAt: number;
       phoneLink?: true;
       purpose:
@@ -637,9 +651,12 @@ export type DataModel = {
         | "addPasskey"
         | "authorizeAddPasskey"
         | "linkPhone"
-        | "removePasskey";
+        | "removePasskey"
+        | "enableSessionAdmin"
+        | "approveAsSessionAdmin";
       registration?: { username: string; webAuthnUserId: string };
       removes?: Id<"passkeys">;
+      requestId?: Id<"signInRequests">;
       sessionId?: Id<"sessions">;
       _id: Id<"webAuthnChallenges">;
       _creationTime: number;
@@ -650,6 +667,7 @@ export type DataModel = {
       | "accountId"
       | "authorizedBy"
       | "challengeHash"
+      | "deviceId"
       | "expiresAt"
       | "phoneLink"
       | "purpose"
@@ -657,11 +675,15 @@ export type DataModel = {
       | "registration.username"
       | "registration.webAuthnUserId"
       | "removes"
+      | "requestId"
       | "sessionId";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
       by_challenge_hash: ["challengeHash", "_creationTime"];
+      by_device: ["deviceId", "_creationTime"];
+      by_request: ["requestId", "_creationTime"];
+      by_session: ["sessionId", "_creationTime"];
     };
     searchIndexes: {};
     vectorIndexes: {};

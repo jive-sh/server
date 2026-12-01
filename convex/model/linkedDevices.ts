@@ -29,7 +29,7 @@ export const isUnnamedComputer = (device: Device): boolean => device.kind === "c
 export const nameOf = (device: Device): string | undefined => device.nickname ?? device.osName;
 
 export async function insertDevice(db: DatabaseWriter, device: Omit<Device, "_id" | "_creationTime">): Promise<Id<"linkedDevices">> {
-  return await db.insert("linkedDevices", device);
+  return await db.insert("linkedDevices", { sessionAdmin: false, ...device });
 }
 
 export async function deviceWithKey(db: DatabaseReader, input: { readonly accountId: Id<"accounts">; readonly publicKey: string }): Promise<Device | null> {
@@ -59,7 +59,7 @@ export async function lastActiveOf(db: DatabaseReader, device: Device): Promise<
 }
 
 /**
- * Ends every live session of the device and turns its remote approval off, and returns how many sessions that ended. The
+ * Ends every live session of the device and clears its session admin role, and returns how many sessions that ended. The
  * sessions are revoked one by one, so no call made with any of them after this transaction finds one.
  */
 export async function signOutDevice(db: DatabaseWriter, deviceId: Id<"linkedDevices">): Promise<number> {
@@ -67,8 +67,66 @@ export async function signOutDevice(db: DatabaseWriter, deviceId: Id<"linkedDevi
   const live = await liveSessionsOf(db, deviceId);
   for (const session of live) await db.patch(session._id, { revokedAt: now });
   await turnOffApproval(db, deviceId);
-  await db.patch(deviceId, { signedOutAt: now });
+  await db.patch(deviceId, { signedOutAt: now, sessionAdmin: false });
   return live.length;
+}
+
+/** Delete the device's own records and clear its references in history owned by other devices. */
+export async function forgetDevice(db: DatabaseWriter, device: Device): Promise<void> {
+  const deviceId = device._id;
+  await turnOffApproval(db, deviceId);
+  const requests = new Map<Id<"signInRequests">, Doc<"signInRequests">>();
+  for (const request of await db.query("signInRequests").withIndex("by_previous_device", (q) => q.eq("previousDeviceId", deviceId)).collect()) {
+    // A direct link may have been approved for another account. Keep that account's approval.
+    if (request.approvedAccountId !== undefined && request.approvedAccountId !== device.accountId) {
+      await db.patch(request._id, { previousDeviceId: undefined, previousSignInAt: undefined });
+    } else {
+      requests.set(request._id, request);
+    }
+  }
+  const publicKey = device.publicKey;
+  if (publicKey !== undefined) {
+    for (const request of await db.query("signInRequests").withIndex("by_asking_machine", (q) =>
+      q.eq("forAccountId", device.accountId).eq("machine.publicKey", publicKey)).collect()) {
+      if (request.approvedAccountId === undefined || request.approvedAccountId === device.accountId) requests.set(request._id, request);
+    }
+    for (const request of await db.query("signInRequests").withIndex("by_approved_machine", (q) =>
+      q.eq("approvedAccountId", device.accountId).eq("machine.publicKey", publicKey)).collect()) requests.set(request._id, request);
+    for (const machine of await db.query("machines").withIndex("by_account_and_public_key", (q) =>
+      q.eq("accountId", device.accountId).eq("publicKey", publicKey)).collect()) await db.delete(machine._id);
+  }
+  for (const event of await db.query("deviceEvents").withIndex("by_device", (q) => q.eq("deviceId", deviceId)).collect()) {
+    if (event.requestId !== undefined) {
+      const request = await db.get(event.requestId);
+      if (request !== null && (request.approvedAccountId ?? request.forAccountId) === device.accountId) requests.set(request._id, request);
+    }
+    await db.delete(event._id);
+  }
+  for (const challenge of await db.query("webAuthnChallenges").withIndex("by_device", (q) => q.eq("deviceId", deviceId)).collect()) {
+    await db.delete(challenge._id);
+  }
+  for (const session of await db.query("sessions").withIndex("by_device_and_expiry", (q) => q.eq("deviceId", deviceId)).collect()) {
+    for (const request of await db.query("signInRequests").withIndex("by_opening_session", (q) => q.eq("openedBySessionId", session._id)).collect()) {
+      requests.set(request._id, request);
+    }
+    for (const challenge of await db.query("webAuthnChallenges").withIndex("by_session", (q) => q.eq("sessionId", session._id)).collect()) {
+      await db.delete(challenge._id);
+    }
+    for (const event of await db.query("deviceEvents").withIndex("by_session", (q) => q.eq("sessionId", session._id)).collect()) {
+      await db.delete(event._id);
+    }
+    for (const event of await db.query("deviceEvents").withIndex("by_deciding_session", (q) => q.eq("decidedBySessionId", session._id)).collect()) {
+      await db.patch(event._id, { decidedBySessionId: undefined });
+    }
+    await db.delete(session._id);
+  }
+  for (const request of requests.values()) {
+    for (const challenge of await db.query("webAuthnChallenges").withIndex("by_request", (q) => q.eq("requestId", request._id)).collect()) {
+      await db.delete(challenge._id);
+    }
+    await db.delete(request._id);
+  }
+  await db.delete(deviceId);
 }
 
 /** Deletes the device's approval registrations, so no request is pushed to it. */
@@ -98,8 +156,11 @@ export async function joinDevices(db: DatabaseWriter, input: { readonly from: De
     await db.patch(event._id, { deviceId: into._id });
   }
   await trimEveryOutcome(db, { accountId: into.accountId, deviceId: into._id });
-  for (const approval of await db.query("approvalDevices").withIndex("by_device", (q) => q.eq("deviceId", from._id)).collect()) {
-    await db.patch(approval._id, { deviceId: into._id });
+  const approvals = await db.query("approvalDevices").withIndex("by_device", (q) => q.eq("deviceId", from._id)).collect();
+  // An unidentified legacy admin's registration moves only when a phone check-in presents its token.
+  const keepLegacyApproval = from.sessionAdmin === true && approvals.length > 0;
+  if (!keepLegacyApproval) {
+    for (const approval of approvals) await db.patch(approval._id, { deviceId: into._id });
   }
   const signedInAt = [from.lastSignedInAt, into.lastSignedInAt].filter((at) => at !== undefined);
   const signedOutAt = [from.signedOutAt, into.signedOutAt].filter((at) => at !== undefined);
@@ -110,5 +171,5 @@ export async function joinDevices(db: DatabaseWriter, input: { readonly from: De
     ...(into.phoneLinkedAt === undefined && from.phoneLinkedAt !== undefined ? { phoneLinkedAt: from.phoneLinkedAt } : {}),
     ...(into.nickname === undefined && from.nickname !== undefined ? { nickname: from.nickname } : {}),
   });
-  await db.delete(from._id);
+  if (!keepLegacyApproval) await db.delete(from._id);
 }

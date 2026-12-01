@@ -6,7 +6,7 @@ import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
 import { SESSION_MS } from "../convex/model/sessions";
 import { sha256Hex } from "../convex/model/tokens";
-import { registerAccount } from "./support/accounts";
+import { directApproval, registerAccount } from "./support/accounts";
 import { SERVER_DIR, TEST_CONNECTION_KEY, TIMEOUT, convex, generateGithubActionsJwks, initLocalDeployment, startDevServer, type DevServer } from "./support/localBackend";
 import { createSoftwarePasskey } from "./support/softwareAuthenticator";
 import { gitSignedData, text, verifyGitSignature } from "./support/sshSignature";
@@ -53,7 +53,7 @@ test("sign-up makes the SSH key; a program signed in by a passkey fetches it and
   const request = await client.action(api.signInRequests.open, {});
   expect(await client.action(api.signInRequests.claim, { requestId: request.requestId, claimSecret: request.claimSecret })).toEqual({ status: "pending" });
   const { options } = await client.action(api.auth.signInOptions, {});
-  await client.action(api.auth.signIn, { challenge: options.challenge, response: await passkey.signIn(options), signInRequestId: request.requestId });
+  await client.action(api.auth.signIn, { challenge: options.challenge, response: await passkey.signIn(options), ...directApproval(request) });
   const claimedAt = Date.now();
   const claimed = await client.action(api.signInRequests.claim, { requestId: request.requestId, claimSecret: request.claimSecret });
   if (claimed.status !== "approved") throw new Error(`the approved request was not claimed: ${claimed.status}`);

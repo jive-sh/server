@@ -1,11 +1,13 @@
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
 import { coarseLocationOf } from "./model/ipLocation";
 import { isHeldByAnother, registerApproval } from "./model/approvalDevices";
 import { EVENTS_KEPT_MS, eventsOf } from "./model/deviceEvents";
-import { ACTIVE_WITHIN_MS, deviceWithKey, deviceWithSecret, insertDevice, isRecognisable, joinDevices, lastActiveOf, liveSessionsOf, nameOf, signOutDevice, signedOutSince, turnOffApproval } from "./model/linkedDevices";
+import { ACTIVE_WITHIN_MS, deviceWithKey, deviceWithSecret, insertDevice, isRecognisable, forgetDevice, joinDevices, lastActiveOf, liveSessionsOf, nameOf, signOutDevice, signedOutSince, turnOffApproval } from "./model/linkedDevices";
+import { challengeFor, authorize } from "./keychain";
+import { NO_LINKED_DEVICE, UPDATE_FOR_SESSIONS, requireSessionAdmin, sessionDevice } from "./model/sessionAdmins";
 import { OPEN_SIGNATURE_WINDOW_MS, checkInMessage, verifyMachineSignature } from "./model/machineKeys";
 import { nicknameOf } from "./model/machines";
 import { machineKeyNameOf } from "./model/naming";
@@ -20,7 +22,7 @@ import { coarseLocation, deviceEventKind, deviceEventOutcome, deviceKind } from 
  *
  * A device says what it is with a check-in (`http.ts`), which carries the address it came from: a phone's app or a
  * browser names itself by a secret only it holds, a computer's `jive-daemon` by a signature of its machine key. Nothing a
- * check-in says lets anyone in or makes a device trusted. A computer can sign a foreground renewal request.
+ * check-in says lets anyone in or makes a device trusted. Each valid check-in renews its live session.
  */
 
 const NO_SUCH_DEVICE = "That device is not one of this account's devices.";
@@ -45,8 +47,8 @@ const deviceShown = v.object({
   phoneLinkedAt: v.optional(v.number()),
   ipAddress: v.optional(v.string()),
   location: v.optional(coarseLocation),
-  /** Absent for a device that cannot receive requests. */
-  remoteApproval: v.optional(v.union(v.literal("on"), v.literal("off"))),
+  sessionAdmin: v.boolean(),
+  sessionStartedAt: v.optional(v.number()),
 });
 
 /** The account's devices, the caller's own first, then the last active. A query, so asking does not extend the session. */
@@ -57,13 +59,14 @@ export const list = query({
     const session = await resolveSession(ctx.db, sessionToken);
     if (session === null) throw new ConvexError(NOT_SIGNED_IN);
     const devices = await ctx.db.query("linkedDevices").withIndex("by_account", (q) => q.eq("accountId", session.accountId)).collect();
-    const approvals = await ctx.db.query("approvalDevices").withIndex("by_account", (q) => q.eq("accountId", session.accountId)).collect();
     const now = Date.now();
     const shown = await Promise.all(devices.map(async (device) => {
-      const signedIn = (await liveSessionsOf(ctx.db, device._id)).length > 0;
-      const approves = approvals.some(({ deviceId }) => deviceId === device._id);
+      const live = await liveSessionsOf(ctx.db, device._id);
+      const signedIn = live.length > 0;
+      const sessionStartedAt = device._id === session.deviceId ? session.createdAt
+        : live.reduce<number | undefined>((latest, entry) => Math.max(latest ?? 0, entry.createdAt), undefined);
       // One nothing can recognise again will never sign in again: it leaves the list with its session.
-      if (!signedIn && !approves && !isRecognisable(device)) return undefined;
+      if (!signedIn && device.sessionAdmin !== true && !isRecognisable(device)) return undefined;
       const lastActiveAt = await lastActiveOf(ctx.db, device);
       const name = nameOf(device);
       return {
@@ -80,7 +83,8 @@ export const list = query({
         ...(device.phoneLinkedAt === undefined ? {} : { phoneLinkedAt: device.phoneLinkedAt }),
         ...(device.lastIpAddress === undefined ? {} : { ipAddress: device.lastIpAddress }),
         ...(device.lastLocation === undefined ? {} : { location: device.lastLocation }),
-        ...(approves ? { remoteApproval: "on" as const } : device.kind === "phone" ? { remoteApproval: "off" as const } : {}),
+        sessionAdmin: device.sessionAdmin === true,
+        ...(sessionStartedAt === undefined ? {} : { sessionStartedAt }),
       };
     }));
     return {
@@ -163,44 +167,110 @@ async function renameDevice(db: DatabaseWriter, input: { readonly device: Doc<"l
   await db.patch(input.device._id, { nickname: nickname === "" ? undefined : nickname });
 }
 
-/**
- * Signs the device out: every session it holds ends at once and it gets no more approval notifications. It is the same for
- * the caller's own device, whose session ends with it.
- */
+/** A caller can manage itself. Managing another device first requires the role on the caller's device. */
+async function managedDevice(db: DatabaseWriter, input: { sessionToken: string; deviceId: string; requireOther?: boolean }): Promise<Doc<"linkedDevices">> {
+  const session = await resolveSession(db, input.sessionToken);
+  if (session === null) throw new ConvexError(NOT_SIGNED_IN);
+  const self = session.deviceId === input.deviceId;
+  if (input.requireOther && self) throw new ConvexError("Sign out of this device to end its own session.");
+  if (!self) await requireSessionAdmin(db, session);
+  const device = await deviceOf(db, { accountId: session.accountId, deviceId: input.deviceId });
+  if (!self) await extendLiveSession(db, session);
+  return device;
+}
+
+/** Signs out this device or, for a session admin, another device on the same account. */
 export const signOut = mutation({
   args: { sessionToken: v.string(), deviceId: v.string() },
   returns: v.object({ sessionsEnded: v.number() }),
-  handler: async (ctx, { sessionToken, deviceId }) => {
-    const device = await ownDevice(ctx.db, { sessionToken, deviceId });
+  handler: async (ctx, args) => {
+    const device = await managedDevice(ctx.db, args);
     return { sessionsEnded: await signOutDevice(ctx.db, device._id) };
   },
 });
 
-/** Stops pushing sign-in requests to the device; any of the account's devices may turn it off. */
-export const turnOffRemoteApproval = mutation({
+export const turnOffSessionAdmin = mutation({
   args: { sessionToken: v.string(), deviceId: v.string() },
   returns: v.null(),
-  handler: async (ctx, { sessionToken, deviceId }) => {
-    const device = await ownDevice(ctx.db, { sessionToken, deviceId });
+  handler: async (ctx, args) => {
+    const device = await managedDevice(ctx.db, args);
     await turnOffApproval(ctx.db, device._id);
+    await ctx.db.patch(device._id, { sessionAdmin: false });
     return null;
   },
 });
 
-/**
- * Pushes sign-in requests to the calling device, by the push token the app on it got; there is no naming another device.
- * Approving one still takes a passkey there.
- */
+export const forget = mutation({
+  args: { sessionToken: v.string(), deviceId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const device = await managedDevice(ctx.db, { ...args, requireOther: true });
+    await forgetDevice(ctx.db, device);
+    return null;
+  },
+});
+
+export const sessionAdminSubject = internalQuery({
+  args: { sessionToken: v.string() },
+  returns: v.id("linkedDevices"),
+  handler: async (ctx, { sessionToken }) => {
+    const session = await resolveSession(ctx.db, sessionToken);
+    if (session === null) throw new ConvexError(NOT_SIGNED_IN);
+    const device = await sessionDevice(ctx.db, session);
+    if (device === null || !isRecognisable(device)) throw new ConvexError(NO_LINKED_DEVICE);
+    return device._id;
+  },
+});
+
+export const sessionAdminChallenge = action({
+  args: { sessionToken: v.string() },
+  returns: v.object({ options: v.any() }),
+  handler: async (ctx, { sessionToken }): Promise<{ options: unknown }> => {
+    const deviceId = await ctx.runQuery(internal.linkedDevices.sessionAdminSubject, { sessionToken });
+    return await challengeFor(ctx, { sessionToken, deviceId, purpose: "enableSessionAdmin" });
+  },
+});
+
+export const turnOnSessionAdmin = action({
+  args: { sessionToken: v.string(), challenge: v.string(), response: v.any(), expoPushToken: v.optional(v.string()) },
+  returns: v.null(),
+  handler: async (ctx, { sessionToken, challenge, response, expoPushToken }): Promise<null> => {
+    const deviceId = await ctx.runQuery(internal.linkedDevices.sessionAdminSubject, { sessionToken });
+    const { passkeyId } = await authorize(ctx, { sessionToken, deviceId, challenge, response, purpose: "enableSessionAdmin" });
+    return await ctx.runMutation(internal.linkedDevices.grantSessionAdmin, { sessionToken, deviceId, passkeyId, expoPushToken });
+  },
+});
+
+export const grantSessionAdmin = internalMutation({
+  args: { sessionToken: v.string(), deviceId: v.id("linkedDevices"), passkeyId: v.id("passkeys"), expoPushToken: v.optional(v.string()) },
+  returns: v.null(),
+  handler: async (ctx, { sessionToken, deviceId, passkeyId, expoPushToken }) => {
+    const session = await resolveSession(ctx.db, sessionToken);
+    if (session === null) throw new ConvexError(NOT_SIGNED_IN);
+    const device = await sessionDevice(ctx.db, session);
+    const passkey = await ctx.db.get(passkeyId);
+    if (device?._id !== deviceId || !isRecognisable(device) || passkey?.accountId !== session.accountId) {
+      throw new ConvexError("This passkey prompt expired. Try again.");
+    }
+    if (expoPushToken !== undefined) await registerApproval(ctx.db, { session, expoPushToken, label: nameOf(device) ?? "" });
+    await ctx.db.patch(deviceId, { sessionAdmin: true });
+    await ctx.db.patch(passkeyId, { lastUsedAt: Date.now() });
+    await extendLiveSession(ctx.db, session);
+    return null;
+  },
+});
+
+// Keep these function names for older clients so they see an update instruction.
+export const turnOffRemoteApproval = mutation({
+  args: { sessionToken: v.string(), deviceId: v.string() },
+  returns: v.null(),
+  handler: () => { throw new ConvexError(UPDATE_FOR_SESSIONS); },
+});
+
 export const turnOnRemoteApproval = mutation({
   args: { sessionToken: v.string(), expoPushToken: v.string() },
   returns: v.null(),
-  handler: async (ctx, { sessionToken, expoPushToken }) => {
-    const session = await resolveAndExtendSession(ctx.db, sessionToken);
-    if (session === null) throw new ConvexError(NOT_SIGNED_IN);
-    const device = session.deviceId === undefined ? null : await ctx.db.get(session.deviceId);
-    await registerApproval(ctx.db, { session, expoPushToken, label: device === null ? "" : nameOf(device) ?? "" });
-    return null;
-  },
+  handler: () => { throw new ConvexError(UPDATE_FOR_SESSIONS); },
 });
 
 /** Trusts the computer under `nickname`, as ticking "Trust this machine" on a sign-in request does. */
@@ -269,20 +339,19 @@ export const checkInWithKey = internalAction({
     machine: v.object({ publicKey: v.string(), osName: v.string(), keyStorage: v.string() }),
     signedAt: v.number(),
     signature: v.string(),
-    renew: v.optional(v.literal(true)),
     ipAddress: v.optional(v.string()),
   },
   returns: outcome,
-  handler: async (ctx, { sessionToken, machine, signedAt, signature, renew, ipAddress }): Promise<Outcome> => {
+  handler: async (ctx, { sessionToken, machine, signedAt, signature, ipAddress }): Promise<Outcome> => {
     if (Math.abs(Date.now() - signedAt) > OPEN_SIGNATURE_WINDOW_MS) return { status: "refused", reason: "the machine's clock is more than 5 minutes from Jive's" };
-    const message = checkInMessage({ ...machine, signedAt, sessionTokenHash: await sha256Hex(sessionToken), renew });
+    const message = checkInMessage({ ...machine, signedAt, sessionTokenHash: await sha256Hex(sessionToken) });
     if (!await verifyMachineSignature({ publicKey: machine.publicKey, message, signature })) {
       return { status: "refused", reason: "the check-in was not signed by the machine key it names" };
     }
     const where = await placeOf(ctx, { sessionToken, ipAddress });
     if (where === null) return NO_LIVE_SESSION;
     const device = { kind: "computer" as const, publicKey: machine.publicKey, keyStorage: machine.keyStorage.slice(0, 40), osName: trimmedName(machine.osName) };
-    return await ctx.runMutation(internal.linkedDevices.checkIn, { sessionToken, device, ...where, ...(renew === true ? { renew } : {}) });
+    return await ctx.runMutation(internal.linkedDevices.checkIn, { sessionToken, device, ...where });
   },
 });
 
@@ -321,12 +390,12 @@ export const lastSeenBySession = internalQuery({
  * Records what a device reported on the session's device. A session whose device nothing identifies yet becomes the
  * reported one, joining the device the account already knows by that key or secret. A session whose device is identified
  * stays with it: the same key or secret updates it, and another is refused, so a copied token can't move to, rename or
- * hide in another device. Only a proved foreground computer check-in renews its live session.
+ * hide in another device. A successful check-in renews its live session.
  */
 export const checkIn = internalMutation({
-  args: { sessionToken: v.string(), device: identity, ipAddress: v.optional(v.string()), location: v.optional(coarseLocation), renew: v.optional(v.literal(true)) },
+  args: { sessionToken: v.string(), device: identity, ipAddress: v.optional(v.string()), location: v.optional(coarseLocation) },
   returns: outcome,
-  handler: async (ctx, { sessionToken, device, ipAddress, location, renew }): Promise<Outcome> => {
+  handler: async (ctx, { sessionToken, device, ipAddress, location }): Promise<Outcome> => {
     const session = await resolveSession(ctx.db, sessionToken);
     if (session === null) return NO_LIVE_SESSION;
     const { accountId } = session;
@@ -366,7 +435,7 @@ export const checkIn = internalMutation({
     if (device.kind === "phone" && device.expoPushToken !== undefined) {
       await takeApproval(ctx.db, { accountId, deviceId, expoPushToken: device.expoPushToken });
     }
-    if (device.kind === "computer" && renew === true) await extendLiveSession(ctx.db, session);
+    await extendLiveSession(ctx.db, session);
     return { status: "recorded" };
   },
 });
@@ -381,8 +450,12 @@ async function takeApproval(db: DatabaseWriter, input: { readonly accountId: Id<
   if (approval === null || approval.accountId !== input.accountId || approval.deviceId === input.deviceId) return;
   if (await isHeldByAnother(db, { approval, deviceId: input.deviceId })) return;
   const before = approval.deviceId === undefined ? null : await db.get(approval.deviceId);
+  const legacyAdmin = approval.deviceId === undefined || (before !== null && before.sessionAdmin !== false
+    && !signedOutSince(before, approval.createdAt));
   await db.patch(approval._id, { deviceId: input.deviceId });
+  if (legacyAdmin) await db.patch(input.deviceId, { sessionAdmin: true });
   if (before === null) return;
+  await db.patch(before._id, { sessionAdmin: false });
   const session = await db.query("sessions").withIndex("by_device_and_expiry", (q) => q.eq("deviceId", before._id)).first();
   if (session === null) await db.delete(before._id);
 }
@@ -430,12 +503,42 @@ export const backfill = internalMutation({
     let approvalDevices = 0;
     for (const approval of await ctx.db.query("approvalDevices").collect()) {
       if (approval.deviceId !== undefined) continue;
-      const deviceId = await insertDevice(ctx.db, { accountId: approval.accountId, kind: "phone", osName: approval.label, trusted: false, firstSeenAt: approval.createdAt });
+      const deviceId = await insertDevice(ctx.db, { accountId: approval.accountId, kind: "phone", osName: approval.label, trusted: false, sessionAdmin: true, firstSeenAt: approval.createdAt });
       await ctx.db.patch(approval._id, { deviceId });
       approvalDevices += 1;
     }
     return { sessions, machines: machines.length, approvalDevices };
   },
+});
+
+/** Preserve the devices that already received remote approvals. Explicit off values survive later deploys. */
+export const migrateSessionAdmins = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx) => {
+    // Older registrations had no link to a device. Keep their role on a placeholder until the phone checks in.
+    for (const approval of await ctx.db.query("approvalDevices").collect()) {
+      const holder = approval.deviceId === undefined ? null : await ctx.db.get(approval.deviceId);
+      if (holder === null && approval.deviceId === undefined) {
+        const deviceId = await insertDevice(ctx.db, { accountId: approval.accountId, kind: "phone", trusted: false,
+          sessionAdmin: true, osName: approval.label, firstSeenAt: approval.createdAt });
+        await ctx.db.patch(approval._id, { deviceId });
+      }
+    }
+    for (const device of await ctx.db.query("linkedDevices").collect()) {
+      if (device.sessionAdmin !== undefined) continue;
+      const approvals = await ctx.db.query("approvalDevices").withIndex("by_device", (q) => q.eq("deviceId", device._id)).collect();
+      await ctx.db.patch(device._id, { sessionAdmin: approvals.some((approval) =>
+        approval.accountId === device.accountId && !signedOutSince(device, approval.createdAt)) });
+    }
+    return null;
+  },
+});
+
+export const migrateSessionAdminsOnDeploy = internalAction({
+  args: { sourceCommitSha: v.string(), environment: v.string() },
+  returns: v.null(),
+  handler: (ctx): Promise<null> => ctx.runMutation(internal.linkedDevices.migrateSessionAdmins, {}),
 });
 
 /** For the deploy's log: how many phones checked in and when the last one did, which shows that a released app does. */

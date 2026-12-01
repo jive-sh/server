@@ -4,7 +4,7 @@ import { api } from "../convex/_generated/api";
 import { claimMessage, openMessage } from "../convex/model/machineKeys";
 import { machineKeyNameOf } from "../convex/model/naming";
 import { toBase64Url } from "../convex/model/tokens";
-import { registerAccount } from "./support/accounts";
+import { directApproval, enableSessionAdmin, registerAccount } from "./support/accounts";
 import { TEST_CONNECTION_KEY, TIMEOUT, generateGithubActionsJwks, initLocalDeployment, localSiteUrl, startDevServer, type DevServer } from "./support/localBackend";
 import { createSoftwarePasskey, type SoftwarePasskey } from "./support/softwareAuthenticator";
 
@@ -79,6 +79,7 @@ async function createMachineKey(): Promise<MachineKey> {
 }
 
 interface Opened {
+  readonly loginUrl: string;
   readonly requestId: string;
   readonly claimSecret: string;
   readonly approvalDevices: number;
@@ -110,13 +111,14 @@ async function openForMachine(input: {
   return { status: response.status, body: await response.json() };
 }
 
-async function signIn(passkey: SoftwarePasskey, input: { readonly signInRequestId: string; readonly trustedMachineName?: string }) {
+async function signIn(passkey: SoftwarePasskey, input: { readonly approvalLinkSecret: string; readonly signInRequestId: string; readonly trustedMachineName?: string }) {
   const { options } = await client.action(api.auth.signInOptions, {});
   const response = await passkey.signIn(options);
   return await client.action(api.auth.signIn, {
     challenge: options.challenge,
     response,
     signInRequestId: input.signInRequestId,
+    approvalLinkSecret: input.approvalLinkSecret,
     ...(input.trustedMachineName === undefined ? {} : { trustedMachineName: input.trustedMachineName }),
   });
 }
@@ -133,10 +135,15 @@ async function pushesOf(requestId: string): Promise<PushMessage> {
 async function accountWithPhone() {
   const passkey = await createSoftwarePasskey("jive.sh");
   const account = await registerAccount(client, passkey);
-  await client.mutation(api.approvalDevices.enable, {
+  const checkIn = await fetch(localSiteUrl() + "/device-check-in", {
+    method: "POST",
+    body: JSON.stringify({ sessionToken: account.sessionToken, kind: "phone", osName: "Pixel 10 Pro",
+      deviceSecret: toBase64Url(crypto.getRandomValues(new Uint8Array(32))) }),
+  });
+  expect(checkIn.status).toBe(200);
+  await enableSessionAdmin(client, passkey, {
     sessionToken: account.sessionToken,
-    expoPushToken: `ExponentPushToken[${crypto.randomUUID().replaceAll("-", "")}]`,
-    label: "Pixel 10 Pro",
+    expoPushToken: "ExponentPushToken[" + crypto.randomUUID().replaceAll("-", "") + "]",
   });
   return { passkey, account };
 }
@@ -172,7 +179,7 @@ describe("a machine's sign-in request", () => {
       location: { city: "Toronto", region: "Ontario", countryCode: "CA", latitude: 43.7, longitude: -79.4 },
     });
 
-    await signIn(passkey, { signInRequestId: request.requestId });
+    await signIn(passkey, { ...directApproval(request) });
     // Someone holding the claim secret but not the machine's key gets nothing.
     expect(await client.action(api.signInRequests.claim, { requestId: request.requestId, claimSecret: request.claimSecret })).toEqual({ status: "gone" });
     const other = await createMachineKey();
@@ -207,14 +214,14 @@ describe("a machine's sign-in request", () => {
     const { passkey, account } = await accountWithPhone();
     const key = await createMachineKey();
     const first = (await openForMachine({ key, previousSessionToken: account.sessionToken, programs: ["jive login"] })).body.request!;
-    await signIn(passkey, { signInRequestId: first.requestId, trustedMachineName: "Work laptop" });
+    await signIn(passkey, { ...directApproval(first), trustedMachineName: "Work laptop" });
 
     const second = (await openForMachine({ key, previousSessionToken: account.sessionToken, programs: ["jive login"] })).body.request!;
     const secondPush = await pushesOf(second.requestId);
     expect(secondPush.title).toBe("Approve Sign-In?");
     // This jive doesn't say its version.
     expect(secondPush.body).toBe("jive version: unknown\ndevice: Work laptop\nlocation: Toronto");
-    await signIn(passkey, { signInRequestId: second.requestId });
+    await signIn(passkey, { ...directApproval(second) });
 
     const third = (await openForMachine({ key, previousSessionToken: account.sessionToken, programs: ["jive login"] })).body.request!;
     expect(await client.query(api.signInRequests.describe, { requestId: third.requestId }))
@@ -268,7 +275,7 @@ describe("the account's machines", () => {
     const key = await createMachineKey();
     const before = Date.now();
     const first = (await openForMachine({ key, previousSessionToken: sessionToken, programs: ["jive login"] })).body.request!;
-    await signIn(passkey, { signInRequestId: first.requestId });
+    await signIn(passkey, { ...directApproval(first) });
     // A request opened but never approved adds no machine.
     await openForMachine({ key: await createMachineKey(), previousSessionToken: sessionToken, programs: ["jive login"] });
 
@@ -302,7 +309,7 @@ describe("the account's machines", () => {
     // A second approval moves the last sign-in, and the list puts the machine that signed in last first.
     const other = await createMachineKey();
     const fromOther = (await openForMachine({ key: other, previousSessionToken: sessionToken, programs: ["jive login"] })).body.request!;
-    await signIn(passkey, { signInRequestId: fromOther.requestId, trustedMachineName: "Build box" });
+    await signIn(passkey, { ...directApproval(fromOther), trustedMachineName: "Build box" });
     const both = await client.query(api.machines.list, { sessionToken });
     expect(both.map(({ name, trusted }) => ({ name, trusted }))).toEqual([{ name: "Build box", trusted: true }, { name: "Studio Mac", trusted: false }]);
   }, TIMEOUT);
@@ -311,7 +318,7 @@ describe("the account's machines", () => {
     const { passkey, account } = await accountWithPhone();
     const key = await createMachineKey();
     const request = (await openForMachine({ key, previousSessionToken: account.sessionToken, programs: ["jive login"] })).body.request!;
-    await signIn(passkey, { signInRequestId: request.requestId });
+    await signIn(passkey, { ...directApproval(request) });
     const [machine] = await client.query(api.machines.list, { sessionToken: account.sessionToken });
 
     const { account: stranger } = await accountWithPhone();

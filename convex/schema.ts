@@ -20,6 +20,8 @@ export const challengePurpose = v.union(
   v.literal("authorizeAddPasskey"),
   v.literal("linkPhone"),
   v.literal("removePasskey"),
+  v.literal("enableSessionAdmin"),
+  v.literal("approveAsSessionAdmin"),
 );
 
 export const deviceKind = v.union(v.literal("computer"), v.literal("phone"), v.literal("browser"), v.literal("unknown"));
@@ -101,8 +103,10 @@ export default defineSchema({
     phoneLink: v.optional(v.literal(true)),
     /** The one passkey a `removePasskey` challenge removes. */
     removes: v.optional(v.id("passkeys")),
+    deviceId: v.optional(v.id("linkedDevices")),
+    requestId: v.optional(v.id("signInRequests")),
     expiresAt: v.number(),
-  }).index("by_challenge_hash", ["challengeHash"]),
+  }).index("by_challenge_hash", ["challengeHash"]).index("by_session", ["sessionId"]).index("by_device", ["deviceId"]).index("by_request", ["requestId"]),
 
   /**
    * A session: what every call is made with (Alex, 2026-10-28: "There's a session token. That's it"). Only the
@@ -143,6 +147,8 @@ export default defineSchema({
     keyStorage: v.optional(v.string()),
     /** Whether the person trusts the computer: a label only. Every sign-in still needs their approval. */
     trusted: v.boolean(),
+    /** Absent only until the existing remote approval settings are migrated. */
+    sessionAdmin: v.optional(v.boolean()),
     /** The SHA-256 of the secret a phone's app or a browser profile keeps. */
     secretHash: v.optional(v.string()),
     /** When an account's passkey let this phone in through a phone link (`keychain:openPhoneLink`). */
@@ -175,7 +181,7 @@ export default defineSchema({
     location: v.optional(coarseLocation),
     /** The session the approving passkey opened or acted in, whose device approved it. */
     decidedBySessionId: v.optional(v.id("sessions")),
-  }).index("by_device", ["deviceId", "at"]).index("by_account_device_and_outcome", ["accountId", "deviceId", "outcome", "at"]).index("by_request", ["requestId"]).index("by_session", ["sessionId"]).index("by_time", ["at"]),
+  }).index("by_device", ["deviceId", "at"]).index("by_account_device_and_outcome", ["accountId", "deviceId", "outcome", "at"]).index("by_request", ["requestId"]).index("by_session", ["sessionId"]).index("by_deciding_session", ["decidedBySessionId"]).index("by_time", ["at"]),
 
   /**
    * A code repository's pipeline session, opened by exchanging a deploy job's GitHub Actions ID token
@@ -197,11 +203,12 @@ export default defineSchema({
 
   /**
    * A program on a person's machine waiting to be signed in: it opens the request and keeps the claim secret
-   * (stored as its SHA-256), the person approves it on `jive.sh/login?request=<id>` with a passkey, and the
+   * (stored as its SHA-256), the person approves it on its own login link with a passkey, and the
    * program claims a session of its own.
    */
   signInRequests: defineTable({
     claimSecretHash: v.string(),
+    approvalLinkHash: v.optional(v.string()),
     approvedAccountId: v.optional(v.id("accounts")),
     /** The passkey that opened this request as a phone link: the session claimed with it may add one passkey. */
     addsPasskeyAuthorizedBy: v.optional(v.id("passkeys")),
@@ -249,7 +256,10 @@ export default defineSchema({
     previousSignInAt: v.optional(v.number()),
     /** The account whose phones the request was pushed to, named by the program's last session; it decides which machine name and trust label the request shows. */
     forAccountId: v.optional(v.id("accounts")),
-  }),
+  }).index("by_previous_device", ["previousDeviceId"])
+    .index("by_opening_session", ["openedBySessionId"])
+    .index("by_asking_machine", ["forAccountId", "machine.publicKey"])
+    .index("by_approved_machine", ["approvedAccountId", "machine.publicKey"]),
 
   /** Where machines were kept before 0.26.0; the deploy moves every row to `linkedDevices` and nothing writes here. */
   machines: defineTable({

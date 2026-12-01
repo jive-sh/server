@@ -43,7 +43,6 @@ const ComputerCheckInBody = Schema.Struct({
   machine: Schema.Struct({ publicKey: Schema.String, osName: Schema.String, keyStorage: Schema.String }),
   signedAt: Schema.Number,
   signature: Schema.String,
-  renew: Schema.optionalKey(Schema.Literal(true)),
 });
 const decodeComputerCheckIn = Schema.decodeUnknownOption(ComputerCheckInBody);
 

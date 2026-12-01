@@ -21,6 +21,8 @@ export const isPending = (request: Doc<"signInRequests">): boolean =>
  */
 export async function approveSignInRequest(ctx: MutationCtx, input: {
   readonly requestId: string;
+  /** Present for direct-link approval. Session-admin approval has already been checked in this transaction. */
+  readonly approvalLinkHash?: string;
   readonly accountId: Id<"accounts">;
   /** The passkey that approves it, and the session its ceremony opened. */
   readonly passkeyId: Id<"passkeys">;
@@ -30,10 +32,11 @@ export async function approveSignInRequest(ctx: MutationCtx, input: {
 }): Promise<void> {
   const id = ctx.db.normalizeId("signInRequests", input.requestId);
   const request = id === null ? null : await ctx.db.get(id);
-  if (request === null || request.approvedAccountId !== undefined || !isPending(request)) {
+  if (request === null || request.approvedAccountId !== undefined || !isPending(request)
+      || (input.approvalLinkHash !== undefined && request.approvalLinkHash !== input.approvalLinkHash)) {
     throw new ConvexError(UNUSABLE_SIGN_IN_REQUEST);
   }
-  await ctx.db.patch(request._id, { approvedAccountId: input.accountId, approvedPasskeyId: input.passkeyId, approvedAt: Date.now() });
+  await ctx.db.patch(request._id, { approvedAccountId: input.accountId, approvalLinkHash: undefined, approvedPasskeyId: input.passkeyId, approvedAt: Date.now() });
   const maybeDeviceId = request.machine === undefined ? undefined : await recordApprovedMachine(ctx, {
     accountId: input.accountId,
     machine: request.machine,

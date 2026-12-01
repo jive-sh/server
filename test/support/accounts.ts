@@ -7,10 +7,29 @@ import { SERVER_DIR, convex } from "./localBackend";
 import type { SoftwarePasskey } from "./softwareAuthenticator";
 
 /** Creates an account with `passkey` the way the jive.sh page does, and returns its first session. */
-export async function registerAccount(client: ConvexHttpClient, passkey: SoftwarePasskey, signInRequestId?: string) {
+export async function registerAccount(client: ConvexHttpClient, passkey: SoftwarePasskey, request?: { requestId: string; loginUrl: string }) {
   const { options } = await client.action(api.auth.registrationOptions, {});
   const response = await passkey.register(options);
-  return await client.action(api.auth.register, { challenge: options.challenge, response, ...(signInRequestId === undefined ? {} : { signInRequestId }) });
+  return await client.action(api.auth.register, { challenge: options.challenge, response, ...(request === undefined ? {} : directApproval(request)) });
+}
+
+/** The requester shares the link secret only through its own login URL. */
+export function directApproval(request: { requestId: string; loginUrl: string }) {
+  const approvalLinkSecret = new URL(request.loginUrl).searchParams.get("approval");
+  if (approvalLinkSecret === null) throw new Error("Request URL is missing its approval proof");
+  return { signInRequestId: request.requestId, approvalLinkSecret };
+}
+
+export async function enableSessionAdmin(client: ConvexHttpClient, passkey: SoftwarePasskey, input: {
+  sessionToken: string;
+  expoPushToken?: string;
+  origin?: string;
+}) {
+  const { sessionToken, expoPushToken } = input;
+  const { options } = await client.action(api.linkedDevices.sessionAdminChallenge, { sessionToken });
+  return await client.action(api.linkedDevices.turnOnSessionAdmin, {
+    sessionToken, expoPushToken, challenge: options.challenge, response: await passkey.signIn(options, input.origin),
+  });
 }
 
 /** An organization the account with this handle owns, and one code repository of it, imported on the local deployment. */

@@ -24,7 +24,7 @@ import { authenticationOptions, registrationOptions, verifyAuthentication } from
  *   account's passkeys, so removing one always leaves one that was just shown to work, and the last can't be removed.
  */
 
-type ChangePurpose = "authorizeAddPasskey" | "linkPhone" | "removePasskey";
+type ChangePurpose = "authorizeAddPasskey" | "linkPhone" | "removePasskey" | "enableSessionAdmin" | "approveAsSessionAdmin";
 
 /** What a passkey that is not the account's, or a spent or foreign challenge, is refused with. */
 export const PROMPT_EXPIRED = "This passkey prompt expired. Try again.";
@@ -49,9 +49,11 @@ async function sessionPasskeysOf(ctx: ActionCtx, sessionToken: string): Promise<
 }
 
 /** Assertion options over the account's own passkeys (but the one a removal removes), for one change by this session. */
-async function challengeFor(ctx: ActionCtx, input: {
+export async function challengeFor(ctx: ActionCtx, input: {
   readonly sessionToken: string;
   readonly purpose: ChangePurpose;
+  readonly deviceId?: Id<"linkedDevices">;
+  readonly requestId?: Id<"signInRequests">;
   readonly maybeRemoves?: { readonly passkeyId: Id<"passkeys">; readonly credentialId: string };
 }): Promise<{ options: unknown }> {
   const party = await relyingParty();
@@ -59,7 +61,7 @@ async function challengeFor(ctx: ActionCtx, input: {
   const removes = input.maybeRemoves;
   const challenge = mintSecret("");
   await ctx.runMutation(internal.auth.storeChallenge, {
-    challengeHash: await sha256Hex(challenge), purpose: input.purpose, accountId, sessionId,
+    challengeHash: await sha256Hex(challenge), purpose: input.purpose, accountId, sessionId, deviceId: input.deviceId, requestId: input.requestId,
     ...(removes === undefined ? {} : { removes: removes.passkeyId }),
   });
   const allowCredentialIds = credentialIds.filter((credentialId) => credentialId !== removes?.credentialId);
@@ -70,9 +72,11 @@ async function challengeFor(ctx: ActionCtx, input: {
  * Spends the challenge and verifies that one of the account's own passkeys answered it, for this session and this
  * change. The mutation that makes the change checks the session and the passkey again, since either can end meanwhile.
  */
-async function authorize(ctx: ActionCtx, input: {
+export async function authorize(ctx: ActionCtx, input: {
   readonly sessionToken: string;
   readonly purpose: ChangePurpose;
+  readonly deviceId?: Id<"linkedDevices">;
+  readonly requestId?: Id<"signInRequests">;
   readonly challenge: string;
   readonly response: unknown;
   /** The passkey a removal names, which is the one its challenge was issued for and never the one that answers. */
@@ -81,7 +85,7 @@ async function authorize(ctx: ActionCtx, input: {
   const party = await relyingParty();
   const session = await sessionPasskeysOf(ctx, input.sessionToken);
   const spent = await ctx.runMutation(internal.auth.spendChallenge, { challengeHash: await sha256Hex(input.challenge), purpose: input.purpose });
-  if (spent === null || spent.accountId !== session.accountId || spent.sessionId !== session.sessionId || spent.removes !== input.removes) throw new ConvexError(PROMPT_EXPIRED);
+  if (spent === null || spent.accountId !== session.accountId || spent.sessionId !== session.sessionId || spent.removes !== input.removes || spent.deviceId !== input.deviceId || spent.requestId !== input.requestId) throw new ConvexError(PROMPT_EXPIRED);
   const response = input.response as AuthenticationResponseJSON | null;
   const passkey = await ctx.runQuery(internal.keychain.passkeyOfAccount, {
     accountId: session.accountId,
@@ -266,14 +270,20 @@ export const detachPasskey = internalMutation({
     const ending = await sessionsEndingWith(ctx.db, { passkey, caller });
     for (const session of ending) await ctx.db.patch(session._id, { revokedAt: now });
     for (const deviceId of new Set(ending.map(({ deviceId }) => deviceId))) {
-      if (deviceId !== undefined && (await liveSessionsOf(ctx.db, deviceId)).length === 0) await turnOffApproval(ctx.db, deviceId);
+      if (deviceId !== undefined && (await ctx.db.get(deviceId)) !== null && (await liveSessionsOf(ctx.db, deviceId)).length === 0) {
+        await turnOffApproval(ctx.db, deviceId);
+        await ctx.db.patch(deviceId, { sessionAdmin: false });
+      }
     }
-    // A phone whose session had lapsed still receives requests, so one last signed in with this passkey stops too.
-    for (const approval of await ctx.db.query("approvalDevices").withIndex("by_account", (q) => q.eq("accountId", caller.accountId)).collect()) {
-      const deviceId = approval.deviceId;
-      if (deviceId === undefined || (await liveSessionsOf(ctx.db, deviceId)).length > 0) continue;
-      const last = await ctx.db.query("sessions").withIndex("by_device_and_expiry", (q) => q.eq("deviceId", deviceId)).order("desc").first();
-      if (last?.passkeyId === passkey._id) await ctx.db.delete(approval._id);
+    // An admin with no remaining live session loses the role if its last session used the removed passkey.
+    const devices = await ctx.db.query("linkedDevices").withIndex("by_account", (q) => q.eq("accountId", caller.accountId)).collect();
+    for (const device of devices) {
+      if (device.sessionAdmin !== true || (await liveSessionsOf(ctx.db, device._id)).length > 0) continue;
+      const last = await ctx.db.query("sessions").withIndex("by_device_and_expiry", (q) => q.eq("deviceId", device._id)).order("desc").first();
+      if (last?.passkeyId === passkey._id) {
+        await turnOffApproval(ctx.db, device._id);
+        await ctx.db.patch(device._id, { sessionAdmin: false });
+      }
     }
     await ctx.db.patch(caller._id, { passkeyId: answering._id });
     await ctx.db.patch(answering._id, { lastUsedAt: now });

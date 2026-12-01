@@ -13,6 +13,7 @@ import { insertDevice } from "./model/linkedDevices";
 import { addPasskeyPermission, insertAccountSession, resolveAndExtendSession, resolveSession } from "./model/sessions";
 import { approveSignInRequest } from "./model/signInRequests";
 import { ensureAccountKey } from "./ssh";
+import { UPDATE_FOR_SESSIONS } from "./model/sessionAdmins";
 import { challengePurpose } from "./schema";
 import { SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
 import {
@@ -68,11 +69,12 @@ export const register = action({
     challenge: v.string(),
     response: v.any(),
     signInRequestId: v.optional(v.string()),
+    approvalLinkSecret: v.optional(v.string()),
     /** Ticking "Trust this machine" on the request's page: the name the machine is trusted under. */
     trustedMachineName: v.optional(v.string()),
   },
   returns: sessionOpened,
-  handler: async (ctx, { challenge, response, signInRequestId, trustedMachineName }) => {
+  handler: async (ctx, { challenge, response, signInRequestId, approvalLinkSecret, trustedMachineName }) => {
     const party = await relyingParty();
     const spent = await ctx.runMutation(internal.auth.spendChallenge, { challengeHash: await sha256Hex(challenge), purpose: "registration" });
     if (spent === null || spent.registration === undefined) throw new ConvexError("This passkey prompt expired. Try again.");
@@ -84,6 +86,7 @@ export const register = action({
       ...passkey,
       tokenHash: await sha256Hex(sessionToken),
       signInRequestId,
+      approvalLinkSecret,
       trustedMachineName,
     });
     // Every account has its SSH key from sign-up; nobody creates one later (Alex, 2026-11-01).
@@ -109,11 +112,12 @@ export const signIn = action({
     challenge: v.string(),
     response: v.any(),
     signInRequestId: v.optional(v.string()),
+    approvalLinkSecret: v.optional(v.string()),
     /** Ticking "Trust this machine" on the request's page: the name the machine is trusted under. */
     trustedMachineName: v.optional(v.string()),
   },
   returns: sessionOpened,
-  handler: async (ctx, { challenge, response, signInRequestId, trustedMachineName }) => {
+  handler: async (ctx, { challenge, response, signInRequestId, approvalLinkSecret, trustedMachineName }) => {
     const party = await relyingParty();
     const spent = await ctx.runMutation(internal.auth.spendChallenge, { challengeHash: await sha256Hex(challenge), purpose: "signIn" });
     if (spent === null) throw new ConvexError("This passkey prompt expired. Try again.");
@@ -129,6 +133,7 @@ export const signIn = action({
       passkeyId: passkey.passkeyId,
       tokenHash: await sha256Hex(sessionToken),
       signInRequestId,
+      approvalLinkSecret,
       trustedMachineName,
     });
     return { sessionToken, ...opened };
@@ -254,6 +259,8 @@ export const storeChallenge = internalMutation({
     authorizedBy: v.optional(v.id("passkeys")),
     phoneLink: v.optional(v.literal(true)),
     removes: v.optional(v.id("passkeys")),
+    deviceId: v.optional(v.id("linkedDevices")),
+    requestId: v.optional(v.id("signInRequests")),
   },
   returns: v.null(),
   handler: async (ctx, args) => {
@@ -286,6 +293,8 @@ export const spendChallenge = internalMutation({
     authorizedBy: v.optional(v.id("passkeys")),
     phoneLink: v.optional(v.literal(true)),
     removes: v.optional(v.id("passkeys")),
+    deviceId: v.optional(v.id("linkedDevices")),
+    requestId: v.optional(v.id("signInRequests")),
   })),
   handler: async (ctx, { challengeHash, purpose }) => {
     const challenge = await ctx.db.query("webAuthnChallenges").withIndex("by_challenge_hash", (q) => q.eq("challengeHash", challengeHash)).unique();
@@ -298,6 +307,8 @@ export const spendChallenge = internalMutation({
       ...(challenge.sessionId === undefined ? {} : { sessionId: challenge.sessionId }),
       ...(challenge.authorizedBy === undefined ? {} : { authorizedBy: challenge.authorizedBy }),
       ...(challenge.phoneLink === undefined ? {} : { phoneLink: challenge.phoneLink }),
+      ...(challenge.deviceId === undefined ? {} : { deviceId: challenge.deviceId }),
+      ...(challenge.requestId === undefined ? {} : { requestId: challenge.requestId }),
       ...(challenge.removes === undefined ? {} : { removes: challenge.removes }),
     };
   },
@@ -318,6 +329,7 @@ async function insertSession(ctx: MutationCtx, input: {
   readonly passkeyId: Id<"passkeys">;
   readonly tokenHash: string;
   readonly signInRequestId: string | undefined;
+  readonly approvalLinkSecret: string | undefined;
   readonly trustedMachineName: string | undefined;
 }): Promise<{ readonly expiresAt: number }> {
   const { accountId, passkeyId, tokenHash } = input;
@@ -327,7 +339,8 @@ async function insertSession(ctx: MutationCtx, input: {
   const { sessionId, expiresAt } = await insertAccountSession(ctx.db, { accountId, tokenHash, origin: "browser", deviceId, passkeyId });
   await recordEvent(ctx.db, { accountId, deviceId, at: now, event: "signIn", outcome: "signedIn", sessionId });
   if (input.signInRequestId !== undefined) {
-    await approveSignInRequest(ctx, { requestId: input.signInRequestId, accountId, passkeyId, sessionId, maybeTrustedMachineName: input.trustedMachineName });
+    if (input.approvalLinkSecret === undefined) throw new ConvexError(UPDATE_FOR_SESSIONS);
+    await approveSignInRequest(ctx, { approvalLinkHash: await sha256Hex(input.approvalLinkSecret), requestId: input.signInRequestId, accountId, passkeyId, sessionId, maybeTrustedMachineName: input.trustedMachineName });
   }
   return { expiresAt };
 }
@@ -341,10 +354,11 @@ export const createAccount = internalMutation({
     publicKey: v.string(),
     tokenHash: v.string(),
     signInRequestId: v.optional(v.string()),
+    approvalLinkSecret: v.optional(v.string()),
     trustedMachineName: v.optional(v.string()),
   },
   returns: v.object({ expiresAt: v.number(), accountId: v.id("accounts") }),
-  handler: async (ctx, { webAuthnUserId, username, credentialId, publicKey, tokenHash, signInRequestId, trustedMachineName }) => {
+  handler: async (ctx, { webAuthnUserId, username, credentialId, publicKey, tokenHash, signInRequestId, approvalLinkSecret, trustedMachineName }) => {
     if (await isUsernameTaken(ctx.db, username)) {
       throw new ConvexError(`The handle ${username} was taken meanwhile. Try again.`);
     }
@@ -354,20 +368,20 @@ export const createAccount = internalMutation({
     const now = Date.now();
     const accountId = await ctx.db.insert("accounts", { username, webAuthnUserId, createdAt: now });
     const passkeyId = await ctx.db.insert("passkeys", { accountId, credentialId, publicKey, createdAt: now });
-    const { expiresAt } = await insertSession(ctx, { accountId, passkeyId, tokenHash, signInRequestId, trustedMachineName });
+    const { expiresAt } = await insertSession(ctx, { accountId, passkeyId, tokenHash, signInRequestId, approvalLinkSecret, trustedMachineName });
     return { expiresAt, accountId };
   },
 });
 
 export const openSession = internalMutation({
-  args: { accountId: v.id("accounts"), passkeyId: v.id("passkeys"), tokenHash: v.string(), signInRequestId: v.optional(v.string()), trustedMachineName: v.optional(v.string()) },
+  args: { accountId: v.id("accounts"), passkeyId: v.id("passkeys"), tokenHash: v.string(), signInRequestId: v.optional(v.string()), approvalLinkSecret: v.optional(v.string()), trustedMachineName: v.optional(v.string()) },
   returns: v.object({ expiresAt: v.number(), username: v.string() }),
-  handler: async (ctx, { accountId, passkeyId, tokenHash, signInRequestId, trustedMachineName }) => {
+  handler: async (ctx, { accountId, passkeyId, tokenHash, signInRequestId, approvalLinkSecret, trustedMachineName }) => {
     const account = await ctx.db.get(accountId);
     // The passkey was verified in the action; one removed since opens nothing.
     const passkey = await ctx.db.get(passkeyId);
     if (account === null || passkey === null || passkey.accountId !== accountId) throw new ConvexError("That passkey is not registered with Jive.");
-    const { expiresAt } = await insertSession(ctx, { accountId, passkeyId, tokenHash, signInRequestId, trustedMachineName });
+    const { expiresAt } = await insertSession(ctx, { accountId, passkeyId, tokenHash, signInRequestId, approvalLinkSecret, trustedMachineName });
     return { expiresAt, username: usernameOf(account) };
   },
 });
