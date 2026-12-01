@@ -345,6 +345,39 @@ export declare const api: {
       null | string
     >;
   };
+  organizationMemberships: {
+    add: FunctionReference<
+      "mutation",
+      "public",
+      { name: string; role: "owner" | "member"; sessionToken: string; username: string },
+      null
+    >;
+    list: FunctionReference<
+      "query",
+      "public",
+      { name: string; sessionToken: string },
+      {
+        role: "owner" | "member";
+        users: Array<{
+          role: "owner" | "member";
+          username: string;
+          you: boolean;
+        }>;
+      }
+    >;
+    remove: FunctionReference<
+      "mutation",
+      "public",
+      { name: string; sessionToken: string; username: string },
+      null
+    >;
+    setRole: FunctionReference<
+      "mutation",
+      "public",
+      { name: string; role: "owner" | "member"; sessionToken: string; username: string },
+      null
+    >;
+  };
   organizations: {
     convexServerUrl: FunctionReference<
       "query",

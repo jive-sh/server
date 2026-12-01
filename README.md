@@ -403,13 +403,19 @@ organization has one server, created with the organization.
 `organizationMemberships` is the authorization source: a live account session sees only organizations with its explicit
 membership, including their repositories and recorded server address. A new account has no memberships and sees an empty
 list. Missing, foreign and unauthenticated server-address reads all return null. Owner operations (usage, provisioning,
-npm and signing) additionally require an owner membership. No public mutation grants membership.
+npm and signing) additionally require an owner membership.
+
+**An organization's users** are the accounts with a membership in it. `organizationMemberships:list` answers the caller's role
+and each user's current username and role to any member. `organizationMemberships:add` (by the exact username an account is
+shown as now, so a name it only had before finds nobody), `:setRole` and `:remove` are an owner's only, decided from the
+membership in the transaction that writes. An organization keeps at least one owner: the last one can't be demoted or
+removed, even by themself. Someone with no membership is told the same about an organization that exists as about one that
+doesn't. A removed user's next call is refused, and adding them again gives only the new role.
 
 `organizations:initializeMemberships`, run by the deploy hook, converts each recorded legacy owner into an owner
 membership once. `membershipsInitialized` prevents a later deploy from restoring revoked membership, even while
 `ownerAccountId` remains on the legacy organization record. New organizations initialize their owner's membership in
-the insertion transaction. Internal membership administration can grant, change or revoke a membership; it is not a
-public account API. Usage and person provisioning recheck authorization after external calls before returning data.
+the insertion transaction. `organizationMemberships:set`, internal, is a deployment admin's. Usage and person provisioning recheck authorization after external calls before returning data.
 - `organizations:create` records the creating account. It stays limited to `fir-brick-lens` until Alex says who else may
   create one, so owning an organization is no right to create another.
 - A deploy records `fir-brick-lens` on each organization in `REGISTRATIONS` that has no owner
@@ -576,8 +582,11 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   refused everywhere.
 - `test/organizations.test.ts`: an account with no memberships reads no organizations; a dead session is refused.
 - `test/membership-isolation.test.ts`: exported queries/actions in Convex's in-memory test runtime deny unauthenticated and nonmember reads, isolate A
-  from B including nested repositories and npm access, preserve owner membership, refuse public membership grants,
+  from B including nested repositories and npm access, preserve owner membership,
   enforce revocation across repeated migrations, and withhold usage after revocation during its external read.
+- `test/organization-users.test.ts`: an organization's users. Members read the list and owners change it; an account outside
+  it is refused as for an unknown organization, a dead or made-up session before anything is read, and a user by their
+  exact current username only; the last owner can't be demoted or removed.
 - `test/ssh.test.ts`: a signed-in account's key is created once, read by `ssh-keygen -l` as ED25519, and stored
   sealed; a git commit signature assembled from `ssh:sign` the way `ssh-keygen -Y sign` assembles one over an
   agent passes the real `ssh-keygen -Y verify` (and fails for another commit); an SSH authentication blob's
@@ -632,7 +641,7 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
 
 ## Not built yet
 
-- The other resources' calls, public membership management, and a
+- The other resources' calls, and a
   GitHub connection (design doc §3, §7).
 - The third way to a session: one Jive mints for a compute provider running an agent workflow, which waits on the
   compute resource kind.

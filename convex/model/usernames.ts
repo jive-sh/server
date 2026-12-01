@@ -26,6 +26,12 @@ async function holderOf(db: DatabaseReader, name: string): Promise<Doc<"accounts
   return held === null ? null : await db.get(held.accountId);
 }
 
+/** The account shown as exactly this name now, lower case; null for a name only held before. */
+export async function accountShownAs(db: DatabaseReader, name: string): Promise<Doc<"accounts"> | null> {
+  const holder = await holderOf(db, name);
+  return holder !== null && usernameOf(holder) === name ? holder : null;
+}
+
 /** Whether any account has or had this name, at sign-up or since. */
 export async function isUsernameTaken(db: DatabaseReader, name: string): Promise<boolean> {
   return await holderOf(db, name) !== null;
