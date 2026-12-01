@@ -1,0 +1,26 @@
+name: Verify server GitHub connection
+
+on:
+  push:
+    branches: [verify/shared-github-server-20261201]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CONVEX_AGENT_MODE: anonymous
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bunx convex init && bunx convex codegen
+      - uses: actions/upload-artifact@v4
+        with:
+          name: generated-server-api
+          path: convex/_generated
+          if-no-files-found: error
+      - run: bunx tsc --noEmit -p tsconfig.json && bun test

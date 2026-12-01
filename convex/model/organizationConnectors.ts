@@ -35,12 +35,16 @@ export async function readConnectors(ctx: QueryCtx, organization: Doc<"organizat
   const named = new Map<string, Infer<typeof codeRepository>>(repositories.map(({ _id, owner, name }) => [_id, { owner, name }]));
   const { hasToken } = await ctx.runQuery(components.accountKeys.npmConnection.status, { organizationId: organization._id });
   const packages = await ctx.runQuery(components.packageRegistryNpm.resource.packagesOfCodeRepositories, { codeRepositoryIds: [...named.keys()] });
+  const github = await ctx.runQuery(components.gitHostGithub.connection.ofOrganization, { organization: organization._id });
+  const githubStatus = github.status === "connected"
+    ? await ctx.runQuery(components.gitHostGithub.connection.status, { connection: github.connection, organization: organization._id })
+    : github;
   const server = organization.convexServer;
   return [
     {
       kind: "github",
-      state: "notConnected",
-      ...(organization.githubOwner === undefined ? {} : { account: organization.githubOwner.login }),
+      state: githubStatus.status === "connected" ? "connected" : "notConnected",
+      ...(githubStatus.status === "connected" ? { account: githubStatus.account.name } : {}),
       resources: { repositories: [...named.values()].sort((left, right) => byName(`${left.owner}/${left.name}`, `${right.owner}/${right.name}`)) },
     },
     {
