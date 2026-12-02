@@ -1750,34 +1750,6 @@ export declare const internal: {
     >;
     refresh: FunctionReference<"action", "internal", {}, number>;
   };
-  packageIndexMigration: {
-    afterDeploy: FunctionReference<
-      "action",
-      "internal",
-      { environment: string; sourceCommitSha: string },
-      {
-        migration: string;
-        names: Array<{
-          firstSeenAt: number;
-          kind: "abstraction" | "connector" | "workflow";
-          name: string;
-        }>;
-        scheduledCount: number;
-      }
-    >;
-    indexedNames: FunctionReference<
-      "query",
-      "internal",
-      {},
-      Array<{
-        firstSeenAt: number;
-        kind: "abstraction" | "connector" | "workflow";
-        name: string;
-      }>
-    >;
-    legacyDataExists: FunctionReference<"query", "internal", {}, boolean>;
-    moveLegacyBatch: FunctionReference<"mutation", "internal", {}, number>;
-  };
   pipelineSessions: {
     deleteSession: FunctionReference<
       "mutation",
@@ -1852,20 +1824,6 @@ export declare const internal: {
           status: "allowed";
         }
       | { reason: string; status: "refused" }
-    >;
-  };
-  resourceImplementationMigration: {
-    afterDeploy: FunctionReference<
-      "action",
-      "internal",
-      { environment: string; sourceCommitSha: string },
-      { renamed: number }
-    >;
-    renameBatch: FunctionReference<
-      "mutation",
-      "internal",
-      { cursor: string | null },
-      { nextCursor: string | null; renamed: number }
     >;
   };
   seed: {

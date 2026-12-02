@@ -64,7 +64,7 @@ test("each minute adds new names from every convention and preserves existing na
   } as const;
   const names = [
     ...Object.keys(kinds), "@jive-team/agentic-workflow-hidden", "jive-agentic-workflow-", "unrelated-package",
-    "jive-resource-connector-dns-x", "jive-agentic-skill-x", "jive-resource-provider-dns-x", "jive-agentic-workforce-x",
+    "example-tool-x", "jive-chat-x", "jive-abstract", "jive-connector",
   ];
   const npm = fakeNpm(names, "jive-agentic-workflow-alpha");
   try {

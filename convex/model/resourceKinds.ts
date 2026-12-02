@@ -10,7 +10,7 @@ import type { ProvisionCaller } from "./provisionCaller";
  * (`resourceImplementations`), and `provision` calls that one.
  */
 
-/** What `provision` answers, whatever the kind: jive-abstract-resource's `EnsureInstanceResult`. */
+/** What `provision` answers, whatever the kind: jive-abstract-connector's `EnsureInstanceResult`. */
 export type ProvisionResult =
   /**
    * `outputs` holds what the deploy job needs to use the instance, when the kind has any (a `convex-deployment`'s URL
@@ -57,25 +57,4 @@ export const RESOURCE_KINDS: ReadonlyArray<ResourceKind> = [
 
 export function resourceKindNamed(kind: string): ResourceKind | undefined {
   return RESOURCE_KINDS.find((candidate) => candidate.kind === kind);
-}
-
-const previousResourceImplementations = [
-  {
-    kind: "connector-package-registry",
-    previousName: "jive-resource-connector-package-registry-npm",
-    canonicalName: packageRegistryNpm.packageName,
-  },
-  {
-    kind: "convex-deployment",
-    previousName: "jive-resource-convex-deployment-organization",
-    canonicalName: convexDeploymentOrganization.packageName,
-  },
-];
-
-export function canonicalResourceImplementation({ kind, implementation }: {
-  kind: string;
-  implementation: string;
-}): string {
-  const previous = previousResourceImplementations.find((entry) => entry.kind === kind && entry.previousName === implementation);
-  return previous === undefined ? implementation : previous.canonicalName;
 }

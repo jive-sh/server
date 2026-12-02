@@ -70,7 +70,7 @@
           "customDomains": []
         }
       },
-      "afterDeploy": { "function": "resourceImplementationMigration:afterDeploy" },
+      "afterDeploy": null,
       "provisionWithJive": null
     }
   }
