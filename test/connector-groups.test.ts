@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
-import { actionGeneric, defineSchema, queryGeneric } from "convex/server";
-import { v } from "convex/values";
+import { actionGeneric, defineSchema, makeFunctionReference, queryGeneric } from "convex/server";
+import { v, type Infer } from "convex/values";
 import { convexTest } from "convex-test";
 import { ConvexError } from "convex/values";
 import { api, components, internal } from "../convex/_generated/api";
 import { NOT_A_MEMBER } from "../convex/model/organizationMembership";
 import { NOT_SIGNED_IN } from "../convex/model/sessions";
 import { sha256Hex } from "../convex/model/tokens";
+import type { workflowCatalog } from "../convex/model/workflowCatalog";
 import schema from "../convex/schema";
 import digitalOceanSchema from "../node_modules/jive-connector-compute-digitalocean/src/component/schema";
 import jiraSchema from "../node_modules/jive-connector-task-board-jira/src/component/schema";
@@ -288,4 +289,55 @@ test("npm opens browser approval for a new connection while preserving the exist
   authorizeNpm();
   expect(await t.action(api.connections.poll, { ...identity, sessionToken: owner.sessionToken, requestId: "npm-request" }))
     .toEqual({ status: "completed", step: { kind: "done", connectionId: "packageRegistryNpm:npm-connection" } });
+});
+
+test("workflow catalog checks membership and annotates only the current managed organization's bindings", async () => {
+  const { t, name, organization, requestedOrganizations } = await fixture();
+  const catalog = (sessionToken: string) => t.query(makeFunctionReference<"query", { name: string; sessionToken: string }, Infer<typeof workflowCatalog>>("organizations:workflowCatalog"), { name, sessionToken });
+  await t.run(async ({ db }) => {
+    const resource = await db.query("codeRepositories").withIndex("by_organization", q => q.eq("organizationId", organization)).unique();
+    const target = { team: 17, url: "https://canonical.convex.cloud" };
+    await db.patch(organization, { convexServer: { hosting: "managed", ...target } });
+    await db.insert("organizationSnapshots", { organizationId: organization, workflows: {
+      target, sampledAt: 1, value: { status: "read", workflows: [{ name: "review", running: 0, waiting: 0, ends: [] }], resourceBindings: [
+        { workflow: "review", resource: "source", provider: "git-host", type: "repository", connection: "gitHostGithub:gitHostGithub-connection", instance: resource!._id },
+        { workflow: "review", resource: "other", provider: "git-host", type: "repository", connection: "gitHostGithub:foreign", instance: "foreign-instance" },
+      ] },
+    } });
+    await db.insert("publicPackageNames", { name: "jive-agentic-workflow-unread", kind: "workflow", firstSeenAt: 1 });
+    await db.insert("publicPackageNames", { name: "jive-agentic-workflow-review", kind: "workflow", firstSeenAt: 1, workflowMetadata: {
+      sampledAt: 1, value: { status: "ready", version: "1.0.0", workflows: [{ name: "review", resources: [
+        { name: "source", provider: "git-host", type: "repository" },
+        { name: "other", provider: "git-host", type: "repository" },
+        { name: "wrongType", provider: "git-host", type: "organization" },
+        { name: "compute", provider: "compute", type: "worker" },
+      ] }] },
+    } });
+  });
+  expect(await refusal(catalog("stranger"))).toBe(NOT_A_MEMBER);
+  expect(await refusal(catalog("unknown"))).toBe(NOT_SIGNED_IN);
+  expect(requestedOrganizations.size).toBe(0);
+  const member = await catalog("member");
+  expect(member.canManage).toBe(false);
+  expect(member.packages.map(({ name, status }) => [name, status])).toEqual([
+    ["jive-agentic-workflow-review", "ready"], ["jive-agentic-workflow-unread", "pending"],
+  ]);
+  const resources = member.packages[0].workflows[0].resources;
+  expect(resources.map(({ connectorPresent }) => connectorPresent)).toEqual([true, true, false, false]);
+  expect(resources.map(({ binding }) => binding?.resourceName ?? null)).toEqual(["my-owner/my-code", null, null, null]);
+  expect([...requestedOrganizations]).toEqual([organization]);
+  expect((await catalog("owner")).canManage).toBe(true);
+  const duplicate = await t.run(({ db }) => db.insert("publicPackageNames", {
+    name: "jive-agentic-workflow-other-review", kind: "workflow", firstSeenAt: 1, workflowMetadata: {
+      sampledAt: 1, value: { status: "ready", version: "1.0.0", workflows: [{ name: "review", resources: [
+        { name: "source", provider: "git-host", type: "repository" },
+      ] }] },
+    },
+  }));
+  const ambiguous = (await catalog("owner")).packages.flatMap(({ workflows }) =>
+    workflows.flatMap(({ resources }) => resources.filter(({ name }) => name === "source").map(({ binding }) => binding)));
+  expect(ambiguous).toEqual([null, null]);
+  await t.run(({ db }) => db.delete(duplicate));
+  await t.run(({ db }) => db.patch(organization, { convexServer: { hosting: "managed", url: "https://replacement.convex.cloud", team: 17 } }));
+  expect((await catalog("owner")).packages[0].workflows[0].resources[0].binding).toBeNull();
 });

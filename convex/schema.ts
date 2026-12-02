@@ -6,6 +6,7 @@ import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { convexServer } from "./model/convexServers";
 import { packageKind } from "./packageIndex";
+import { publishedWorkflowMetadata } from "./model/workflowCatalog";
 
 /** Roughly where an address is (`model/ipLocation.ts`'s `CoarseLocation`). */
 export const coarseLocation = v.object({
@@ -51,6 +52,7 @@ export default defineSchema({
     name: v.string(),
     kind: packageKind,
     firstSeenAt: v.number(),
+    workflowMetadata: v.optional(v.object({ sampledAt: v.number(), value: publishedWorkflowMetadata })),
   }).index("by_name", ["name"]).index("by_kind_and_name", ["kind", "name"]),
 
   feedbackPosts: defineTable({

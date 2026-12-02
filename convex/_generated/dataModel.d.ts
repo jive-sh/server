@@ -606,6 +606,14 @@ export type DataModel = {
         target: { team: number; url: string };
         value:
           | {
+              resourceBindings?: Array<{
+                connection: string;
+                instance: string;
+                provider: string;
+                resource: string;
+                type: string;
+                workflow: string;
+              }>;
               status: "read";
               workflows: Array<{
                 ends: Array<{ count: number; name: string }>;
@@ -645,6 +653,7 @@ export type DataModel = {
       | "workflows.target.team"
       | "workflows.target.url"
       | "workflows.value"
+      | "workflows.value.resourceBindings"
       | "workflows.value.status"
       | "workflows.value.workflows";
     indexes: {
@@ -732,10 +741,38 @@ export type DataModel = {
       firstSeenAt: number;
       kind: "abstraction" | "connector" | "workflow";
       name: string;
+      workflowMetadata?: {
+        sampledAt: number;
+        value:
+          | {
+              status: "ready";
+              version: string;
+              workflows: Array<{
+                name: string;
+                resources: Array<{
+                  name: string;
+                  provider: string;
+                  type: string;
+                }>;
+              }>;
+            }
+          | { status: "unavailable"; version: string | null };
+      };
       _id: Id<"publicPackageNames">;
       _creationTime: number;
     };
-    fieldPaths: "_creationTime" | "_id" | "firstSeenAt" | "kind" | "name";
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "firstSeenAt"
+      | "kind"
+      | "name"
+      | "workflowMetadata"
+      | "workflowMetadata.sampledAt"
+      | "workflowMetadata.value"
+      | "workflowMetadata.value.status"
+      | "workflowMetadata.value.version"
+      | "workflowMetadata.value.workflows";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];

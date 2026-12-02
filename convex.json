@@ -2,5 +2,6 @@
   "codegen": {
     "staticApi": true,
     "staticDataModel": true
-  }
+  },
+  "node": { "externalPackages": ["typescript"] }
 }

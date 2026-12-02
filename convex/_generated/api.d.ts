@@ -987,11 +987,47 @@ export declare const api: {
       },
       { deployment: string; expiresAt: number; token: string }
     >;
+    workflowCatalog: FunctionReference<
+      "query",
+      "public",
+      { name: string; sessionToken: string },
+      {
+        canManage: boolean;
+        packages: Array<{
+          name: string;
+          npmUrl: string;
+          status: "pending" | "unavailable" | "ready";
+          version: string | null;
+          workflows: Array<{
+            name: string;
+            resources: Array<{
+              binding: null | {
+                connectionId: string;
+                resourceId: string;
+                resourceName: string;
+              };
+              connectorPresent: boolean;
+              name: string;
+              provider: string;
+              type: string;
+            }>;
+          }>;
+        }>;
+      }
+    >;
     workflows: FunctionReference<
       "action",
       "public",
       { name: string; sessionToken: string },
       | {
+          resourceBindings?: Array<{
+            connection: string;
+            instance: string;
+            provider: string;
+            resource: string;
+            type: string;
+            workflow: string;
+          }>;
           status: "read";
           workflows: Array<{
             ends: Array<{ count: number; name: string }>;
@@ -1008,6 +1044,14 @@ export declare const api: {
       { name: string; sessionToken: string },
       | null
       | {
+          resourceBindings?: Array<{
+            connection: string;
+            instance: string;
+            provider: string;
+            resource: string;
+            type: string;
+            workflow: string;
+          }>;
           status: "read";
           workflows: Array<{
             ends: Array<{ count: number; name: string }>;
@@ -2037,6 +2081,14 @@ export declare const internal: {
               target: { team: number; url: string };
               value:
                 | {
+                    resourceBindings?: Array<{
+                      connection: string;
+                      instance: string;
+                      provider: string;
+                      resource: string;
+                      type: string;
+                      workflow: string;
+                    }>;
                     status: "read";
                     workflows: Array<{
                       ends: Array<{ count: number; name: string }>;
@@ -2374,6 +2426,56 @@ export declare const internal: {
       { sessionToken: string },
       null | { sealed: null | { keyVersion: number; sealedPrivateKey: string } }
     >;
+  };
+  workflowCatalogIndex: {
+    page: FunctionReference<
+      "query",
+      "internal",
+      { after: string },
+      Array<{
+        metadata?:
+          | {
+              status: "ready";
+              version: string;
+              workflows: Array<{
+                name: string;
+                resources: Array<{
+                  name: string;
+                  provider: string;
+                  type: string;
+                }>;
+              }>;
+            }
+          | { status: "unavailable"; version: string | null };
+        name: string;
+      }>
+    >;
+    publish: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        metadata:
+          | {
+              status: "ready";
+              version: string;
+              workflows: Array<{
+                name: string;
+                resources: Array<{
+                  name: string;
+                  provider: string;
+                  type: string;
+                }>;
+              }>;
+            }
+          | { status: "unavailable"; version: string | null };
+        name: string;
+        sampledAt: number;
+      },
+      null
+    >;
+  };
+  workflowCatalogSync: {
+    refresh: FunctionReference<"action", "internal", { after?: string }, null>;
   };
 };
 

@@ -9,7 +9,7 @@ import { currentMonthUsage, readCurrentMonthUsage, usageReader } from "./model/c
 import { deployTargetOf } from "./model/deployTarget";
 import { memberOf } from "./model/memberOrganization";
 import { billingOf, measuredBilling } from "./model/organizationBilling";
-import { organizationConnector, organizationConnectorGroups, readConnectorGroups, readConnectors } from "./model/organizationConnectors";
+import { organizationConnector, organizationConnectorGroups, readConnectorGroups, readConnectors, readWorkflowResourceConnections } from "./model/organizationConnectors";
 import { sameSnapshotTarget, utcMonth } from "./model/organizationSnapshot";
 import { organizationWorkflows, readWorkflows } from "./model/organizationWorkflows";
 import { accountOfSession, mayCreateOrganizations, maySeedAdopt, NOT_THE_OWNER, organizationsOwnedBy, REGISTERED_OWNER_USERNAME } from "./model/organizationOwner";
@@ -19,6 +19,7 @@ import { initializeOwnerMembership, membershipOf, NOT_A_MEMBER, organizationsFor
 import { workerGrantAuthority } from "./model/workerGrants";
 import { parseConnectionKey } from "./model/sealing";
 import { signWorkerToken } from "./model/workerSigningKey";
+import { workflowCatalog as workflowCatalogAnswer } from "./model/workflowCatalog";
 
 const workerGrantArgs = {
   organization: v.literal("jive-sh"), purpose: v.union(v.literal("work"), v.literal("intake")),
@@ -407,6 +408,52 @@ export const connectorGroups = query({
   },
 });
 
+/** Public workflow packages, annotated only with the signed-in member's organization data. */
+export const workflowCatalog = query({
+  args: namedOrganization,
+  returns: workflowCatalogAnswer,
+  handler: async (ctx, named): Promise<Infer<typeof workflowCatalogAnswer>> => {
+    const { organization, role } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, named.sessionToken), name: named.name });
+    const [packages, snapshot] = await Promise.all([
+      ctx.db.query("publicPackageNames").withIndex("by_kind_and_name", q => q.eq("kind", "workflow")).collect(),
+      ctx.db.query("organizationSnapshots").withIndex("by_organization", q => q.eq("organizationId", organization._id)).unique(),
+    ]);
+    const current = snapshot?.workflows;
+    const bindings = current && sameSnapshotTarget(organization.convexServer, current.target) && current.value.status === "read"
+      ? current.value.resourceBindings ?? [] : [];
+    const declared = packages.flatMap(({ workflowMetadata }) =>
+      workflowMetadata?.value.status === "ready" ? workflowMetadata.value.workflows : []);
+    const counts = new Map<string, number>();
+    for (const { name } of declared) counts.set(name, (counts.get(name) ?? 0) + 1);
+    const connections = declared.some(({ resources }) => resources.length > 0) ? await readWorkflowResourceConnections(ctx, organization) : [];
+    return {
+      canManage: role === "owner",
+      packages: packages.map(({ name, workflowMetadata }) => {
+        const metadata = workflowMetadata?.value;
+        return {
+          name, npmUrl: "https://www.npmjs.com/package/" + encodeURIComponent(name),
+          status: metadata?.status ?? "pending", version: metadata?.version ?? null,
+          workflows: metadata?.status !== "ready" ? [] : metadata.workflows.map((workflow) => ({
+            name: workflow.name,
+            resources: workflow.resources.map((resource) => {
+              const matching = connections.filter(({ types }) => types.some(({ provider, type }) => provider === resource.provider && type === resource.type));
+              const bound = counts.get(workflow.name) === 1 ? bindings.find((binding) =>
+                binding.workflow === workflow.name && binding.resource === resource.name &&
+                binding.provider === resource.provider && binding.type === resource.type) : undefined;
+              const connection = matching.find(({ connection }) => connection === bound?.connection);
+              const instance = connection?.resources.find(({ type, id }) => type === resource.type && id === bound?.instance);
+              return {
+                ...resource, connectorPresent: matching.length > 0,
+                binding: connection && bound ? { connectionId: connection.connection, resourceId: bound.instance, resourceName: instance?.name ?? bound.instance } : null,
+              };
+            }),
+          })),
+        };
+      }),
+    };
+  },
+});
+
 const memberServerAnswer = v.object({ role: v.union(v.literal("owner"), v.literal("member")), convexServer: v.optional(convexServer) });
 
 /** The organization's server and the caller's role, for a member; anyone else is refused. */
@@ -440,7 +487,8 @@ export const workflows = action({
     if (Option.isNone(maybeServer)) return { status: "unreadable" };
     const read = await readWorkflows(maybeServer.value);
     const after: Infer<typeof memberServerAnswer> = await ctx.runQuery(internal.organizations.memberServer, named);
-    return after.convexServer?.url === before.convexServer.url ? read : { status: "unreadable" };
+    return before.convexServer.hosting === "managed" && sameSnapshotTarget(after.convexServer, before.convexServer)
+      ? read : { status: "unreadable" };
   },
 });
 

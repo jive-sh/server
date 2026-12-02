@@ -139,6 +139,17 @@ export async function readWorkflowConnections(ctx: QueryCtx, organization: Doc<"
   return groups.flat();
 }
 
+/** Recorded instance names can only be assigned when there is one connection to their system. */
+export async function readWorkflowResourceConnections(ctx: QueryCtx, organization: Doc<"organizations">) {
+  const connections = await readWorkflowConnections(ctx, organization._id);
+  const counts = new Map<string, number>();
+  for (const { system } of connections) counts.set(system, (counts.get(system) ?? 0) + 1);
+  return Promise.all(connections.map(async (connection) => ({
+    ...connection,
+    resources: counts.get(connection.system) === 1 ? await recordedResources(ctx, organization, connection.system) : [],
+  })));
+}
+
 /** The new view groups the mounted connectors by their own declared providers, using their declared provider types. */
 export async function readConnectorGroups(ctx: QueryCtx, organization: Doc<"organizations">, canConnect: boolean): Promise<Infer<typeof organizationConnectorGroups>> {
   const categories = new Map<string, Category>();

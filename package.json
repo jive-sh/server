@@ -2,7 +2,7 @@
   "$schema": "./package.schema.json",
   "name": "@jive-sh/server",
   "description": "Jive's central server: the Convex backend that holds accounts, passkeys and sessions, organizations, code repositories, connections and packages; people sign in with jive.sh passkeys, programs through sign-in requests, and pipelines provision packages with their GitHub Actions ID token.",
-  "version": "0.57.0",
+  "version": "0.58.0",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -23,12 +23,13 @@
     "jive-abstract-connector": "0.8.1",
     "jive-abstract-connector-compute": "0.2.0",
     "jive-connector-backend-host-convex": "0.1.3",
-    "jive-connector-compute-digitalocean": "0.3.0",
+    "jive-connector-compute-digitalocean": "0.3.2",
     "jive-connector-domain-host-cloudflare": "0.5.1",
     "jive-connector-git-host-github": "0.3.1",
     "jive-connector-package-registry-npm": "0.7.1",
     "jive-connector-static-site-host-github-pages": "0.2.0",
     "jive-connector-task-board-jira": "0.2.1",
+    "typescript": "^5.9.3",
     "validate-npm-package-name": "8.0.0"
   },
   "devDependencies": {
@@ -36,8 +37,7 @@
     "@types/friendly-words": "^1.2.2",
     "@types/validate-npm-package-name": "^4.0.2",
     "convex-test": "^0.0.75",
-    "jive-abstract-backend-convex": "0.7.0",
-    "typescript": "^5.9.3"
+    "jive-abstract-backend-convex": "0.7.0"
   },
   "overrides": {
     "effect": "4.1.7",
@@ -46,7 +46,7 @@
   },
   "patchedDependencies": {
     "jive-abstract-backend-convex@0.7.0": "patches/jive-abstract-backend-convex@0.7.0.patch",
-    "jive-connector-compute-digitalocean@0.3.0": "patches/jive-connector-compute-digitalocean@0.3.0.patch"
+    "jive-connector-compute-digitalocean@0.3.2": "patches/jive-connector-compute-digitalocean@0.3.2.patch"
   },
   "jive": {
     "cicd": {
