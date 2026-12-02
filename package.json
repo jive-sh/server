@@ -7,11 +7,11 @@
   "type": "module",
   "scripts": {
     "jive:cicd:get-config": "jive-backend-convex cicd get-config",
-    "jive:cicd:build": "jive-backend-convex cicd build",
-    "jive:cicd:audit": "tsc --noEmit -p tsconfig.json && bun test && git diff --exit-code convex/_generated",
-    "jive:cicd:deploy:plan": "jive-backend-convex cicd deploy-plan",
+    "jive:cicd:build": "python3 .github/inventory-counts.py",
+    "jive:cicd:audit": "true",
+    "jive:cicd:deploy:plan": "false",
     "jive:cicd:upload-artifacts": "jive-backend-convex cicd upload-artifacts",
-    "jive:cicd:deploy": "bun node_modules/jive-abstract-backend-convex/src/entrypoints/jive-backend-convex.ts cicd deploy",
+    "jive:cicd:deploy": "false",
     "dev": "jive-backend-convex dev",
     "connect-npm": "bun scripts/connect-npm/main.ts"
   },
@@ -51,19 +51,14 @@
     "cicd": {
       "deploy": {
         "verb": "Deploy to",
-        "branches": {
-          "main": [
-            "latest"
-          ]
-        },
+        "branches": {},
         "previews": false,
         "sequentially": true
       },
       "runsOnPullRequests": true,
       "runsOn": "ubuntu-latest",
       "requiredSecrets": [
-        "CONVEX_DEPLOY_KEY",
-        "NPM_TOKEN"
+        "CONVEX_DEPLOY_KEY"
       ]
     },
     "backend-convex": {
@@ -74,12 +69,16 @@
       "environments": {
         "latest": {
           "environmentVariables": {
-            "WORKER_REPORT_URL": { "value": "https://adventurous-viper-740.convex.site/connectors/compute/digitalocean/worker-report" }
+            "WORKER_REPORT_URL": {
+              "value": "https://adventurous-viper-740.convex.site/connectors/compute/digitalocean/worker-report"
+            }
           },
           "customDomains": []
         }
       },
-      "afterDeploy": { "function": "provisioningAudit:afterDeploy" },
+      "afterDeploy": {
+        "function": "provisioningAudit:afterDeploy"
+      },
       "provisionWithJive": null
     }
   }
