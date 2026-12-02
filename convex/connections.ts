@@ -4,7 +4,7 @@ import { action, internalAction, internalMutation, internalQuery, query } from "
 import { accountOfSession } from "./model/organizationOwner";
 import { membershipOf } from "./model/organizationMembership";
 import { NOT_SIGNED_IN, resolveAndExtendSession } from "./model/sessions";
-import { githubUsesOfAccount, isOneTimeCode } from "./model/systemConnections";
+import { githubUsesOfAccount, isJiraAuthorization, isOneTimeCode } from "./model/systemConnections";
 import { mintSecret, sha256Hex } from "./model/tokens";
 
 /**
@@ -101,6 +101,25 @@ export const connect = action({
     if (!isOneTimeCode(blob)) return { status: "refused" as const, reason: "Only a system's one-time code can be connected." };
     const answer = await ctx.runAction(components.gitHostGithub.connection.connectShared, { owner: decided.owner, uses: decided.uses, blob });
     if (answer.status === "refused") return { status: "refused" as const, reason: answer.reason };
+    return {
+      status: "connected" as const,
+      account: answer.account.name,
+      ...(answer.previousNotEnded === undefined ? {} : { previousNotEnded: answer.previousNotEnded }),
+    };
+  },
+});
+
+/** An owner adds Jira to the selected organization using a fresh extension authorization. */
+export const connectJira = action({
+  args: { sessionToken: v.string(), organizationName: v.string(), blob: v.string() },
+  returns: v.union(connected, refused),
+  handler: async (ctx, { sessionToken, organizationName, blob }) => {
+    const organization = await ctx.runQuery(internal.connections.ownedOrganization, { sessionToken, organizationName });
+    if (organization === null) return { status: "refused" as const, reason: "This organization is unavailable for Jira sign-in." };
+    if (!isJiraAuthorization(blob)) return { status: "refused" as const, reason: "Only Jira's one-time authorization can be connected." };
+    // The connector exchanges the code, verifies the read scopes, and binds the credential to one Atlassian site.
+    const answer = await ctx.runAction(components.taskBoardJira.connection.connect, { organization, reach: ["*"], blob });
+    if (answer.status === "refused") return answer;
     return {
       status: "connected" as const,
       account: answer.account.name,

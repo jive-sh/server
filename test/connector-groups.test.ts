@@ -9,6 +9,7 @@ import { NOT_A_MEMBER } from "../convex/model/organizationMembership";
 import { NOT_SIGNED_IN } from "../convex/model/sessions";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
+import jiraSchema from "../node_modules/jive-connector-task-board-jira/src/component/schema";
 
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
@@ -80,6 +81,10 @@ async function fixture(provider = "git-host", npm = false) {
   register("gitHostGithub", provider, "repository", "real-account");
   register("packageRegistryNpm", "package-registry", "package", npm ? "npm-account" : null);
   register("npmConnector", "package-registry", "package", npm ? "npm-account" : null);
+  t.registerComponent("taskBoardJira", jiraSchema, {
+    "./_generated/api.ts": () => import("../node_modules/jive-connector-task-board-jira/src/component/_generated/api"),
+    "./connection.ts": () => import("../node_modules/jive-connector-task-board-jira/src/component/connection"),
+  });
   t.registerComponent("accountKeys", fakeComponent, {
     "./_generated/api.js": () => Promise.resolve({}),
     "./npmConnection.ts": async () => ({
@@ -113,7 +118,7 @@ test("membership is checked before looking at mounting or connections, and only 
 test("connectors use their declared provider, the real account name and only the member's resources", async () => {
   const { read, member, organization, requestedOrganizations } = await fixture("new-provider");
   const result = await read(member.sessionToken);
-  expect(result.categories.map(({ kind }) => kind)).toEqual(["git-host", "moon-base", "new-provider", "package-registry"]);
+  expect(result.categories.map(({ kind }) => kind)).toEqual(["git-host", "moon-base", "new-provider", "package-registry", "task-board"]);
   expect(result.categories[1]).toMatchObject({ kind: "moon-base", connectors: [] });
   const git = result.categories.find(({ kind }) => kind === "new-provider")?.connectors;
   expect(git).toMatchObject([{
@@ -136,6 +141,16 @@ test("two mounts of the same system and account give one entry and the real name
   expect(groups.categories.find(({ kind }) => kind === "package-registry")?.connectors).toMatchObject([
     { system: "npm", connections: [{ connectionId: "packageRegistryNpm:packageRegistryNpm-connection", accountName: "npm-account" }] },
   ]);
+});
+
+test("mounting Jira lists its read-only extension option without connecting any account", async () => {
+  const { read, owner, member } = await fixture();
+  const groups = await read(owner.sessionToken);
+  expect(groups.canConnect).toBe(true);
+  expect(groups.categories.find(({ kind }) => kind === "task-board")?.connectors).toEqual([
+    { system: "jira", name: "Jira", connectHosts: ["extension"], resourceTypes: ["board", "task"], connections: [] },
+  ]);
+  expect((await read(member.sessionToken)).canConnect).toBe(false);
 });
 
 test("npm abstract category discovery follows pages and returns available packages even without mounts", async () => {

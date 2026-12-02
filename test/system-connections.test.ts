@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Id } from "../convex/_generated/dataModel";
-import { githubUses, isOneTimeCode } from "../convex/model/systemConnections";
+import { githubUses, isJiraAuthorization, isOneTimeCode } from "../convex/model/systemConnections";
 
 /** Which organizations a sign-in serves and what each reaches, and what may be brought. */
 
@@ -53,4 +53,18 @@ test.each([
   { name: "more than a code is", blob: JSON.stringify({ ...code, code: "c".repeat(2000) }) },
 ])("$name is not", ({ blob }) => {
   expect(isOneTimeCode(blob)).toBe(false);
+});
+
+test("Jira accepts a code and PKCE verifier without a token or a caller-chosen redirect", () => {
+  const jira = { code: "one-time-code", codeVerifier: "a".repeat(43) };
+  expect(isJiraAuthorization(JSON.stringify(jira))).toBe(true);
+  for (const blob of [
+    JSON.stringify({ ...jira, accessToken: "fake-token" }),
+    JSON.stringify({ ...jira, redirectUri: "https://example.com" }),
+    JSON.stringify({ ...jira, codeVerifier: "short" }),
+    JSON.stringify({ ...jira, codeVerifier: "a/".repeat(43) }),
+    JSON.stringify({ ...jira, code: " " }),
+    JSON.stringify({ ...jira, code: "c".repeat(4096) }),
+    "not-json",
+  ]) expect(isJiraAuthorization(blob)).toBe(false);
 });

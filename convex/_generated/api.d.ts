@@ -165,6 +165,13 @@ export declare const api: {
       { sessionToken: string; system: "github" },
       { organizations: Array<string> }
     >;
+    connectJira: FunctionReference<
+      "action",
+      "public",
+      { blob: string; organizationName: string; sessionToken: string },
+      | { account: string; previousNotEnded?: string; status: "connected" }
+      | { reason: string; status: "refused" }
+    >;
     disconnect: FunctionReference<
       "action",
       "public",
@@ -2086,5 +2093,6 @@ export declare const components: {
   packageRegistryNpm: import("jive-connector-package-registry-npm/_generated/component.js").ComponentApi<"packageRegistryNpm">;
   npmConnector: import("jive-connector-package-registry-npm/_generated/component.js").ComponentApi<"npmConnector">;
   gitHostGithub: import("jive-connector-git-host-github/_generated/component.js").ComponentApi<"gitHostGithub">;
+  taskBoardJira: import("jive-connector-task-board-jira/_generated/component.js").ComponentApi<"taskBoardJira">;
   accountKeys: import("../components/accountKeys/_generated/component.js").ComponentApi<"accountKeys">;
 };

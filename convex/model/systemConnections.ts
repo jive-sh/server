@@ -51,3 +51,13 @@ export function isOneTimeCode(blob: string): boolean {
   return entries.length === ONE_TIME_CODE_KEYS.length
     && entries.every(([key, value]) => ONE_TIME_CODE_KEYS.includes(key) && typeof value === "string" && value !== "");
 }
+
+/** Jira's extension sends an authorization code and PKCE verifier, never a token. */
+export function isJiraAuthorization(blob: string): boolean {
+  if (blob.length > 4096) return false;
+  let parsed: unknown;
+  try { parsed = JSON.parse(blob); } catch { return false; }
+  if (typeof parsed !== "object" || parsed === null || Object.keys(parsed).length !== 2) return false;
+  return "code" in parsed && typeof parsed.code === "string" && parsed.code.trim() !== ""
+    && "codeVerifier" in parsed && typeof parsed.codeVerifier === "string" && /^[A-Za-z0-9._~-]{43,128}$/.test(parsed.codeVerifier);
+}

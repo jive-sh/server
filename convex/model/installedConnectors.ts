@@ -5,4 +5,5 @@ export const installedConnectors = {
   gitHostGithub: components.gitHostGithub,
   packageRegistryNpm: components.packageRegistryNpm,
   npmConnector: components.npmConnector,
+  taskBoardJira: components.taskBoardJira,
 };
