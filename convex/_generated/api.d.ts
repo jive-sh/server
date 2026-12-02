@@ -825,8 +825,13 @@ export declare const api: {
     list: FunctionReference<
       "query",
       "public",
-      { kind: "abstraction" | "connector" | "workflow"; sessionToken: string },
-      Array<{ name: string; npmUrl: string }>
+      { kind?: "abstraction" | "connector" | "workflow" },
+      Array<{
+        firstSeenAt: number;
+        kind: "abstraction" | "connector" | "workflow";
+        name: string;
+        npmUrl: string;
+      }>
     >;
   };
   packages: {
@@ -1006,7 +1011,7 @@ export declare const api: {
     list: FunctionReference<
       "query",
       "public",
-      { sessionToken: string },
+      { sessionToken?: string },
       Array<{ name: string; npmUrl: string }>
     >;
   };

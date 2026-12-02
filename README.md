@@ -72,8 +72,9 @@ its account and passkey.
 | `accounts:setGitIdentity` | mutation | Update either Git commit identity field. Omit a field to keep it, or set it to null or a blank string to clear it. Returns both fields |
 | `accounts:preferences` | query | Read the signed-in account's chosen appearance, theme, and tab style. Fields are absent until chosen |
 | `accounts:setPreferences` | mutation | Update the supplied appearance, theme, or tabStyle fields and return the current preferences. Omitted fields keep their previous values |
-| `packageIndex:list` | query | Read indexed public npm package names by kind (`abstraction`, `connector`, or `workflow`) with a live session. Returns an array of `{ name, npmUrl }` in name order |
-| `workflows:list` | query | Read the same list for kind `workflow` |
+| `packageIndex:list` | public query | List indexed npm packages with optional `kind`. Returns `{ name, kind, firstSeenAt, npmUrl }[]` in name order |
+| `GET <site>/package-index` | public HTTP | The same JSON array. Optionally pass `?kind=abstraction`, `?kind=connector`, or `?kind=workflow` |
+| `workflows:list` | query | Compatibility read for older apps, returning workflow names and npm links |
 | `sessions:signOut` | mutation | Signs out the device that presents it: every session it holds |
 | `signInRequests:open`, `:describe`, `:claim`, `:addCaller` | action, query, action, action | Sign a program in (below) |
 | `signInRequests:refuse` | mutation | A session admin refuses a request opened for the caller's account |
@@ -92,7 +93,7 @@ preferences the account has yet to choose.
 
 The package index looks up unscoped public npm names every minute through the replication API's ordered
 `_all_docs` ranges. Each new name is stored with its kind and first-seen time. Subsequent scans leave existing
-entries intact. Community Workflows reads the workflow names and their npm links from Convex.
+entries intact. Community Workflows calls the public index with kind `workflow`. See the [Package index API](https://docs.jive.sh/packages/index-api/).
 
 **Changing which passkeys open an account takes a passkey it already has** (`convex/keychain.ts`). A session alone changes
 none: each change takes an assertion by one of the account's own passkeys over a challenge issued to that session for that

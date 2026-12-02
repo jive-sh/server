@@ -1,9 +1,10 @@
 import { v } from "convex/values";
 import { query } from "./_generated/server";
-import { publicPackageName, readPackageNames } from "./packageIndex";
+import { readPackageNames } from "./packageIndex";
 
+/** Compatibility for installed app versions. Community Workflows now uses packageIndex:list. */
 export const list = query({
-  args: { sessionToken: v.string() },
-  returns: v.array(publicPackageName),
-  handler: ({ db }, { sessionToken }) => readPackageNames({ db, sessionToken, kind: "workflow" }),
+  args: { sessionToken: v.optional(v.string()) },
+  returns: v.array(v.object({ name: v.string(), npmUrl: v.string() })),
+  handler: async ({ db }) => (await readPackageNames({ db, kind: "workflow" })).map(({ name, npmUrl }) => ({ name, npmUrl })),
 });

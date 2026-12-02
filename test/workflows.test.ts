@@ -1,9 +1,6 @@
 import { expect, mock, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
-import { ConvexError } from "convex/values";
 import { api, internal } from "../convex/_generated/api";
-import { NOT_SIGNED_IN } from "../convex/model/sessions";
-import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
 
 const modules = {
@@ -15,17 +12,13 @@ const token = "catalog-fixture";
 
 async function fixture() {
   const t = convexTest(schema, modules);
-  await t.run(async ({ db }) => {
-    const accountId = await db.insert("accounts", { username: "viewer", webAuthnUserId: "viewer", createdAt: Date.now() });
-    await db.insert("sessions", { accountId, tokenHash: await sha256Hex(token), origin: "browser", createdAt: Date.now(), expiresAt: Date.now() + 3_600_000 });
-    await db.insert("organizations", { name: "jive-team" });
-  });
+  await t.run(({ db }) => db.insert("organizations", { name: "jive-team" }));
   return {
     t,
     refresh: () => t.action(internal.packageIndex.refresh, {}),
     entries: () => t.run(({ db }) => db.query("publicPackageNames").withIndex("by_name").collect()),
     workflows: () => t.query(api.workflows.list, { sessionToken: token }),
-    list: (kind: "abstraction" | "connector" | "workflow") => t.query(api.packageIndex.list, { sessionToken: token, kind }),
+    list: (kind: "abstraction" | "connector" | "workflow") => t.query(api.packageIndex.list, { kind }),
   };
 }
 
@@ -85,9 +78,9 @@ test("each minute adds new names from every convention and preserves existing na
     const requests = npm.requests.length;
     const result = (name: string) => ({ name, npmUrl: "https://www.npmjs.com/package/" + name });
     expect(await workflows()).toEqual(["alpha", "zeta"].map((suffix) => result("jive-agentic-workflow-" + suffix)));
-    expect(await list("workflow")).toEqual(await workflows());
-    expect(await list("abstraction")).toEqual(["jive-abstract-connector-dns", "jive-abstract-library"].map(result));
-    expect(await list("connector")).toEqual([result("jive-connector-dns-x")]);
+    expect((await list("workflow")).map(({ name, npmUrl }) => ({ name, npmUrl }))).toEqual(await workflows());
+    expect((await list("abstraction")).map(({ name }) => name)).toEqual(["jive-abstract-connector-dns", "jive-abstract-library"]);
+    expect((await list("connector")).map(({ name }) => name)).toEqual(["jive-connector-dns-x"]);
     expect(npm.requests).toHaveLength(requests);
 
     const newName = "jive-agentic-workflow-next";
@@ -101,17 +94,5 @@ test("each minute adds new names from every convention and preserves existing na
   } finally {
     npm.restore();
     setSystemTime();
-  }
-});
-
-test("a signed-out request is refused", async () => {
-  const { t } = await fixture();
-  for (const query of [
-    () => t.query(api.workflows.list, { sessionToken: "unknown" }),
-    () => t.query(api.packageIndex.list, { sessionToken: "unknown", kind: "abstraction" }),
-  ]) {
-    const failure = await query().catch((error: unknown) => error);
-    expect(failure).toBeInstanceOf(ConvexError);
-    expect((failure as ConvexError<string>).data).toBe(NOT_SIGNED_IN);
   }
 });

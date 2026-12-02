@@ -1,8 +1,9 @@
 import { httpRouter, makeFunctionReference } from "convex/server";
 import { Schema } from "effect";
-import { internal } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
 import { relyingParty } from "./model/ceremony";
+import { packageKindNamed } from "./packageIndex";
 
 /**
  * `POST /sign-in-requests` on the deployment's site URL: how `jive-daemon` opens a sign-in request for its machine
@@ -55,6 +56,21 @@ const websiteHeaders = async (): Promise<Record<string, string>> => ({
 });
 
 const http = httpRouter();
+
+http.route({
+  path: "/package-index",
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const values = new URL(request.url).searchParams.getAll("kind");
+    const kind = values[0] === undefined ? undefined : packageKindNamed(values[0]);
+    const headers = { "access-control-allow-origin": "*" };
+    if (values.length > 1 || (values.length === 1 && kind === undefined)) {
+      return Response.json({ error: "kind must be abstraction, connector, or workflow." }, { status: 400, headers });
+    }
+    const packages = await ctx.runQuery(api.packageIndex.list, kind === undefined ? {} : { kind });
+    return Response.json(packages, { headers });
+  }),
+});
 
 http.route({
   path: "/.well-known/jwks.json",

@@ -1,7 +1,6 @@
-import { ConvexError, v, type Infer } from "convex/values";
+import { v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction, internalMutation, query, type QueryCtx } from "./_generated/server";
-import { NOT_SIGNED_IN, resolveSession } from "./model/sessions";
 
 const conventions = [
   { prefix: "jive-abstract-", kind: "abstraction" },
@@ -10,7 +9,12 @@ const conventions = [
 ] as const;
 
 export const packageKind = v.union(...conventions.map(({ kind }) => v.literal(kind)));
-export const publicPackageName = v.object({ name: v.string(), npmUrl: v.string() });
+const indexedPackage = v.object({
+  name: v.string(),
+  kind: packageKind,
+  firstSeenAt: v.number(),
+  npmUrl: v.string(),
+});
 
 const replication = "https://replicate.npmjs.com/registry/_all_docs";
 const pageSize = 100;
@@ -19,21 +23,26 @@ export function kindOfPublicPackage(name: string) {
   return conventions.find(({ prefix }) => name.startsWith(prefix) && name.length > prefix.length)?.kind;
 }
 
-export async function readPackageNames({ db, sessionToken, kind }: {
+export function packageKindNamed(value: string): Infer<typeof packageKind> | undefined {
+  return conventions.find(({ kind }) => kind === value)?.kind;
+}
+
+export async function readPackageNames({ db, kind }: {
   db: QueryCtx["db"];
-  sessionToken: string;
-  kind: Infer<typeof packageKind>;
+  kind?: Infer<typeof packageKind>;
 }) {
-  const session = await resolveSession(db, sessionToken);
-  if (session === null || await db.get(session.accountId) === null) throw new ConvexError(NOT_SIGNED_IN);
-  const entries = await db.query("publicPackageNames")
-    .withIndex("by_kind_and_name", (q) => q.eq("kind", kind)).collect();
-  return entries.map(({ name }) => ({ name, npmUrl: "https://www.npmjs.com/package/" + encodeURIComponent(name) }));
+  const names = db.query("publicPackageNames");
+  const entries = kind === undefined
+    ? await names.withIndex("by_name").collect()
+    : await names.withIndex("by_kind_and_name", (q) => q.eq("kind", kind)).collect();
+  return entries.map(({ name, kind, firstSeenAt }) => ({
+    name, kind, firstSeenAt, npmUrl: "https://www.npmjs.com/package/" + encodeURIComponent(name),
+  }));
 }
 
 export const list = query({
-  args: { sessionToken: v.string(), kind: packageKind },
-  returns: v.array(publicPackageName),
+  args: { kind: v.optional(packageKind) },
+  returns: v.array(indexedPackage),
   handler: ({ db }, args) => readPackageNames({ db, ...args }),
 });
 

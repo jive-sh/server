@@ -1,0 +1,48 @@
+import { expect, test } from "bun:test";
+import { convexTest } from "convex-test";
+import { api } from "../convex/_generated/api";
+import schema from "../convex/schema";
+
+const modules = {
+  "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
+  "../convex/http.ts": () => import("../convex/http"),
+  "../convex/packageIndex.ts": () => import("../convex/packageIndex"),
+};
+
+const published = [
+  { name: "jive-abstract-sample", kind: "abstraction", firstSeenAt: 1796178841000 },
+  { name: "jive-agentic-workflow-sample", kind: "workflow", firstSeenAt: 1796178842000 },
+  { name: "jive-connector-sample", kind: "connector", firstSeenAt: 1796178843000 },
+] as const;
+const packages = published.map((entry) => ({ ...entry, npmUrl: "https://www.npmjs.com/package/" + entry.name }));
+
+async function fixture() {
+  const t = convexTest(schema, modules);
+  await t.run(async ({ db }) => {
+    for (const item of [...published].reverse()) await db.insert("publicPackageNames", item);
+  });
+  return t;
+}
+
+test("the signed-out Convex query lists only indexed public fields, with an optional kind", async () => {
+  const t = await fixture();
+  expect(await t.query(api.packageIndex.list, {})).toEqual(packages);
+  for (const { kind } of packages) {
+    expect(await t.query(api.packageIndex.list, { kind })).toEqual(packages.filter((entry) => entry.kind === kind));
+  }
+});
+
+test("an anonymous HTTP GET returns exactly the same JSON array and accepts the same kind", async () => {
+  const t = await fixture();
+  const response = await t.fetch("/package-index");
+  expect(response.status).toBe(200);
+  expect(response.headers.get("content-type")).toContain("application/json");
+  expect(response.headers.get("access-control-allow-origin")).toBe("*");
+  expect(await response.json()).toEqual(packages);
+
+  const filtered = await t.fetch("/package-index?kind=workflow");
+  expect(filtered.status).toBe(200);
+  expect(await filtered.json()).toEqual(await t.query(api.packageIndex.list, { kind: "workflow" }));
+  expect((await t.fetch("/package-index?kind=unknown")).status).toBe(400);
+  expect((await t.fetch("/package-index?kind=workflow&kind=connector")).status).toBe(400);
+});
