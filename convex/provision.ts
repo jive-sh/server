@@ -4,7 +4,7 @@ import { internal } from "./_generated/api";
 import { action, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
 import { ownedRepositoryNamed } from "./model/organizationOwner";
 import { ENVIRONMENT_NAME, ProvisionActor, personProvisionCaller, pipelineProvisionCaller, type ProvisionCaller } from "./model/provisionCaller";
-import { RESOURCE_KINDS, resourceKindNamed, type ProvisionResult } from "./model/resourceKinds";
+import { canonicalResourceImplementation, RESOURCE_KINDS, resourceKindNamed, type ProvisionResult } from "./model/resourceKinds";
 import { resolveAndExtendSession } from "./model/sessions";
 
 /**
@@ -172,7 +172,7 @@ export const configuredImplementation = internalQuery({
       .unique();
     return {
       organizationName: organization !== null ? organization.name : organizationId,
-      implementation: configured !== null ? configured.implementation : null,
+      implementation: configured !== null ? canonicalResourceImplementation(configured) : null,
     };
   },
 });

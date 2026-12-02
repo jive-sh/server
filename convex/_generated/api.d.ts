@@ -1854,6 +1854,20 @@ export declare const internal: {
       | { reason: string; status: "refused" }
     >;
   };
+  resourceImplementationMigration: {
+    afterDeploy: FunctionReference<
+      "action",
+      "internal",
+      { environment: string; sourceCommitSha: string },
+      { renamed: number }
+    >;
+    renameBatch: FunctionReference<
+      "mutation",
+      "internal",
+      { cursor: string | null },
+      { nextCursor: string | null; renamed: number }
+    >;
+  };
   seed: {
     accountWithPasskey: FunctionReference<
       "mutation",

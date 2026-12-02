@@ -32,13 +32,13 @@ export interface ProvisionRequest {
 
 /** One installed implementation of a resource kind: its package, and how to call its component's standard call. */
 export interface ResourceImplementation {
-  /** The resource package, as an organization configures it, e.g. "jive-resource-connector-package-registry-npm". */
+  /** The resource package, as an organization configures it, e.g. "jive-connector-package-registry-npm". */
   readonly packageName: string;
   ensureInstance(ctx: ActionCtx, request: ProvisionRequest): Promise<ProvisionResult>;
 }
 
 export interface ResourceKind {
-  /** The abstract's kind path: its name without "jive-abstract-resource-". */
+  /** The resource kind accepted by provisioning and stored in organization settings. */
   readonly kind: string;
   readonly implementations: ReadonlyArray<ResourceImplementation>;
   /**
@@ -57,4 +57,25 @@ export const RESOURCE_KINDS: ReadonlyArray<ResourceKind> = [
 
 export function resourceKindNamed(kind: string): ResourceKind | undefined {
   return RESOURCE_KINDS.find((candidate) => candidate.kind === kind);
+}
+
+const previousResourceImplementations = [
+  {
+    kind: "connector-package-registry",
+    previousName: "jive-resource-connector-package-registry-npm",
+    canonicalName: packageRegistryNpm.packageName,
+  },
+  {
+    kind: "convex-deployment",
+    previousName: "jive-resource-convex-deployment-organization",
+    canonicalName: convexDeploymentOrganization.packageName,
+  },
+];
+
+export function canonicalResourceImplementation({ kind, implementation }: {
+  kind: string;
+  implementation: string;
+}): string {
+  const previous = previousResourceImplementations.find((entry) => entry.kind === kind && entry.previousName === implementation);
+  return previous === undefined ? implementation : previous.canonicalName;
 }

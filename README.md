@@ -404,9 +404,8 @@ calls. It is `provision` for kind `connector-package-registry`, in its older sha
 2. **Which implementation:** the caller names the kind, never the implementation (Alex, 2026-11-01: "it should
    probably only be provisioning the abstract. so `jive provision connector-package-registry` and then it talks to
    the jive org which should have one impl configured"). The session's organization configures one implementation
-   per kind (`resourceImplementations`). `convex/model/resourceKinds.ts` lists the kinds and the implementations this
-   server installed: `connector-package-registry`, with `jive-resource-connector-package-registry-npm`, and
-   `convex-deployment`, with `jive-resource-convex-deployment-organization` (below). These are
+   per kind (`resourceImplementations`). `convex/model/resourceKinds.ts` lists the kinds and their implementation names: `connector-package-registry`, with `jive-connector-package-registry-npm`, and
+   `convex-deployment`, with `jive-connector-backend-host-convex` (below). These are
    refused, each with the organization and the kind named:
    - an unknown kind;
    - an organization with no implementation configured for the kind;
@@ -436,7 +435,7 @@ answers `ready`.
 `jive provision convex-deployment <organization>` hands an organization package's deploy job its organization's Convex
 server and the key that deploys to it. The instance is `{ name }`, the name of the organization the calling repository
 belongs to; any other name is refused, so a repository deploys only its own organization's server.
-`convex/model/convexDeploymentOrganization.ts`, the implementation `jive-resource-convex-deployment-organization`, reads
+`convex/model/convexDeploymentOrganization.ts`, the implementation `jive-connector-backend-host-convex`, reads
 the organization's `convexServer` and answers `ready` with `outputs` `{ hosting: "managed", url, deployKey }`, a key
 minted for that call, expiring after an hour and never stored, or, to a deploy job only,
 `{ hosting: "selfHosted", url, adminKey }`: that key doesn't expire and the owner supplied it, so a person is refused it. A deploy
@@ -616,7 +615,7 @@ bunx convex run seed:organizationWithRepository '{"organizationName":"…","repo
 The implementation the organization uses for a resource kind (one per kind):
 
 ```sh
-bunx convex run seed:resourceImplementation '{"organizationName":"…","kind":"connector-package-registry","implementation":"jive-resource-connector-package-registry-npm"}' --deployment <deployment>
+bunx convex run seed:resourceImplementation '{"organizationName":"…","kind":"connector-package-registry","implementation":"jive-connector-package-registry-npm"}' --deployment <deployment>
 ```
 
 The npm connection, so that the token is never on a command line or in shell history:

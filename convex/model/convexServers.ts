@@ -42,7 +42,7 @@ export const convexServerChoice = v.union(
 );
 
 /** The implementation of kind `convex-deployment` every organization uses: its own Convex server (`convexDeploymentOrganization.ts`). */
-export const CONVEX_DEPLOYMENT_IMPLEMENTATION = "jive-resource-convex-deployment-organization";
+export const CONVEX_DEPLOYMENT_IMPLEMENTATION = "jive-connector-backend-host-convex";
 
 /** An organization name, which is also its managed server's project slug: lowercase letters, digits and inner hyphens. */
 export const ORGANIZATION_NAME = /^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$/;

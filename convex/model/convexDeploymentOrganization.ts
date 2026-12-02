@@ -8,7 +8,7 @@ import type { ProvisionResult, ResourceImplementation } from "./resourceKinds";
 const refused = (reason: string): ProvisionResult => ({ status: "refused", reason });
 
 /**
- * The `convex-deployment` implementation `jive-resource-convex-deployment-organization`: the organization's own Convex
+ * The `convex-deployment` implementation `jive-connector-backend-host-convex`: the organization's own Convex
  * server (`convexServers.ts`), created with the organization. The instance is `{ name }`, the organization's name, so a
  * repository deploys only to the server of the organization it belongs to.
  *

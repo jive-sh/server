@@ -6,8 +6,7 @@ import type { ProvisionResult, ResourceImplementation } from "./resourceKinds";
 
 /**
  * The `connector-package-registry` implementation, jive-connector-package-registry-npm, installed here as
- * `packageRegistryNpm`. Organizations name it by the package it replaced, jive-resource-connector-package-registry-npm:
- * the name is stored in their rows, and the component's own rows are the ones that package stored.
+ * `packageRegistryNpm`. Its package name is stored in the organization's provisioning configuration.
  *
  * The organization's npm account stays in `accountKeys`. Each provisioning connects the component with it again, so the
  * component never acts with a token the organization has since replaced; `endable` is false, so nothing here ever ends
@@ -21,7 +20,7 @@ const PackageInstance = Schema.Struct({ packageName: Schema.NonEmptyString });
 const formatIssue = SchemaIssue.makeFormatterDefault();
 
 export const packageRegistryNpm: ResourceImplementation = {
-  packageName: "jive-resource-connector-package-registry-npm",
+  packageName: "jive-connector-package-registry-npm",
   async ensureInstance(ctx, { instance, caller, organizationName }): Promise<ProvisionResult> {
     const decoded = await Effect.runPromise(Effect.result(pipe(Schema.decodeUnknownEffect(PackageInstance)(instance), Effect.mapError((e) => formatIssue(e.issue)))));
     if (Result.isFailure(decoded)) {

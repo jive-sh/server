@@ -132,7 +132,7 @@ const packagesProvision = (sessionToken: string) => callAction("packages:provisi
 
 /** The registered repository's organization uses the npm connector for packages. */
 const configureNpm = (organizationName: string) => convex(["run", "seed:resourceImplementation", JSON.stringify({
-  organizationName, kind: KIND, implementation: "jive-resource-connector-package-registry-npm",
+  organizationName, kind: KIND, implementation: "jive-connector-package-registry-npm",
 })]);
 
 beforeAll(async () => {
@@ -521,8 +521,8 @@ describe("provisioning", () => {
 
   test("an implementation that isn't installed, or a kind that doesn't exist, cannot be configured", async () => {
     const configure = (kind: string, implementation: string) => run(["bunx", "convex", "run", "seed:resourceImplementation", JSON.stringify({ organizationName: "jive-test", kind, implementation })]);
-    expect((await configure(KIND, "jive-resource-connector-package-registry-jsr")).stderr).toContain("is not an installed implementation of connector-package-registry");
-    expect((await configure("connector-chat", "jive-resource-connector-chat-slack")).stderr).toContain("is not a resource kind this server knows");
+    expect((await configure(KIND, "jive-connector-package-registry-jsr")).stderr).toContain("is not an installed implementation of connector-package-registry");
+    expect((await configure("connector-chat", "jive-connector-chat-slack")).stderr).toContain("is not a resource kind this server knows");
   }, TIMEOUT);
 
   test("a connection request is spent by its first use", async () => {
@@ -886,7 +886,7 @@ describe("organizations and their Convex servers", () => {
       { name: names.alias, reason: "this server's own deployment is no organization's" },
       { name: "jive-server", reason: "this server's own project is no organization's" },
     ]) {
-      await convex(["run", "seed:resourceImplementation", JSON.stringify({ organizationName: name, kind: KIND_CONVEX, implementation: "jive-resource-convex-deployment-organization" })]);
+      await convex(["run", "seed:resourceImplementation", JSON.stringify({ organizationName: name, kind: KIND_CONVEX, implementation: "jive-connector-backend-host-convex" })]);
       const job = await jobOfRepository(name, `${run}-job-${name}`);
       expect({ name, value: (await provisionServer(job, name)).body.value }).toEqual({ name, value: { status: "refused", reason: expect.stringContaining(reason) } });
       expect({ name, bound: await boundTo(name) }).toEqual({ name, bound: undefined });
@@ -946,7 +946,7 @@ describe("organizations and their Convex servers", () => {
     const named = { sessionToken: person.sessionToken, name };
     const organizationId = JSON.parse(await convex(["run", "--inline-query", `return (await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "${name}")).first())._id`])) as string;
     const packageName = `@chaine.dance/tabs-${run}`;
-    await importRows("resourceImplementations", [{ organizationId, kind: KIND, implementation: "jive-resource-connector-package-registry-npm" }]);
+    await importRows("resourceImplementations", [{ organizationId, kind: KIND, implementation: "jive-connector-package-registry-npm" }]);
     await convex(["run", "--component", "accountKeys", "npmConnection:save", JSON.stringify({ organizationId, token: NPM_TOKEN })]);
     npm.packages.set(packageName, { maintainers: ["jive-test-account"], publishedBy: ["trust-tabs"] });
     npm.trust = [{ id: "trust-tabs", type: "github", claims: { repository: `${name}/${name}-organization`, workflow_ref: { file: "pipeline.yml" }, environment: "latest" } }];
@@ -1022,7 +1022,7 @@ describe("organizations and their Convex servers", () => {
       .toMatchObject({ status: "refused", reason: expect.stringContaining(`naming the repository's organization, selfhosted-${run}`) });
     const bare = `bare-${run}`;
     const bareJob = await deployJobOf(bare, "b");
-    await convex(["run", "seed:resourceImplementation", JSON.stringify({ organizationName: bare, kind: KIND_CONVEX, implementation: "jive-resource-convex-deployment-organization" })]);
+    await convex(["run", "seed:resourceImplementation", JSON.stringify({ organizationName: bare, kind: KIND_CONVEX, implementation: "jive-connector-backend-host-convex" })]);
     expect((await provisionServer(bareJob, bare)).body.value).toEqual({ status: "refused", reason: `the organization ${bare} has no Convex server yet` });
   }, TIMEOUT);
 
@@ -1131,7 +1131,7 @@ describe("organizations and their Convex servers", () => {
       // Theirs is whole, so nothing but the owner check stands between it and its admin key.
       const theirName = `others-whole-${run}`;
       await importRows("organizations", [{ name: theirName, seeded: true, ownerAccountId: otherId, convexServer: { hosting: "selfHosted", url: "https://theirs.example" } }]);
-      await convex(["run", "seed:resourceImplementation", JSON.stringify({ organizationName: theirName, kind: KIND_CONVEX, implementation: "jive-resource-convex-deployment-organization" })]);
+      await convex(["run", "seed:resourceImplementation", JSON.stringify({ organizationName: theirName, kind: KIND_CONVEX, implementation: "jive-connector-backend-host-convex" })]);
       await convex(["run", "--component", "accountKeys", "convexServer:store", JSON.stringify({ organizationId: await organizationIdOf(theirName), sealedCredential: "a.b", keyVersion: 1 })]);
       const theirs = await registered(theirName, "theirs");
       const unregistered = { owner: "chaine-dance", name: `unregistered-${run}` };
@@ -1237,7 +1237,7 @@ describe("organizations and their Convex servers", () => {
         { name: names.moved, reason: "whose production deployment is the one recorded" },
         { name: names.alias, reason: "this server's own deployment is no organization's" },
       ]) {
-        await convex(["run", "seed:resourceImplementation", JSON.stringify({ organizationName: name, kind: KIND_CONVEX, implementation: "jive-resource-convex-deployment-organization" })]);
+        await convex(["run", "seed:resourceImplementation", JSON.stringify({ organizationName: name, kind: KIND_CONVEX, implementation: "jive-connector-backend-host-convex" })]);
         const repository = await registered(name, name);
         expect({ name, value: (await provisionServerFor(person.sessionToken, name, repository)).body.value }).toEqual({ name, value: { status: "refused", reason: expect.stringContaining(reason) } });
         expect({ name, bound: await boundTo(name) }).toEqual({ name, bound: undefined });

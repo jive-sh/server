@@ -12,7 +12,6 @@
         "jive-connector-git-host-github": "0.2.2",
         "jive-connector-package-registry-npm": "0.6.2",
         "jive-connector-task-board-jira": "0.1.2",
-        "jive-resource-connector-package-registry-npm": "^0.5.0",
         "validate-npm-package-name": "8.0.0",
       },
       "devDependencies": {
@@ -426,8 +425,6 @@
     "jive-connector-package-registry-npm": ["jive-connector-package-registry-npm@0.6.2", "", { "dependencies": { "effect": "^4.0.0", "fflate": "^0.8.3", "jive-abstract-connector": "0.6.2", "jive-abstract-connector-package-registry": "0.5.3", "jose": "6.2.18", "validate-npm-package-name": "8.0.0" }, "peerDependencies": { "convex": "^1.48.0" } }, "sha512-SlSQRjmTcQbg2T0rBhatmNCakiz577h9okHeP0UrdYk5Ef/zLHZ3m5ehGo+JdpEF/RiNAp8XFB6LM1T7svwH/Q=="],
 
     "jive-connector-task-board-jira": ["jive-connector-task-board-jira@0.1.2", "", { "dependencies": { "effect": "4.1.7", "jive-abstract-connector": "0.6.2", "jive-abstract-connector-task-board": "0.1.2" }, "peerDependencies": { "convex": "^1.48.0" } }, "sha512-7W3z0Koe6NvfB/ca5sGL+tfo88oOEJieBjc+wpdbZCWHSM3xiKEP4yuAk8Hvdmc4vjQ4y3if3/YJ5lND7mmUuw=="],
-
-    "jive-resource-connector-package-registry-npm": ["jive-resource-connector-package-registry-npm@0.5.0", "", { "dependencies": { "effect": "^4.0.0", "fflate": "^0.8.3" }, "peerDependencies": { "convex": "^1.48.0" } }, "sha512-gAjUU5ttGWCeMwClct/4OKCwI7SNrOn9xxGfGwVpOrYkCB4s/d7tmV9wTmHbpQHHK2gliok91f/YfQsTxDG+mA=="],
 
     "jose": ["jose@6.2.18", "", {}, "sha512-doV4thUwgkrycJH4yLeqwTGIIZphHl+pk7CPReuMIhYhncmgzdko85MaCG4YQFTxqMFr1/oEH32tZuKKovcDEg=="],
 

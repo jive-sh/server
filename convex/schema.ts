@@ -391,8 +391,8 @@ export default defineSchema({
   /**
    * The one implementation an organization configured for a resource kind (Alex, 2026-11-01: "it should probably
    * only be provisioning the abstract. so `jive provision connector-package-registry` and then it talks to the jive org
-   * which should have one impl configured"). `kind` is the abstract's kind path (`connector-package-registry`),
-   * `implementation` the resource package (`jive-resource-connector-package-registry-npm`).
+   * which should have one impl configured"). `kind` is the provisioning resource kind (`connector-package-registry`),
+   * `implementation` the resource package (`jive-connector-package-registry-npm`).
    */
   resourceImplementations: defineTable({
     organizationId: v.id("organizations"),
