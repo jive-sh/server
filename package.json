@@ -66,16 +66,7 @@
       "project": "jive-server",
       "clientPackageName": "@jive-sh/server-client",
       "region": "aws-us-east-1",
-      "environments": {
-        "latest": {
-          "environmentVariables": {
-            "WORKER_REPORT_URL": {
-              "value": "https://adventurous-viper-740.convex.site/connectors/compute/digitalocean/worker-report"
-            }
-          },
-          "customDomains": []
-        }
-      },
+      "environments": {},
       "afterDeploy": {
         "function": "provisioningAudit:afterDeploy"
       },
