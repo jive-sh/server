@@ -3,7 +3,7 @@ import { open, seal } from "jive-abstract-connector";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
-import { OAUTH_REQUEST_MS, oauthAuthorization } from "./model/connectorOAuth";
+import { managedOAuthTarget, OAUTH_REQUEST_MS, oauthAuthorization } from "./model/connectorOAuth";
 import { connectorInputs, expired, type SignInResult, unavailable, validConnectorInputs } from "./model/connectorSignInContract";
 import { driverFor, showDevice } from "./model/connectorSignInDrivers";
 import { membershipOf } from "./model/organizationMembership";
@@ -37,18 +37,22 @@ function stillLive(session: Doc<"sessions"> | null, owner: Id<"accounts">): bool
 }
 
 export const access = internalQuery({
-  args: { ...connectorSignInIdentityArgs, sharedGitHub: v.boolean() },
-  handler: async (ctx, { sessionToken, organizationName, sharedGitHub }) => {
+  args: { ...connectorSignInIdentityArgs, sharedGitHub: v.boolean(), requiresManagedTarget: v.optional(v.boolean()) },
+  handler: async (ctx, { sessionToken, organizationName, sharedGitHub, requiresManagedTarget }) => {
     const session = await resolveSession(ctx.db, sessionToken);
     if (session === null) return refused(NOT_SIGNED_IN);
     const owner = session.accountId;
     if (await ctx.db.get(owner) === null) return refused(NOT_SIGNED_IN);
     const organization = await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", organizationName)).unique();
     if (organization === null || (await membershipOf(ctx.db, organization._id, owner))?.role !== "owner") return unavailable;
+    if (requiresManagedTarget && organization.convexServer?.hosting !== "managed") return unavailable;
+    const managedTarget = requiresManagedTarget && organization.convexServer !== undefined
+      ? { name: organization.name, url: organization.convexServer.url } : undefined;
     const uses = sharedGitHub ? (await githubUsesOfAccount(ctx.db, owner)).uses : [{ organization: organization._id, reach: ["*"] }];
     if (!uses.some((use) => use.organization === organization._id)) return unavailable;
     return { status: "allowed" as const, owner, organization: organization._id, session: session._id,
-      uses: uses.map(({ organization, reach }) => ({ organization, reach: [...reach] })) };
+      uses: uses.map(({ organization, reach }) => ({ organization, reach: [...reach] })),
+      ...(managedTarget === undefined ? {} : { managedTarget }) };
   },
 });
 
@@ -57,7 +61,9 @@ export async function startSignIn(ctx: ActionCtx, { inputs, ...identity }: SignI
   const installed = driverFor(identity.system);
   if (installed === null) return unavailable;
   const { driver } = installed;
-  const auth = await ctx.runQuery(internal.connectorSignIns.access, { ...identity, sharedGitHub: driver.kind === "device-code" && driver.sharedGitHub === true });
+  const auth = await ctx.runQuery(internal.connectorSignIns.access, { ...identity, sharedGitHub: driver.kind === "device-code" && driver.sharedGitHub === true,
+    ...(driver.kind === "oauth-pkce" && driver.requiresManagedTarget ? { requiresManagedTarget: true } : {}),
+  });
   if (auth.status === "refused") return auth;
   if (!validConnectorInputs(driver.declaration, inputs)) return refused("Enter the requested connector inputs.");
   if (driver.kind === "device-code") {
@@ -81,6 +87,7 @@ export async function startSignIn(ctx: ActionCtx, { inputs, ...identity }: SignI
     owner: auth.owner, session: auth.session, organization: auth.organization, system: identity.system, inputs, requestId,
     stateHash: await sha256Hex(state), expiresAt: Date.now() + OAUTH_REQUEST_MS,
     authorization, redirectUri: endpoint.redirectUri, verifier: protectedVerifier,
+    ...(auth.managedTarget === undefined ? {} : { managedTarget: auth.managedTarget }),
   });
   return issued.status === "waiting" ? showOAuth(issued) : issued;
 }
@@ -89,7 +96,9 @@ export async function pollSignIn(ctx: ActionCtx, { requestId, ...identity }: Sig
   const installed = driverFor(identity.system);
   if (installed === null) return unavailable;
   const { mount, driver } = installed;
-  const auth = await ctx.runQuery(internal.connectorSignIns.access, { ...identity, sharedGitHub: driver.kind === "device-code" && driver.sharedGitHub === true });
+  const auth = await ctx.runQuery(internal.connectorSignIns.access, { ...identity, sharedGitHub: driver.kind === "device-code" && driver.sharedGitHub === true,
+    ...(driver.kind === "oauth-pkce" && driver.requiresManagedTarget ? { requiresManagedTarget: true } : {}),
+  });
   if (auth.status === "refused") return auth;
   if (driver.kind === "oauth-pkce") {
     const response = await ctx.runQuery(internal.connectorSignIns.readOAuth, {
@@ -98,25 +107,15 @@ export async function pollSignIn(ctx: ActionCtx, { requestId, ...identity }: Sig
     return response.status === "waiting" ? showOAuth(response) : response;
   }
   const result = await ctx.runAction(driver.poll, {
-    owner: auth.owner, requestId, uses: auth.uses,
-    ...(driver.present === undefined ? {} : { organization: auth.organization }),
+    owner: auth.owner, requestId, organization: auth.organization, uses: auth.uses,
   });
   switch (result.status) {
     case "pending": {
-      const args = { owner: auth.owner, organization: auth.organization };
-      // A device connector published before the shared presenter reserves the same waiting row on start.
-      const instructions = driver.present === undefined
-        ? await ctx.runAction(driver.start, args)
-        : await ctx.runQuery(driver.present, { ...args, requestId });
+      const instructions = await ctx.runQuery(driver.present, { owner: auth.owner, organization: auth.organization, requestId });
       return instructions?.status === "started" && instructions.requestId === requestId
         ? showDevice(instructions, result.pollAfterMs) : expired;
     }
-    case "connected": {
-      if (result.connectionId !== undefined) return completed(mount, result.connectionId);
-      if (driver.ofOrganization === undefined) return unavailable;
-      const selected = await ctx.runQuery(driver.ofOrganization, { organization: auth.organization });
-      return selected.status === "connected" ? completed(mount, selected.connection) : unavailable;
-    }
+    case "connected": return result.connectionId === undefined ? unavailable : completed(mount, result.connectionId);
     case "expired": return expired;
     case "denied": return refused(result.reason);
     case "refused": return result;
@@ -129,6 +128,7 @@ export const storeOAuth = internalMutation({
   args: {
     ...oauthIntent, requestId: v.string(), stateHash: v.string(), expiresAt: v.number(),
     authorization: v.object({ sealed: v.string(), keyVersion: v.number() }), redirectUri: v.string(), inputs: connectorInputs,
+    managedTarget: v.optional(managedOAuthTarget),
     verifier: v.object({ sealed: v.string(), keyVersion: v.number() }),
   },
   handler: async (ctx, { verifier, ...row }) => {
@@ -162,9 +162,15 @@ export const claimOAuth = internalMutation({
     const row = await ctx.db.query("connectorOAuthRequests").withIndex("by_state", (q) => q.eq("stateHash", stateHash)).unique();
     if (row === null || row.state.status !== "waiting" || row.expiresAt <= Date.now()) return null;
     if (!stillLive(await ctx.db.get(row.session), row.owner) || (await membershipOf(ctx.db, row.organization, row.owner))?.role !== "owner") return null;
+    if (row.managedTarget !== undefined) {
+      const current = await ctx.db.get(row.organization);
+      if (current?.name !== row.managedTarget.name || current.convexServer?.hosting !== "managed"
+        || current.convexServer.url !== row.managedTarget.url) return null;
+    }
     await ctx.db.patch(row._id, { state: { status: "exchanging" } });
     return { id: row._id, requestId: row.requestId, system: row.system, organization: row.organization,
-      verifier: row.state.verifier, redirectUri: row.redirectUri, inputs: row.inputs };
+      verifier: row.state.verifier, redirectUri: row.redirectUri, inputs: row.inputs,
+      ...(row.managedTarget === undefined ? {} : { managedTarget: row.managedTarget }) };
   },
 });
 
@@ -192,9 +198,11 @@ export const receiveOAuth = internalAction({
     const verifier = await open(process.env.CONNECTION_KEY, request.verifier, verifierBinding(request.requestId));
     if (code === undefined) outcome = refused("Authorization was declined.");
     else if (installed?.driver.kind === "oauth-pkce" && typeof verifier !== "string") {
+      const target = request.managedTarget;
+      const context = target === undefined ? {} : { serverName: target.name, serverUrl: target.url, ownProject: "jive-server" };
       const answer = await ctx.runAction(installed.driver.connect, {
-        organization: request.organization, reach: ["*"],
-        blob: JSON.stringify({ code, verifier: verifier.plaintext, redirectUri: request.redirectUri, inputs: request.inputs }),
+        organization: request.organization, reach: target === undefined ? ["*"] : [target.name],
+        blob: JSON.stringify({ code, verifier: verifier.plaintext, redirectUri: request.redirectUri, inputs: request.inputs, ...context }),
       }).catch(() => null);
       if (answer?.status === "connected") outcome = { status: "completed", connectionId: installed.mount + ":" + answer.connection };
     }

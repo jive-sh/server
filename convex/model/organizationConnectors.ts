@@ -110,14 +110,14 @@ async function recordedResources(ctx: QueryCtx, organization: Doc<"organizations
 }
 
 async function attachedAccounts(ctx: QueryCtx, mount: Mount, organization: string) {
-  if (mount === "backendHostConvex") {
-    const { connection } = installedConnectors.backendHostConvex;
+  if (mount === "computeDigitalOcean") {
+    const { connection } = installedConnectors.computeDigitalOcean;
     const selected = await ctx.runQuery(connection.ofOrganization, { organization });
     if (selected.status !== "connected") return [];
     const found = await ctx.runQuery(connection.status, { connection: selected.connection, organization });
     return found.status === "connected" ? [{ connection: selected.connection, account: found.account }] : [];
   }
-  return await ctx.runQuery(installedConnectors[mount].connection.forOrganization, { organization });
+  return ctx.runQuery(installedConnectors[mount].connection.forOrganization, { organization });
 }
 
 async function readMount(ctx: QueryCtx, mount: Mount, organization: string) {
@@ -164,9 +164,10 @@ export async function readConnectorGroups(ctx: QueryCtx, organization: Doc<"orga
       const key = kind + "/" + identity.system;
       let system = systems.get(key);
       if (system === undefined) {
+        const connect = driverFor(identity.system)?.driver.declaration ?? null;
         const connector = {
-          system: identity.system, name: identity.name, connectHosts: [...identity.connectHosts],
-          connect: driverFor(identity.system)?.driver.declaration ?? null, resourceTypes: [], connections: [],
+          system: identity.system, name: identity.name, connectHosts: connect === null ? [] : ["app"],
+          connect, resourceTypes: [], connections: [],
         } satisfies Connector;
         system = { connector, accounts: new Map() };
         group.connectors.push(connector);

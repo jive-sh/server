@@ -31,6 +31,12 @@ type Env = {
   readonly CONVEX_CLOUD_URL: string;
   readonly CONVEX_SITE_URL: string;
   readonly CONNECTION_KEY: string | undefined;
+  readonly CONVEX_OAUTH_CLIENT_ID: string | undefined;
+  readonly CONVEX_OAUTH_CLIENT_SECRET: string | undefined;
+  readonly CONVEX_OAUTH_REDIRECT_URI: string | undefined;
+  readonly JIRA_OAUTH_CLIENT_ID: string | undefined;
+  readonly JIRA_OAUTH_CLIENT_SECRET: string | undefined;
+  readonly JIRA_OAUTH_REDIRECT_URI: string | undefined;
   readonly NPM_REGISTRY_URL: string | undefined;
 };
 

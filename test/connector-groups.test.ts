@@ -3,11 +3,12 @@ import { actionGeneric, defineSchema, queryGeneric } from "convex/server";
 import { v } from "convex/values";
 import { convexTest } from "convex-test";
 import { ConvexError } from "convex/values";
-import { api } from "../convex/_generated/api";
+import { api, components, internal } from "../convex/_generated/api";
 import { NOT_A_MEMBER } from "../convex/model/organizationMembership";
 import { NOT_SIGNED_IN } from "../convex/model/sessions";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
+import digitalOceanSchema from "../node_modules/jive-connector-compute-digitalocean/src/component/schema";
 import jiraSchema from "../node_modules/jive-connector-task-board-jira/src/component/schema";
 
 const modules = {
@@ -45,13 +46,22 @@ async function fixture(provider = "git-host", npm = false) {
   });
   const requestedOrganizations = new Set<string>();
   let cloudflareAuthorized = false;
+  let computeConsent: { organization: string; reach: string[]; blob: string } | undefined;
+  const cloudflareRequest = () => ({
+    status: "started" as const, requestId: "cloudflare-request", userCode: "DISPLAY-ONLY", verificationUrl: "https://dash.cloudflare.com/",
+    verificationUrlComplete: "https://dash.cloudflare.com/?user_code=DISPLAY-ONLY", expiresAt: Date.now() + 60_000, pollAfterMs: 5000,
+  });
   const register = (mount: string, provider: string, type: string, account: string | null) => {
     t.registerComponent(mount, fakeComponent, {
       "./_generated/api.js": () => Promise.resolve({}),
       "./connection.ts": async () => ({
         types: queryGeneric({ args: {}, handler: () => [{ provider, type, permissions: ["read"] }] }),
-        ofOrganization: queryGeneric({ args: orgArg, handler: () => mount === "domainHostCloudflare" && cloudflareAuthorized
-          ? { status: "connected", connection: "cloudflare-connection" } : ambiguousConnection }),
+        ofOrganization: queryGeneric({ args: orgArg, handler: () => ambiguousConnection }),
+        connect: actionGeneric({ args: { ...orgArg, reach: v.array(v.string()), blob: v.string() }, handler: (_ctx, args) => {
+          if (mount !== "computeDigitalOcean") throw new Error("unexpected OAuth exchange");
+          computeConsent = args;
+          return { status: "connected", connection: "compute-connection", account: { id: "team", name: "DigitalOcean team" } };
+        } }),
         forOrganization: queryGeneric({
           args: orgArg,
           handler: (_ctx, { organization }) => {
@@ -63,12 +73,19 @@ async function fixture(provider = "git-host", npm = false) {
         }),
       }),
       "./deviceSignIn.ts": async () => ({
-        start: actionGeneric({ args: { ...orgArg, owner: v.string() }, handler: () => ({
-          status: "started", requestId: "cloudflare-request", userCode: "DISPLAY-ONLY", verificationUrl: "https://dash.cloudflare.com/",
-          verificationUrlComplete: "https://dash.cloudflare.com/?user_code=DISPLAY-ONLY", expiresAt: Date.now() + 60_000, pollAfterMs: 5000,
-        }) }),
-        poll: actionGeneric({ args: { owner: v.string(), requestId: v.string(), uses: v.array(v.object({ organization: v.string(), reach: v.array(v.string()) })) },
-          handler: () => cloudflareAuthorized ? { status: "connected", account: "Cloudflare owner" } : { status: "pending", pollAfterMs: 7000 },
+        start: actionGeneric({ args: { ...orgArg, owner: v.string() }, handler: cloudflareRequest }),
+        present: queryGeneric({
+          args: { ...orgArg, owner: v.string(), requestId: v.string() },
+          handler: (_ctx, { organization, requestId }) => organization === result.organization && requestId === "cloudflare-request" ? cloudflareRequest() : null,
+        }),
+        poll: actionGeneric({ args: { ...orgArg, owner: v.string(), requestId: v.string(), uses: v.array(v.object({ organization: v.string(), reach: v.array(v.string()) })) },
+          handler: (_ctx, { organization, uses }) => {
+            expect(organization).toBe(result.organization);
+            expect(uses).toEqual([{ organization, reach: ["*"] }]);
+            return cloudflareAuthorized
+              ? { status: "connected", account: "Cloudflare owner", connectionId: "cloudflare-connection" }
+              : { status: "pending", pollAfterMs: 7000 };
+          },
         }),
       }),
       "./resource.ts": async () => ({
@@ -83,7 +100,9 @@ async function fixture(provider = "git-host", npm = false) {
     });
   };
   register("backendHostConvex", "backend-host", "server", null);
+  register("computeDigitalOcean", "compute", "worker", null);
   register("domainHostCloudflare", "domain-host", "zone", null);
+  register("staticSiteHostGithubPages", "static-site-host", "site", null);
   register("gitHostGithub", provider, "repository", "real-account");
   register("packageRegistryNpm", "package-registry", "package", npm ? "npm-account" : null);
   register("npmConnector", "package-registry", "package", npm ? "npm-account" : null);
@@ -101,7 +120,7 @@ async function fixture(provider = "git-host", npm = false) {
     }),
   });
   const read = (sessionToken: string, name = result.name) => t.query(api.organizations.connectorGroups, { sessionToken, name });
-  return { t, read, requestedOrganizations, authorizeCloudflare: () => { cloudflareAuthorized = true; }, ...result };
+  return { t, read, requestedOrganizations, authorizeCloudflare: () => { cloudflareAuthorized = true; }, computeConsent: () => computeConsent, ...result };
 }
 
 async function refusal(call: Promise<unknown>) {
@@ -124,7 +143,7 @@ test("membership is checked before looking at mounting or connections, and only 
 test("connectors use their declared provider, the real account name and only the member's resources", async () => {
   const { read, member, organization, requestedOrganizations } = await fixture("new-provider");
   const result = await read(member.sessionToken);
-  expect(result.categories.map(({ kind }) => kind)).toEqual(["backend-host", "domain-host", "new-provider", "package-registry", "task-board"]);
+  expect(result.categories.map(({ kind }) => kind)).toEqual(["backend-host", "compute", "domain-host", "new-provider", "package-registry", "static-site-host", "task-board"]);
   const provider = result.categories.find(({ kind }) => kind === "new-provider");
   expect(provider).toMatchObject({ kind: "new-provider", name: "New provider" });
   expect(provider).not.toHaveProperty("packageName");
@@ -158,12 +177,12 @@ test("two mounts of the same system and account give one entry and the real name
   ]);
 });
 
-test("mounting Jira lists its read-only extension option without connecting any account", async () => {
+test("Jira stays in the catalog while its server OAuth client is unconfigured", async () => {
   const { read, owner, member } = await fixture();
   const groups = await read(owner.sessionToken);
   expect(groups.canConnect).toBe(true);
   expect(groups.categories.find(({ kind }) => kind === "task-board")?.connectors).toEqual([
-    { system: "jira", name: "Jira", connectHosts: ["extension"], connect: null, resourceTypes: ["board", "task"], connections: [] },
+    { system: "jira", name: "Jira", connectHosts: [], connect: null, resourceTypes: ["board", "task"], connections: [] },
   ]);
   expect((await read(member.sessionToken)).canConnect).toBe(false);
 });
@@ -185,4 +204,54 @@ test("the installed Cloudflare connector exposes its definition and finishes thr
   expect(await poll(owner.sessionToken)).toMatchObject({ status: "waiting", step: { kind: "device-code", pollAfterMs: 7000 } });
   authorizeCloudflare();
   expect(await poll(owner.sessionToken)).toEqual({ status: "completed", step: { kind: "done", connectionId: "domainHostCloudflare:cloudflare-connection" } });
+});
+
+test("DigitalOcean declares its region input and exchanges OAuth only for the organization that started it", async () => {
+  const previousKey = process.env.CONNECTION_KEY;
+  const previousSite = process.env.CONVEX_SITE_URL;
+  process.env.CONNECTION_KEY = "1:" + Buffer.alloc(32, 7).toString("base64");
+  process.env.CONVEX_SITE_URL = "https://jive-test.convex.site";
+  try {
+    const { t, read, name, owner, member, organization, computeConsent } = await fixture();
+    expect((await read(owner.sessionToken)).categories.find(({ kind }) => kind === "compute")?.connectors)
+      .toMatchObject([{ system: "digitalocean", name: "DigitalOcean", connect: {
+        inputs: [{ name: "region", input: { _tag: "Choice", options: expect.arrayContaining(["atl1"]) } }],
+        steps: [{ kind: "oauth-pkce" }, { kind: "done" }],
+      } }]);
+    const identity = { organizationName: name, system: "digitalocean" };
+    const start = (sessionToken: string, region: string) => t.action(api.connections.start, { ...identity, sessionToken, inputs: { region } });
+    expect(await start(member.sessionToken, "atl1")).toMatchObject({ status: "refused" });
+    expect(await start(owner.sessionToken, "unknown")).toMatchObject({ status: "refused" });
+    const started = await start(owner.sessionToken, "atl1");
+    if (started.status !== "waiting" || started.step.kind !== "oauth-pkce") throw new Error("DigitalOcean OAuth did not start");
+    const authorization = new URL(started.step.authorizationUrl);
+    expect(authorization.origin).toBe("https://cloud.digitalocean.com");
+    expect(authorization.searchParams.get("code_challenge_method")).toBe("S256");
+    const state = authorization.searchParams.get("state")!;
+    expect(await t.action(internal.connectorSignIns.receiveOAuth, { state, code: "provider-code" })).toBe(true);
+    expect(await t.action(internal.connectorSignIns.receiveOAuth, { state, code: "replay" })).toBe(false);
+    const consent = computeConsent();
+    expect(consent).toMatchObject({ organization, reach: ["*"] });
+    expect(JSON.parse(consent!.blob)).toEqual({
+      code: "provider-code", verifier: expect.any(String), redirectUri: "https://jive-test.convex.site/connectors/oauth/callback",
+      inputs: { region: "atl1" },
+    });
+    expect(await t.action(api.connections.poll, { ...identity, sessionToken: owner.sessionToken, requestId: started.requestId }))
+      .toEqual({ status: "completed", step: { kind: "done", connectionId: "computeDigitalOcean:compute-connection" } });
+  } finally {
+    if (previousKey === undefined) delete process.env.CONNECTION_KEY;
+    else process.env.CONNECTION_KEY = previousKey;
+    if (previousSite === undefined) delete process.env.CONVEX_SITE_URL;
+    else process.env.CONVEX_SITE_URL = previousSite;
+  }
+});
+
+test("the installed DigitalOcean component declares compute workers and volumes", async () => {
+  const t = convexTest(schema, modules);
+  t.registerComponent("computeDigitalOcean", digitalOceanSchema, {
+    "./_generated/api.ts": () => import("../node_modules/jive-connector-compute-digitalocean/src/component/_generated/api"),
+    "./connection.ts": () => import("../node_modules/jive-connector-compute-digitalocean/src/component/connection"),
+  });
+  const types = await t.query(components.computeDigitalOcean.connection.types, {});
+  expect(types.map(({ provider, type }) => provider + "/" + type).sort()).toEqual(["compute/volume", "compute/worker"]);
 });

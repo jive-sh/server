@@ -148,6 +148,7 @@ export type DataModel = {
       authorization: { keyVersion: number; sealed: string };
       expiresAt: number;
       inputs: Record<string, string>;
+      managedTarget?: { name: string; url: string };
       organization: Id<"organizations">;
       owner: Id<"accounts">;
       redirectUri: string;
@@ -175,6 +176,9 @@ export type DataModel = {
       | "expiresAt"
       | "inputs"
       | `inputs.${string}`
+      | "managedTarget"
+      | "managedTarget.name"
+      | "managedTarget.url"
       | "organization"
       | "owner"
       | "redirectUri"

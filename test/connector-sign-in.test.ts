@@ -61,3 +61,26 @@ test("only an active owner session can complete the OAuth state, and the verifie
   const row = await t.run(({ db }) => db.query("connectorOAuthRequests").unique());
   expect(row?.state).toEqual({ status: "exchanging" });
 });
+
+test("Convex OAuth refuses a callback if the organization's recorded managed target changed", async () => {
+  const t = convexTest(schema, modules);
+  const managedTarget = { name: "oauth-fixture", url: "https://recorded.convex.cloud" };
+  const intent = await t.run(async ({ db }) => {
+    const createdAt = Date.now();
+    const owner = await db.insert("accounts", { username: "owner", webAuthnUserId: "owner", createdAt });
+    const organization = await db.insert("organizations", { name: managedTarget.name, convexServer: { hosting: "managed", url: managedTarget.url, team: 1 } });
+    const session = await db.insert("sessions", { accountId: owner, tokenHash: "fixture", origin: "browser", createdAt, expiresAt: createdAt + 60_000 });
+    await db.insert("organizationMemberships", { organizationId: organization, accountId: owner, role: "owner" });
+    return { owner, organization, session };
+  });
+  const stateHash = await sha256Hex(state);
+  expect(await t.mutation(internal.connectorSignIns.storeOAuth, {
+    ...intent, system: "convex", requestId: "managed-target-request", stateHash, inputs: {}, managedTarget, expiresAt: Date.now() + 60_000,
+    authorization: { sealed: "fixture-protected-url", keyVersion: 1 }, redirectUri: "https://jive-test.convex.site/connectors/oauth/callback",
+    verifier: { sealed: "fixture-protected-value", keyVersion: 1 },
+  })).toMatchObject({ status: "waiting" });
+  await t.run(({ db }) => db.patch(intent.organization, { convexServer: { hosting: "managed", url: "https://different.convex.cloud", team: 1 } }));
+  expect(await t.mutation(internal.connectorSignIns.claimOAuth, { stateHash })).toBeNull();
+  await t.run(({ db }) => db.patch(intent.organization, { convexServer: { hosting: "managed", url: managedTarget.url, team: 1 } }));
+  expect(await t.mutation(internal.connectorSignIns.claimOAuth, { stateHash })).toMatchObject({ managedTarget });
+});

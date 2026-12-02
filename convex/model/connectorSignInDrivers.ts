@@ -1,5 +1,9 @@
+import { convexOAuth } from "jive-connector-backend-host-convex";
+import { digitalOceanOAuth } from "jive-connector-compute-digitalocean";
+import { jiraOAuth } from "jive-connector-task-board-jira";
 import type { ConnectorConnectDeclaration } from "jive-abstract-connector";
 import type { FunctionReference } from "convex/server";
+import { CALLBACK_PATH } from "./connectorOAuth";
 import { components } from "../_generated/api";
 import { connectorIdentity } from "./connectorIdentity";
 import type { ConnectDeclaration, SignInRefusal, SignInResult } from "./connectorSignInContract";
@@ -23,8 +27,7 @@ export interface DeviceDriver {
   readonly sharedGitHub?: true;
   readonly start: Ref<"action", { owner: string; organization: string; inputs?: Record<string, string> }, DeviceStart | SignInRefusal>;
   readonly poll: Ref<"action", { owner: string; requestId: string; organization?: string; uses: OrganizationUse[] }, DevicePoll>;
-  readonly present?: Ref<"query", { owner: string; organization: string; requestId: string }, DeviceStart | null>;
-  readonly ofOrganization?: Ref<"query", { organization: string }, { status: "connected"; connection: string } | { status: "missing" } | SignInRefusal>;
+  readonly present: Ref<"query", { owner: string; organization: string; requestId: string }, DeviceStart | null>;
 }
 
 export interface OAuthDriver {
@@ -34,6 +37,7 @@ export interface OAuthDriver {
   readonly clientId: string;
   readonly scopes: ReadonlyArray<string>;
   readonly parameters?: Readonly<Record<string, string>>;
+  readonly requiresManagedTarget?: true;
   readonly connect: Ref<"action", { organization: string; reach: string[]; blob: string },
     { status: "connected"; connection: string; account: { id: string; name: string }; previousNotEnded?: string } | SignInRefusal>;
 }
@@ -51,12 +55,24 @@ export function wireDeclaration(declaration: ConnectorConnectDeclaration): Conne
 }
 
 const drivers: Partial<Record<Mount, ConnectorDriver>> = {
+  computeDigitalOcean: {
+    kind: "oauth-pkce", ...digitalOceanOAuth,
+    declaration: wireDeclaration(connectorIdentity.computeDigitalOcean.connect),
+    connect: components.computeDigitalOcean.connection.connect,
+  },
+  staticSiteHostGithubPages: {
+    kind: "device-code", sharedGitHub: true,
+    declaration: wireDeclaration(connectorIdentity.staticSiteHostGithubPages.connect),
+    start: components.staticSiteHostGithubPages.deviceSignIn.start,
+    poll: components.staticSiteHostGithubPages.deviceSignIn.poll,
+    present: components.staticSiteHostGithubPages.deviceSignIn.present,
+  },
   domainHostCloudflare: {
     kind: "device-code",
     declaration: wireDeclaration(connectorIdentity.domainHostCloudflare.connect),
     start: components.domainHostCloudflare.deviceSignIn.start,
     poll: components.domainHostCloudflare.deviceSignIn.poll,
-    ofOrganization: components.domainHostCloudflare.connection.ofOrganization,
+    present: components.domainHostCloudflare.deviceSignIn.present,
   },
   gitHostGithub: {
     kind: "device-code",
@@ -68,10 +84,32 @@ const drivers: Partial<Record<Mount, ConnectorDriver>> = {
   },
 };
 
+function oauthClientId(prefix: "CONVEX" | "JIRA"): string | undefined {
+  const clientId = process.env[prefix + "_OAUTH_CLIENT_ID"];
+  const site = process.env.CONVEX_SITE_URL;
+  if (!clientId || !process.env[prefix + "_OAUTH_CLIENT_SECRET"] || !site || !URL.canParse(site)) return undefined;
+  return process.env[prefix + "_OAUTH_REDIRECT_URI"] === new URL(CALLBACK_PATH, site).href ? clientId : undefined;
+}
+
+function jiraDriver(): OAuthDriver | undefined {
+  const clientId = oauthClientId("JIRA");
+  if (clientId === undefined) return undefined;
+  return { kind: "oauth-pkce", ...jiraOAuth, clientId,
+    declaration: wireDeclaration(connectorIdentity.taskBoardJira.connect), connect: components.taskBoardJira.connection.connect };
+}
+
+function convexDriver(): OAuthDriver | undefined {
+  const clientId = oauthClientId("CONVEX");
+  if (clientId === undefined) return undefined;
+  return { kind: "oauth-pkce", ...convexOAuth, clientId, requiresManagedTarget: true,
+    declaration: wireDeclaration(connectorIdentity.backendHostConvex.connect), connect: components.backendHostConvex.connection.connect };
+}
+
 export function driverFor(system: string) {
-  for (const mount of Object.keys(drivers) as Mount[]) {
-    const driver = drivers[mount];
-    if (driver !== undefined && connectorIdentity[mount].system === system) return { mount, driver };
+  for (const mount of Object.keys(connectorIdentity) as Mount[]) {
+    if (connectorIdentity[mount].system !== system) continue;
+    const driver = mount === "taskBoardJira" ? jiraDriver() : mount === "backendHostConvex" ? convexDriver() : drivers[mount];
+    if (driver !== undefined) return { mount, driver };
   }
   return null;
 }

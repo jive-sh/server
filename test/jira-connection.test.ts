@@ -43,7 +43,9 @@ test("only the selected organization's owner can forward an extension authorizat
   const connect = (sessionToken: string, organizationName: string, proof = blob) =>
     t.action(api.connections.connectJira, { sessionToken, organizationName, blob: proof });
 
-  expect(jiraIdentity).toEqual({ system: "jira", name: "Jira", connectHosts: ["extension"] });
+  expect(jiraIdentity).toEqual({ system: "jira", name: "Jira", connectHosts: ["extension"],
+    connect: { inputs: [], steps: [{ kind: "oauth-pkce" }, { kind: "done" }] },
+  });
   const types = await t.query(components.taskBoardJira.connection.types, {});
   expect(types.map(({ provider, type }) => ({ provider, type }))).toEqual([
     { provider: "task-board", type: "board" },

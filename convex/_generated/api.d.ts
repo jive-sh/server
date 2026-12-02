@@ -1338,6 +1338,7 @@ export declare const internal: {
       "internal",
       {
         organizationName: string;
+        requiresManagedTarget?: boolean;
         sessionToken: string;
         sharedGitHub: boolean;
         system: string;
@@ -1387,6 +1388,7 @@ export declare const internal: {
         authorization: { keyVersion: number; sealed: string };
         expiresAt: number;
         inputs: Record<string, string>;
+        managedTarget?: { name: string; url: string };
         organization: Id<"organizations">;
         owner: Id<"accounts">;
         redirectUri: string;
@@ -2261,7 +2263,9 @@ export declare const components: {
   npmConnector: import("jive-connector-package-registry-npm/_generated/component.js").ComponentApi<"npmConnector">;
   gitHostGithub: import("jive-connector-git-host-github/_generated/component.js").ComponentApi<"gitHostGithub">;
   taskBoardJira: import("jive-connector-task-board-jira/_generated/component.js").ComponentApi<"taskBoardJira">;
+  staticSiteHostGithubPages: import("jive-connector-static-site-host-github-pages/_generated/component.js").ComponentApi<"staticSiteHostGithubPages">;
   backendHostConvex: import("jive-connector-backend-host-convex/_generated/component.js").ComponentApi<"backendHostConvex">;
   domainHostCloudflare: import("jive-connector-domain-host-cloudflare/_generated/component.js").ComponentApi<"domainHostCloudflare">;
+  computeDigitalOcean: import("jive-connector-compute-digitalocean/_generated/component.js").ComponentApi<"computeDigitalOcean">;
   accountKeys: import("../components/accountKeys/_generated/component.js").ComponentApi<"accountKeys">;
 };

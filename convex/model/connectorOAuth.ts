@@ -12,10 +12,11 @@ export const oauthState = v.union(
   v.object({ status: v.literal("completed"), connectionId: v.string() }),
   signInRefusal,
 );
+export const managedOAuthTarget = v.object({ name: v.string(), url: v.string() });
 export const connectorOAuthRequests = defineTable({
   requestId: v.string(), stateHash: v.string(), owner: v.id("accounts"), session: v.id("sessions"),
   organization: v.id("organizations"), system: v.string(), expiresAt: v.number(), authorization: v.object({ sealed: v.string(), keyVersion: v.number() }), redirectUri: v.string(),
-  inputs: connectorInputs, state: oauthState,
+  inputs: connectorInputs, managedTarget: v.optional(managedOAuthTarget), state: oauthState,
 }).index("by_request", ["requestId"]).index("by_state", ["stateHash"]).index("by_intent", ["owner", "organization", "system"]);
 
 export async function oauthAuthorization(input: {
@@ -30,7 +31,8 @@ export async function oauthAuthorization(input: {
   const challenge = toBase64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input.verifier))));
   for (const [key, value] of Object.entries({
     client_id: input.driver.clientId, redirect_uri: callback.href, response_type: "code",
-    scope: input.driver.scopes.join(" "), state: input.state, code_challenge: challenge, code_challenge_method: "S256",
+    ...(input.driver.scopes.length === 0 ? {} : { scope: input.driver.scopes.join(" ") }),
+    state: input.state, code_challenge: challenge, code_challenge_method: "S256",
   })) authorization.searchParams.set(key, value);
   return { authorizationUrl: authorization.href, redirectUri: callback.href };
 }
