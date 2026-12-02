@@ -1743,6 +1743,45 @@ export declare const internal: {
     >;
     refresh: FunctionReference<"action", "internal", {}, number>;
   };
+  packageIndexMigration: {
+    afterDeploy: FunctionReference<
+      "action",
+      "internal",
+      { environment: string; sourceCommitSha: string },
+      {
+        migration: string;
+        names: Array<{
+          firstSeenAt: number;
+          kind:
+            | "abstract"
+            | "resource-provider-abstract"
+            | "resource-provider"
+            | "workflow"
+            | "workforce"
+            | "skill";
+          name: string;
+        }>;
+      }
+    >;
+    clearLegacyBatch: FunctionReference<"mutation", "internal", {}, number>;
+    indexedNames: FunctionReference<
+      "query",
+      "internal",
+      {},
+      Array<{
+        firstSeenAt: number;
+        kind:
+          | "abstract"
+          | "resource-provider-abstract"
+          | "resource-provider"
+          | "workflow"
+          | "workforce"
+          | "skill";
+        name: string;
+      }>
+    >;
+    legacyDataExists: FunctionReference<"query", "internal", {}, boolean>;
+  };
   pipelineSessions: {
     deleteSession: FunctionReference<
       "mutation",
