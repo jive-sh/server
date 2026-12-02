@@ -145,6 +145,99 @@ export declare const api: {
     >;
     signInOptions: FunctionReference<"action", "public", {}, { options: any }>;
   };
+  computeWorkers: {
+    allow: FunctionReference<
+      "action",
+      "public",
+      {
+        connection?: string;
+        grants: Array<{
+          immutableId?: string;
+          instance: string;
+          permission: string;
+          resourceType: string;
+        }>;
+        holder: { repository: Id<"codeRepositories"> } | { account: "self" };
+        organizationName: string;
+        sessionToken: string;
+      },
+      | { holder: string; status: "allowed" }
+      | { reason: string; status: "refused" }
+    >;
+    createVolume: FunctionReference<
+      "action",
+      "public",
+      {
+        connection?: string;
+        organizationName: string;
+        sessionToken: string;
+        spec: { name: string; pool: string; region: string; sizeGib: number };
+      },
+      any
+    >;
+    get: FunctionReference<
+      "action",
+      "public",
+      {
+        connection?: string;
+        id: string;
+        organizationName: string;
+        sessionToken: string;
+      },
+      any
+    >;
+    remove: FunctionReference<
+      "action",
+      "public",
+      {
+        connection?: string;
+        id: string;
+        organizationName: string;
+        sessionToken: string;
+      },
+      any
+    >;
+    removeVolume: FunctionReference<
+      "action",
+      "public",
+      {
+        connection?: string;
+        id: string;
+        organizationName: string;
+        sessionToken: string;
+      },
+      any
+    >;
+    run: FunctionReference<
+      "action",
+      "public",
+      {
+        connection?: string;
+        organizationName: string;
+        sessionToken: string;
+        spec: {
+          command: Array<string>;
+          cpus: number;
+          environment: Record<string, string>;
+          image: string;
+          memoryGib: number;
+          name: string;
+          network:
+            | { kind: "none" }
+            | {
+                addresses: Array<string>;
+                kind: "addresses";
+                ports?: Array<number>;
+              }
+            | { kind: "internet" };
+          pool: string;
+          timeoutSeconds: number;
+          volumes: Array<{ path: string; volume: string }>;
+        };
+      },
+      any
+    >;
+  };
   connections: {
     completeNpmConnection: FunctionReference<
       "action",
@@ -1282,6 +1375,32 @@ export declare const internal: {
       "internal",
       { username: string },
       boolean
+    >;
+  };
+  computeWorkers: {
+    callerOf: FunctionReference<
+      "query",
+      "internal",
+      { organizationName: string; sessionToken: string },
+      any
+    >;
+    replaceGrants: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        connection?: string;
+        grants: Array<{
+          immutableId?: string;
+          instance: string;
+          permission: string;
+          resourceType: string;
+        }>;
+        holder: { repository: Id<"codeRepositories"> } | { account: "self" };
+        organizationName: string;
+        sessionToken: string;
+      },
+      | { holder: string; status: "allowed" }
+      | { reason: string; status: "refused" }
     >;
   };
   connections: {
