@@ -109,21 +109,10 @@ async function recordedResources(ctx: QueryCtx, organization: Doc<"organizations
     .sort((left, right) => byName(left.name, right.name));
 }
 
-async function attachedAccounts(ctx: QueryCtx, mount: Mount, organization: string) {
-  if (mount === "computeDigitalOcean") {
-    const { connection } = installedConnectors.computeDigitalOcean;
-    const selected = await ctx.runQuery(connection.ofOrganization, { organization });
-    if (selected.status !== "connected") return [];
-    const found = await ctx.runQuery(connection.status, { connection: selected.connection, organization });
-    return found.status === "connected" ? [{ connection: selected.connection, account: found.account, expiresAt: found.expiresAt }] : [];
-  }
-  return ctx.runQuery(installedConnectors[mount].connection.forOrganization, { organization });
-}
-
 async function readMount(ctx: QueryCtx, mount: Mount, organization: string) {
   const [types, attached] = await Promise.all([
     ctx.runQuery(installedConnectors[mount].connection.types, {}),
-    attachedAccounts(ctx, mount, organization),
+    ctx.runQuery(installedConnectors[mount].connection.forOrganization, { organization }),
   ]);
   return {
     types,

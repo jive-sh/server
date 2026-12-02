@@ -21,6 +21,7 @@ const app = defineApp({
     JIRA_OAUTH_CLIENT_ID: v.optional(v.string()),
     JIRA_OAUTH_CLIENT_SECRET: v.optional(v.string()),
     JIRA_OAUTH_REDIRECT_URI: v.optional(v.string()),
+    WORKER_REPORT_URL: v.optional(v.string()),
   },
 });
 app.use(npmConnector, { name: "packageRegistryNpm", env: {
@@ -41,7 +42,9 @@ app.use(backendHostConvex, { name: "backendHostConvex", env: {
   CONVEX_OAUTH_REDIRECT_URI: app.env.CONVEX_OAUTH_REDIRECT_URI,
 } });
 app.use(domainHostCloudflare, { name: "domainHostCloudflare", env: { CONNECTION_KEY: app.env.CONNECTION_KEY } });
-app.use(computeDigitalOcean, { name: "computeDigitalOcean", env: { CONNECTION_KEY: app.env.CONNECTION_KEY } });
+app.use(computeDigitalOcean, { name: "computeDigitalOcean", env: {
+  CONNECTION_KEY: app.env.CONNECTION_KEY, WORKER_REPORT_URL: app.env.WORKER_REPORT_URL,
+} });
 app.use(accountKeys, { env: { CONNECTION_KEY: app.env.CONNECTION_KEY } });
 
 export default app;

@@ -1,6 +1,6 @@
 import { httpRouter, makeFunctionReference } from "convex/server";
 import { Schema } from "effect";
-import { api, internal } from "./_generated/api";
+import { api, components, internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
 import { CALLBACK_PATH, callbackParameters } from "./model/connectorOAuth";
 import { relyingParty } from "./model/ceremony";
@@ -56,7 +56,39 @@ const websiteHeaders = async (): Promise<Record<string, string>> => ({
   vary: "origin",
 });
 
+/**
+ * `POST /connectors/compute/digitalocean/worker-report`: where each DigitalOcean worker's droplet posts its result
+ * once, with the one-time secret made for that worker (the compute connector's `WORKER_REPORT_URL`). The component
+ * takes it or not, and the droplet learns only which. It needs no session: the secret, single-use and good only for its
+ * own worker until its deadline, is the proof.
+ */
+export const WORKER_REPORT_PATH = "/connectors/compute/digitalocean/worker-report";
+/** The 64 KiB of output a droplet sends, base64, and the rest of its JSON, with room to spare. */
+const WORKER_REPORT_MAX_BYTES = 128 * 1024;
+const WorkerReportBody = Schema.Struct({
+  worker: Schema.String,
+  secret: Schema.String,
+  exitCode: Schema.NullOr(Schema.Number),
+  timedOut: Schema.Boolean,
+  outputBase64: Schema.String,
+});
+const decodeWorkerReport = Schema.decodeUnknownOption(WorkerReportBody);
+
 const http = httpRouter();
+
+http.route({
+  path: WORKER_REPORT_PATH,
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const text = await request.text();
+    if (new TextEncoder().encode(text).length > WORKER_REPORT_MAX_BYTES) return new Response(null, { status: 413 });
+    const json: unknown = (() => { try { return JSON.parse(text); } catch { return null; } })();
+    const body = decodeWorkerReport(json);
+    if (body._tag === "None") return new Response(null, { status: 400 });
+    const taken = await ctx.runAction(components.computeDigitalOcean.reports.report, { ...body.value });
+    return new Response(null, { status: taken.status === "accepted" ? 204 : 403 });
+  }),
+});
 
 http.route({
   path: CALLBACK_PATH,

@@ -38,6 +38,7 @@ type Env = {
   readonly JIRA_OAUTH_CLIENT_SECRET: string | undefined;
   readonly JIRA_OAUTH_REDIRECT_URI: string | undefined;
   readonly NPM_REGISTRY_URL: string | undefined;
+  readonly WORKER_REPORT_URL: string | undefined;
 };
 
 /**
