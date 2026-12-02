@@ -72,7 +72,8 @@ its account and passkey.
 | `accounts:setGitIdentity` | mutation | Update either Git commit identity field. Omit a field to keep it, or set it to null or a blank string to clear it. Returns both fields |
 | `accounts:preferences` | query | Read the signed-in account's chosen appearance, theme, and tab style. Fields are absent until chosen |
 | `accounts:setPreferences` | mutation | Update the supplied appearance, theme, or tabStyle fields and return the current preferences. Omitted fields keep their previous values |
-| `workflows:list` | query | Read indexed public workflow names in name order with a live session. Returns an array of `{ name, npmUrl }` |
+| `packageIndex:list` | query | Read indexed public npm package names by kind (`abstraction`, `connector`, or `workflow`) with a live session. Returns an array of `{ name, npmUrl }` in name order |
+| `workflows:list` | query | Read the same list for kind `workflow` |
 | `sessions:signOut` | mutation | Signs out the device that presents it: every session it holds |
 | `signInRequests:open`, `:describe`, `:claim`, `:addCaller` | action, query, action, action | Sign a program in (below) |
 | `signInRequests:refuse` | mutation | A session admin refuses a request opened for the caller's account |
@@ -84,11 +85,12 @@ its account and passkey.
 | `linkedDevices:turnOffSessionAdmin`, `:forget` | mutation, mutation | Clear the role on this device or another if admin, and forget another device if admin |
 | `signInRequests:approveOptions`, `:approve` | action, action | Approve an incoming request with a fresh assertion from a session admin |
 
-Both preferences calls require the account's own live session. `@jive-sh/server-client` exports the supported
+Account → Profile holds the account name and Git commit identity. Account → Preferences holds appearance, theme,
+and tab style. Both preferences calls require the account's own live session. `@jive-sh/server-client` exports the supported
 choices as `APPEARANCE_CHOICES`, `LOOK_NAMES`, and `TAB_STYLES`. Clients supply their display defaults for
 preferences the account has yet to choose.
 
-The shared package index looks up unscoped public npm names every minute through the replication API's ordered
+The package index looks up unscoped public npm names every minute through the replication API's ordered
 `_all_docs` ranges. Each new name is stored with its kind and first-seen time. Subsequent scans leave existing
 entries intact. Community Workflows reads the workflow names and their npm links from Convex.
 
@@ -233,8 +235,7 @@ the installed systems in each, and the accounts and recorded resources under eac
 read it. `canConnect` reports whether the member is an owner. Each installed connector reports its connect
 hosts and resource types, and each connector returns its account listing with opaque connection IDs.
 A singleton connection can reuse its row ID when its account is replaced. An empty array makes the system
-available for the picker without creating a connection. Categories come from the shared package index, including
-abstracts with no installed system. A legacy npm registration without a recorded account name returns null
+available for the picker without creating a connection. Groups are the provider types reported by the mounted connectors. A legacy npm registration without a recorded account name returns null
 for the name.
 
 **One deployment per managed organization.** A managed organization's deployment is created as its project's default

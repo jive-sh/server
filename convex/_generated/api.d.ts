@@ -703,7 +703,6 @@ export declare const api: {
           }>;
           kind: string;
           name: string;
-          packageName: string;
         }>;
       }
     >;
@@ -820,6 +819,14 @@ export declare const api: {
           }>;
         }
       | { status: "unreadable" }
+    >;
+  };
+  packageIndex: {
+    list: FunctionReference<
+      "query",
+      "public",
+      { kind: "abstraction" | "connector" | "workflow"; sessionToken: string },
+      Array<{ name: string; npmUrl: string }>
     >;
   };
   packages: {
@@ -1752,35 +1759,24 @@ export declare const internal: {
         migration: string;
         names: Array<{
           firstSeenAt: number;
-          kind:
-            | "abstract"
-            | "resource-provider-abstract"
-            | "resource-provider"
-            | "workflow"
-            | "workforce"
-            | "skill";
+          kind: "abstraction" | "connector" | "workflow";
           name: string;
         }>;
+        scheduledCount: number;
       }
     >;
-    clearLegacyBatch: FunctionReference<"mutation", "internal", {}, number>;
     indexedNames: FunctionReference<
       "query",
       "internal",
       {},
       Array<{
         firstSeenAt: number;
-        kind:
-          | "abstract"
-          | "resource-provider-abstract"
-          | "resource-provider"
-          | "workflow"
-          | "workforce"
-          | "skill";
+        kind: "abstraction" | "connector" | "workflow";
         name: string;
       }>
     >;
     legacyDataExists: FunctionReference<"query", "internal", {}, boolean>;
+    moveLegacyBatch: FunctionReference<"mutation", "internal", {}, number>;
   };
   pipelineSessions: {
     deleteSession: FunctionReference<

@@ -516,30 +516,6 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
-  packageIndex: {
-    document: {
-      firstSeenAt: number;
-      kind:
-        | "abstract"
-        | "resource-provider-abstract"
-        | "resource-provider"
-        | "workflow"
-        | "workforce"
-        | "skill";
-      name: string;
-      _id: Id<"packageIndex">;
-      _creationTime: number;
-    };
-    fieldPaths: "_creationTime" | "_id" | "firstSeenAt" | "kind" | "name";
-    indexes: {
-      by_id: ["_id"];
-      by_creation_time: ["_creationTime"];
-      by_kind_and_name: ["kind", "name", "_creationTime"];
-      by_name: ["name", "_creationTime"];
-    };
-    searchIndexes: {};
-    vectorIndexes: {};
-  };
   passkeys: {
     document: {
       accountId: Id<"accounts">;
@@ -608,6 +584,24 @@ export type DataModel = {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
       by_token_hash: ["tokenHash", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
+  publicPackageNames: {
+    document: {
+      firstSeenAt: number;
+      kind: "abstraction" | "connector" | "workflow";
+      name: string;
+      _id: Id<"publicPackageNames">;
+      _creationTime: number;
+    };
+    fieldPaths: "_creationTime" | "_id" | "firstSeenAt" | "kind" | "name";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_kind_and_name: ["kind", "name", "_creationTime"];
+      by_name: ["name", "_creationTime"];
     };
     searchIndexes: {};
     vectorIndexes: {};

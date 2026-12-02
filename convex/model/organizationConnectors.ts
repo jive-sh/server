@@ -2,7 +2,6 @@ import { v, type Infer } from "convex/values";
 import { components } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
-import { indexedConnectorCategory, mountedConnectorCategory, readIndexedConnectorCategories } from "../packageIndex";
 import { connectorIdentity } from "./connectorIdentity";
 import { publicConvexServer, publicConvexServerOf } from "./convexServers";
 import { installedConnectors } from "./installedConnectors";
@@ -80,7 +79,7 @@ const installedConnector = v.object({
   resourceTypes: v.array(v.string()),
   connections: v.array(linkedConnector),
 });
-const category = v.object({ ...indexedConnectorCategory.fields, connectors: v.array(installedConnector) });
+const category = v.object({ kind: v.string(), name: v.string(), connectors: v.array(installedConnector) });
 export const organizationConnectorGroups = v.object({ canConnect: v.boolean(), categories: v.array(category) });
 
 type Connector = Infer<typeof installedConnector>;
@@ -122,10 +121,9 @@ async function readMount(ctx: QueryCtx, mount: Mount, organization: string) {
   };
 }
 
-/** The new view groups the mounted connectors by their own declared providers, including declared categories with no mount. */
+/** The new view groups the mounted connectors by their own declared providers, using their declared provider types. */
 export async function readConnectorGroups(ctx: QueryCtx, organization: Doc<"organizations">, canConnect: boolean): Promise<Infer<typeof organizationConnectorGroups>> {
-  const indexed = await readIndexedConnectorCategories(ctx.db);
-  const categories = new Map<string, Category>(indexed.map((entry) => [entry.kind, { ...entry, connectors: [] }]));
+  const categories = new Map<string, Category>();
   const mounts = Object.keys(installedConnectors) as Mount[];
   const read = await Promise.all(mounts.map(async (mount) => ({ mount, ...await readMount(ctx, mount, organization._id) })));
   const systems = new Map<string, { connector: Connector; accounts: Map<string, Connection> }>();
@@ -133,7 +131,8 @@ export async function readConnectorGroups(ctx: QueryCtx, organization: Doc<"orga
     const identity = connectorIdentity[mount];
     const kinds = new Set(types.map(({ provider }) => provider));
     for (const kind of kinds) {
-      const group = categories.get(kind) ?? { ...mountedConnectorCategory(kind), connectors: [] };
+      const name = kind.charAt(0).toUpperCase() + kind.slice(1).replaceAll("-", " ");
+      const group = categories.get(kind) ?? { kind, name, connectors: [] };
       categories.set(kind, group);
       const key = kind + "/" + identity.system;
       let system = systems.get(key);

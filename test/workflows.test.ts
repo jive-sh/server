@@ -23,8 +23,9 @@ async function fixture() {
   return {
     t,
     refresh: () => t.action(internal.packageIndex.refresh, {}),
-    entries: () => t.run(({ db }) => db.query("packageIndex").withIndex("by_name").collect()),
-    list: () => t.query(api.workflows.list, { sessionToken: token }),
+    entries: () => t.run(({ db }) => db.query("publicPackageNames").withIndex("by_name").collect()),
+    workflows: () => t.query(api.workflows.list, { sessionToken: token }),
+    list: (kind: "abstraction" | "connector" | "workflow") => t.query(api.packageIndex.list, { sessionToken: token, kind }),
   };
 }
 
@@ -55,22 +56,20 @@ test("each minute adds new names from every convention and preserves existing na
   const secondMinute = firstMinute + 60_000;
   setSystemTime(firstMinute);
   const kinds = {
-    "jive-abstract-library": "abstract",
-    "jive-abstract-resource-provider-package-registry": "resource-provider-abstract",
-    "jive-abstract-connector-task-board": "resource-provider-abstract",
-    "jive-resource-provider-package-registry-npm": "resource-provider",
-    "jive-resource-connector-package-registry-npm": "resource-provider",
-    "jive-connector-task-board-jira": "resource-provider",
+    "jive-abstract-library": "abstraction",
+    "jive-abstract-connector-dns": "abstraction",
+    "jive-connector-dns-x": "connector",
     "jive-agentic-workflow-alpha": "workflow",
     "jive-agentic-workflow-zeta": "workflow",
-    "jive-agentic-workforce-review": "workforce",
-    "jive-agentic-skill-example": "skill",
   } as const;
-  const names = [...Object.keys(kinds), "@jive-team/agentic-workflow-hidden", "jive-agentic-workflow-", "unrelated-package"];
+  const names = [
+    ...Object.keys(kinds), "@jive-team/agentic-workflow-hidden", "jive-agentic-workflow-", "unrelated-package",
+    "jive-resource-connector-dns-x", "jive-agentic-skill-x", "jive-resource-provider-dns-x", "jive-agentic-workforce-x",
+  ];
   const npm = fakeNpm(names, "jive-agentic-workflow-alpha");
   try {
-    const { refresh, entries, list } = await fixture();
-    expect(await list()).toEqual([]);
+    const { refresh, entries, list, workflows } = await fixture();
+    expect(await workflows()).toEqual([]);
     expect(npm.requests).toHaveLength(0);
     expect(await refresh()).toBe(Object.keys(kinds).length);
     const first = await entries();
@@ -79,14 +78,16 @@ test("each minute adds new names from every convention and preserves existing na
         .map(([name, kind]) => ({ name, kind, firstSeenAt: firstMinute })),
     );
     expect(npm.starts).toContain("jive-agentic-workflow-alpha");
-    expect(npm.starts).not.toContain("jive-abstract-connector-");
-    expect(npm.starts).not.toContain("jive-abstract-resource-provider-");
+    expect(new Set(npm.starts.filter((start) => start.endsWith("-")))).toEqual(new Set([
+      "jive-abstract-", "jive-agentic-workflow-", "jive-connector-",
+    ]));
 
     const requests = npm.requests.length;
-    expect(await list()).toEqual(["alpha", "zeta"].map((suffix) => ({
-      name: "jive-agentic-workflow-" + suffix,
-      npmUrl: "https://www.npmjs.com/package/jive-agentic-workflow-" + suffix,
-    })));
+    const result = (name: string) => ({ name, npmUrl: "https://www.npmjs.com/package/" + name });
+    expect(await workflows()).toEqual(["alpha", "zeta"].map((suffix) => result("jive-agentic-workflow-" + suffix)));
+    expect(await list("workflow")).toEqual(await workflows());
+    expect(await list("abstraction")).toEqual(["jive-abstract-connector-dns", "jive-abstract-library"].map(result));
+    expect(await list("connector")).toEqual([result("jive-connector-dns-x")]);
     expect(npm.requests).toHaveLength(requests);
 
     const newName = "jive-agentic-workflow-next";
@@ -105,7 +106,12 @@ test("each minute adds new names from every convention and preserves existing na
 
 test("a signed-out request is refused", async () => {
   const { t } = await fixture();
-  const failure = await t.query(api.workflows.list, { sessionToken: "unknown" }).catch((error: unknown) => error);
-  expect(failure).toBeInstanceOf(ConvexError);
-  expect((failure as ConvexError<string>).data).toBe(NOT_SIGNED_IN);
+  for (const query of [
+    () => t.query(api.workflows.list, { sessionToken: "unknown" }),
+    () => t.query(api.packageIndex.list, { sessionToken: "unknown", kind: "abstraction" }),
+  ]) {
+    const failure = await query().catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(ConvexError);
+    expect((failure as ConvexError<string>).data).toBe(NOT_SIGNED_IN);
+  }
 });

@@ -1,57 +1,41 @@
-import { v } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
-import { internalAction, internalMutation, type QueryCtx } from "./_generated/server";
+import { internalAction, internalMutation, query, type QueryCtx } from "./_generated/server";
+import { NOT_SIGNED_IN, resolveSession } from "./model/sessions";
 
-const conventions = {
-  connectorAbstract: { prefix: "jive-abstract-connector-", kind: "resource-provider-abstract" },
-  providerAbstract: { prefix: "jive-abstract-resource-provider-", kind: "resource-provider-abstract" },
-  abstract: { prefix: "jive-abstract-", kind: "abstract" },
-  provider: { prefix: "jive-resource-provider-", kind: "resource-provider" },
-  resourceConnector: { prefix: "jive-resource-connector-", kind: "resource-provider" },
-  connector: { prefix: "jive-connector-", kind: "resource-provider" },
-  workflow: { prefix: "jive-agentic-workflow-", kind: "workflow" },
-  workforce: { prefix: "jive-agentic-workforce-", kind: "workforce" },
-  skill: { prefix: "jive-agentic-skill-", kind: "skill" },
-} as const;
-const rules = Object.values(conventions);
+const conventions = [
+  { prefix: "jive-abstract-", kind: "abstraction" },
+  { prefix: "jive-connector-", kind: "connector" },
+  { prefix: "jive-agentic-workflow-", kind: "workflow" },
+] as const;
 
-export const packageKind = v.union(
-  v.literal("abstract"), v.literal("resource-provider-abstract"), v.literal("resource-provider"),
-  v.literal("workflow"), v.literal("workforce"), v.literal("skill"),
-);
+export const packageKind = v.union(...conventions.map(({ kind }) => v.literal(kind)));
+export const publicPackageName = v.object({ name: v.string(), npmUrl: v.string() });
 
 const replication = "https://replicate.npmjs.com/registry/_all_docs";
 const pageSize = 100;
-// A broad range covers its nested ranges too. Classify specific names before the general abstract prefix.
-const ranges = rules.filter(({ prefix }) => !rules.some((rule) => rule.prefix !== prefix && prefix.startsWith(rule.prefix)));
 
-function ruleFor(name: string) {
-  const rule = rules.find(({ prefix }) => name.startsWith(prefix));
-  return rule !== undefined && name.length > rule.prefix.length ? rule : undefined;
+export function kindOfPublicPackage(name: string) {
+  return conventions.find(({ prefix }) => name.startsWith(prefix) && name.length > prefix.length)?.kind;
 }
 
-export const indexedConnectorCategory = v.object({ kind: v.string(), name: v.string(), packageName: v.string() });
-
-export function mountedConnectorCategory(kind: string) {
-  return connectorCategory(kind, conventions.connectorAbstract.prefix + kind);
+export async function readPackageNames({ db, sessionToken, kind }: {
+  db: QueryCtx["db"];
+  sessionToken: string;
+  kind: Infer<typeof packageKind>;
+}) {
+  const session = await resolveSession(db, sessionToken);
+  if (session === null || await db.get(session.accountId) === null) throw new ConvexError(NOT_SIGNED_IN);
+  const entries = await db.query("publicPackageNames")
+    .withIndex("by_kind_and_name", (q) => q.eq("kind", kind)).collect();
+  return entries.map(({ name }) => ({ name, npmUrl: "https://www.npmjs.com/package/" + encodeURIComponent(name) }));
 }
 
-function connectorCategory(kind: string, packageName: string) {
-  return { kind, name: kind.charAt(0).toUpperCase() + kind.slice(1).replaceAll("-", " "), packageName };
-}
-
-export async function readIndexedConnectorCategories(db: QueryCtx["db"]) {
-  const entries = await db.query("packageIndex")
-    .withIndex("by_kind_and_name", (q) => q.eq("kind", "resource-provider-abstract")).collect();
-  const categories = new Map<string, ReturnType<typeof connectorCategory>>();
-  for (const { name } of entries) {
-    const rule = ruleFor(name);
-    if (rule?.kind !== "resource-provider-abstract") continue;
-    const kind = name.slice(rule.prefix.length);
-    if (/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(kind)) categories.set(kind, connectorCategory(kind, name));
-  }
-  return [...categories.values()];
-}
+export const list = query({
+  args: { sessionToken: v.string(), kind: packageKind },
+  returns: v.array(publicPackageName),
+  handler: ({ db }, args) => readPackageNames({ db, ...args }),
+});
 
 /** Walk inclusive cursors through the terminal page, including when the registry returns a short page. */
 async function* namesInRange(prefix: string): AsyncGenerator<string[]> {
@@ -95,11 +79,11 @@ export const insertNewNames = internalMutation({
   handler: async (ctx, { names, firstSeenAt }) => {
     let added = 0;
     for (const name of names) {
-      const rule = ruleFor(name);
-      if (rule === undefined) continue;
-      const existing = await ctx.db.query("packageIndex").withIndex("by_name", (q) => q.eq("name", name)).unique();
+      const kind = kindOfPublicPackage(name);
+      if (kind === undefined) continue;
+      const existing = await ctx.db.query("publicPackageNames").withIndex("by_name", (q) => q.eq("name", name)).unique();
       if (existing !== null) continue;
-      await ctx.db.insert("packageIndex", { name, kind: rule.kind, firstSeenAt });
+      await ctx.db.insert("publicPackageNames", { name, kind, firstSeenAt });
       added++;
     }
     return added;
@@ -112,7 +96,7 @@ export const refresh = internalAction({
   handler: async (ctx): Promise<number> => {
     const firstSeenAt = Date.now();
     let added = 0;
-    for (const { prefix } of ranges) {
+    for (const { prefix } of conventions) {
       for await (const names of namesInRange(prefix)) {
         added += await ctx.runMutation(internal.packageIndex.insertNewNames, { names, firstSeenAt });
       }

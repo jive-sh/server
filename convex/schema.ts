@@ -44,7 +44,7 @@ export const pipelineJob = v.object({
  * npm package) are held in that resource's component, and the organization's npm connection in `accountKeys`.
  */
 export default defineSchema({
-  packageIndex: defineTable({
+  publicPackageNames: defineTable({
     name: v.string(),
     kind: packageKind,
     firstSeenAt: v.number(),

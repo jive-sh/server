@@ -38,9 +38,7 @@ async function fixture(provider = "git-host", npm = false) {
     await db.insert("organizationMemberships", { organizationId: outside, accountId: stranger.accountId, role: "owner" });
     await db.insert("codeRepositories", { organizationId: organization, repositoryId: "11", repositoryOwnerId: "10", owner: "my-owner", name: "my-code" });
     await db.insert("codeRepositories", { organizationId: outside, repositoryId: "21", repositoryOwnerId: "20", owner: "other", name: "other-code" });
-    for (const name of ["jive-abstract-connector-git-host", "jive-abstract-resource-provider-moon-base", "jive-abstract-connector-package-registry"]) {
-      await db.insert("packageIndex", { name, kind: "resource-provider-abstract", firstSeenAt: createdAt });
-    }
+    await db.insert("publicPackageNames", { name: "jive-abstract-connector-moon-base", kind: "abstraction", firstSeenAt: createdAt });
     return { name, organization, outside, owner, member, stranger };
   });
   const requestedOrganizations = new Set<string>();
@@ -110,8 +108,9 @@ test("membership is checked before looking at mounting or connections, and only 
 test("connectors use their declared provider, the real account name and only the member's resources", async () => {
   const { read, member, organization, requestedOrganizations } = await fixture("new-provider");
   const result = await read(member.sessionToken);
-  expect(result.categories.map(({ kind }) => kind)).toEqual(["git-host", "moon-base", "new-provider", "package-registry", "task-board"]);
-  expect(result.categories[1]).toMatchObject({ kind: "moon-base", connectors: [] });
+  expect(result.categories.map(({ kind }) => kind)).toEqual(["new-provider", "package-registry", "task-board"]);
+  expect(result.categories[0]).toMatchObject({ kind: "new-provider", name: "New provider" });
+  expect(result.categories[0]).not.toHaveProperty("packageName");
   const git = result.categories.find(({ kind }) => kind === "new-provider")?.connectors;
   expect(git).toMatchObject([{
     system: "github", name: "GitHub", connectHosts: expect.arrayContaining(["app"]), resourceTypes: ["repository"],
