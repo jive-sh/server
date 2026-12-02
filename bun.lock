@@ -12,7 +12,7 @@
         "jive-abstract-connector": "0.8.1",
         "jive-abstract-connector-compute": "0.2.0",
         "jive-connector-backend-host-convex": "0.1.3",
-        "jive-connector-compute-digitalocean": "0.3.2",
+        "jive-connector-compute-digitalocean": "0.3.3",
         "jive-connector-domain-host-cloudflare": "0.5.1",
         "jive-connector-git-host-github": "0.3.1",
         "jive-connector-package-registry-npm": "0.7.1",
@@ -32,7 +32,6 @@
   },
   "patchedDependencies": {
     "jive-abstract-backend-convex@0.7.0": "patches/jive-abstract-backend-convex@0.7.0.patch",
-    "jive-connector-compute-digitalocean@0.3.2": "patches/jive-connector-compute-digitalocean@0.3.2.patch",
   },
   "overrides": {
     "@effect/platform-bun": "4.1.7",
@@ -478,7 +477,7 @@
 
     "jive-connector-backend-host-convex": ["jive-connector-backend-host-convex@0.1.3", "", { "dependencies": { "effect": "4.1.7", "jive-abstract-connector": "0.8.1", "jive-abstract-connector-backend-host": "0.1.3" }, "peerDependencies": { "convex": "^1.48.0" } }, "sha512-zbzzVt92D+0s3nFfFZ/NBfzsp75LZ2zVVPgJuItqcFEwpl0trLPard00ZFP9MnEqw8fkstQgy/J6bLZAVaFqJA=="],
 
-    "jive-connector-compute-digitalocean": ["jive-connector-compute-digitalocean@0.3.2", "", { "dependencies": { "effect": "4.2.0", "jive-abstract-connector": "0.8.1", "jive-abstract-connector-compute": "0.2.0" }, "peerDependencies": { "convex": "^1.48.0" } }, "sha512-l4oak/AbUxquGK3jrs/92cY/M9A8kfKm4V9SBiBgmToBKvg3OV52hbpYAKwbUxusEjeTyJgK+nrnrbODO3eiZA=="],
+    "jive-connector-compute-digitalocean": ["jive-connector-compute-digitalocean@0.3.3", "", { "dependencies": { "effect": "4.2.0", "jive-abstract-connector": "0.8.1", "jive-abstract-connector-compute": "0.2.0" }, "peerDependencies": { "convex": "^1.48.0" } }, "sha512-WQB11lRPDN7WngpGIIyx/9ZhRz2Y8fxTXU5GBPzDrW9aX/xY+aefVb7jw8o/sBxenNdmda8Ag7EG/3cvUfxnYg=="],
 
     "jive-connector-domain-host-cloudflare": ["jive-connector-domain-host-cloudflare@0.5.1", "", { "dependencies": { "effect": "4.1.7", "jive-abstract-connector": "0.8.1", "jive-abstract-connector-domain-host": "0.1.3" }, "peerDependencies": { "convex": "^1.48.0" } }, "sha512-wbGXkBbJfllQQ3fLUZCECscs5J/mBpDa/WTerVw/wzZJ7w5ru5nKTT9vU2EUyeimVn9GgqxjHdS1Y9HLsEjTZA=="],
 
