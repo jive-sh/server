@@ -599,6 +599,19 @@ export declare const api: {
     >;
   };
   organizationBuildPlan: {
+    authenticatedConnections: FunctionReference<
+      "query",
+      "public",
+      { name: string },
+      null | {
+        connections: Array<{
+          connection: string;
+          system: string;
+          types: Array<{ provider: string; type: string }>;
+        }>;
+        url: string;
+      }
+    >;
     authenticatedUrl: FunctionReference<
       "query",
       "public",

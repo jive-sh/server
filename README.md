@@ -208,6 +208,11 @@ the query allows only the shared pipeline on main after push or workflow_dispatc
 and owner IDs, and returns only that repository's organization's recorded URL. It creates no session, key or resource.
 Builds need no deploy environment; the existing pipeline sign-in and credential paths still require one.
 
+`organizationBuildPlan:authenticatedConnections({ name })` uses the same repository and organization check and
+requires a deploy environment. It returns the recorded URL and the attached connections' mount-qualified IDs,
+systems and declared resource types. It returns null if the caller is refused or the organization has no recorded
+deployment. This read leaves connection grants and workflow bindings in place.
+
 **What each managed organization costs.** Convex bills Jive's team as one bill, so `organizations:usage({ sessionToken })`
 returns, to the account that owns the organizations, each managed organization's usage this calendar month (UTC), read
 from its deployment with Jive's team access token, only when that deployment is recorded in Jive's own team (`GET <deployment URL>/api/v1/get_current_usage`, a beta Convex endpoint,

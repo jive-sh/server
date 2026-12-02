@@ -8,6 +8,7 @@ let backend: DevServer | undefined;
 let key: CryptoKey;
 let otherKey: CryptoKey;
 const authenticatedUrl = makeFunctionReference<"query", { name: string }, string | null>("organizationBuildPlan:authenticatedUrl");
+const authenticatedConnections = makeFunctionReference<"query", { name: string }>("organizationBuildPlan:authenticatedConnections");
 const acme = {
   name: "build-plan-acme",
   url: "https://configured.convex.cloud",
@@ -34,6 +35,12 @@ function read(input: { readonly name: string; readonly token?: string }) {
   const client = new ConvexHttpClient(backend!.url);
   if (input.token !== undefined) client.setAuth(input.token);
   return client.query(authenticatedUrl, { name: input.name });
+}
+
+function readConnections(name: string, bearer?: string) {
+  const client = new ConvexHttpClient(backend!.url);
+  if (bearer !== undefined) client.setAuth(bearer);
+  return client.query(authenticatedConnections, { name });
 }
 
 async function token(changes: Record<string, unknown> = {}, signingKey = key) {
@@ -86,4 +93,14 @@ test("authenticated build plan rejects foreign immutable identities and untruste
     { workflow_ref: "acme/organization/.github/workflows/other.yml@refs/heads/main" }, { ref: "refs/heads/other" },
     { event_name: "pull_request" }, { event_name: "pull_request_target" }, { runner_environment: "self-hosted" },
   ]) expect(await read({ name: acme.name, token: await token(changes) })).toBeNull();
+}, TIMEOUT);
+
+test("the workflow connection catalog requires a signed deployment job belonging to the requested organization", async () => {
+  const deployment = { environment: "latest" };
+  expect(await readConnections(acme.name, await token(deployment))).toEqual({ url: acme.url, connections: [] });
+  expect(await readConnections(acme.name)).toBeNull();
+  expect(await readConnections(acme.name, await token())).toBeNull();
+  expect(await readConnections(globex.name, await token(deployment))).toBeNull();
+  expect(await readConnections(acme.name, await token({ ...deployment, repository_owner_id: "foreign" }))).toBeNull();
+  await expect(readConnections(acme.name, await token(deployment, otherKey))).rejects.toThrow();
 }, TIMEOUT);

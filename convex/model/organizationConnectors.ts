@@ -121,6 +121,20 @@ async function readMount(ctx: QueryCtx, mount: Mount, organization: string) {
   };
 }
 
+export async function readWorkflowConnections(ctx: QueryCtx, organization: Doc<"organizations">["_id"]) {
+  const mounts = Object.keys(installedConnectors) as Mount[];
+  const groups = await Promise.all(mounts.map(async (mount) => {
+    const { types, connections } = await readMount(ctx, mount, organization);
+    const declared = types.map(({ provider, type }) => ({ provider, type }));
+    return connections.map(({ connection }) => ({
+      connection: connection.connectionId,
+      system: connectorIdentity[mount].system,
+      types: declared,
+    }));
+  }));
+  return groups.flat();
+}
+
 /** The new view groups the mounted connectors by their own declared providers, using their declared provider types. */
 export async function readConnectorGroups(ctx: QueryCtx, organization: Doc<"organizations">, canConnect: boolean): Promise<Infer<typeof organizationConnectorGroups>> {
   const categories = new Map<string, Category>();
