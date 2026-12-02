@@ -9,11 +9,11 @@ import urllib.error
 import collections
 
 host = "https://adventurous-viper-740.convex.cloud"
-raw_key = os.environ.pop("CONVEX_DEPLOY_KEY", "")
+raw_key = os.environ.pop("CONVEX_TEAM_ACCESS_TOKEN", "")
 key = raw_key.strip()
 failures = collections.Counter()
-if key.partition("|")[0] != "prod:adventurous-viper-740":
-    raise SystemExit("The existing CI key is not scoped to the expected production deployment.")
+if not key:
+    raise SystemExit("The existing Convex team access credential is unavailable.")
 
 shared = ["accountAdmission", "connections", "connectionUses", "grants"]
 device = [*shared, "deviceSignIns"]
@@ -157,7 +157,7 @@ def count_scope_through_cli(scope, names):
 try:
     observed = subprocess.run(["bun", ".github/inventory-socket.ts"],
         input=json.dumps(tables), capture_output=True, text=True, timeout=105,
-        env={**os.environ, "CONVEX_DEPLOY_KEY": key})
+        env={**os.environ, "CONVEX_TEAM_ACCESS_TOKEN": key})
     if observed.returncode != 0:
         failures["socket exit " + str(observed.returncode)] += 1
     else:
@@ -174,7 +174,7 @@ try:
                     values[scope, name] = count
 except Exception as error:
     failures["socket " + type(error).__name__] += 1
-if not any(value is not None for value in values.values()):
+if key.startswith("prod:") and not any(value is not None for value in values.values()):
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
         list(executor.map(lambda entry: count_scope_through_cli(*entry), tables.items()))
 
@@ -205,7 +205,7 @@ try:
     try:
         aggregates = inline(aggregate_query)
     except Exception:
-        aggregates = cli(aggregate_query)
+        aggregates = cli(aggregate_query) if key.startswith("prod:") else {}
     if type(aggregates) is not dict or not all(type(value) is int for value in aggregates.values()):
         aggregates = {}
 except Exception:
