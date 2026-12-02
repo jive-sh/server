@@ -72,7 +72,7 @@ its account and passkey.
 | `accounts:setGitIdentity` | mutation | Update either Git commit identity field. Omit a field to keep it, or set it to null or a blank string to clear it. Returns both fields |
 | `accounts:preferences` | query | Read the signed-in account's chosen appearance, theme, and tab style. Fields are absent until chosen |
 | `accounts:setPreferences` | mutation | Update the supplied appearance, theme, or tabStyle fields and return the current preferences. Omitted fields keep their previous values |
-| `workflows:list` | query | Read the signed-in account's public npm workflow catalog in name order. Returns `{ collectedAt, workflows }`. `collectedAt` is null before the first successful collection |
+| `workflows:list` | query | Read indexed public workflow names in name order with a live session. Returns an array of `{ name, npmUrl }` |
 | `sessions:signOut` | mutation | Signs out the device that presents it: every session it holds |
 | `signInRequests:open`, `:describe`, `:claim`, `:addCaller` | action, query, action, action | Sign a program in (below) |
 | `signInRequests:refuse` | mutation | A session admin refuses a request opened for the caller's account |
@@ -88,14 +88,9 @@ Both preferences calls require the account's own live session. `@jive-sh/server-
 choices as `APPEARANCE_CHOICES`, `LOOK_NAMES`, and `TAB_STYLES`. Clients supply their display defaults for
 preferences the account has yet to choose.
 
-The workflow catalog scans the public npm replication API hourly and once on deploy. It walks the full ordered
-`_all_docs` name range for `jive-agentic-workflow-` and for each Jive organization’s `@<organization>/agentic-workflow-`
-prefix. It follows the inclusive `startkey` cursor until the range ends and checks each name’s latest public npm
-manifest for a `./workflows` export. It drops unpublished and deprecated packages on the next successful pass.
-Descriptions are plain text capped at 500 characters. Repository links use HTTPS GitHub addresses from npm metadata.
-
-The query reads the last complete collection from Convex. A failed scan records its reason and leaves the
-previous collection and timestamp available. Package and scope changes during a scan can appear on the next pass.
+The shared package index looks up unscoped public npm names every minute through the replication API's ordered
+`_all_docs` ranges. Each new name is stored with its kind and first-seen time. Subsequent scans leave existing
+entries intact. Community Workflows reads the workflow names and their npm links from Convex.
 
 **Changing which passkeys open an account takes a passkey it already has** (`convex/keychain.ts`). A session alone changes
 none: each change takes an assertion by one of the account's own passkeys over a challenge issued to that session for that
@@ -238,7 +233,7 @@ the installed systems in each, and the accounts and recorded resources under eac
 read it. `canConnect` reports whether the member is an owner. Each installed connector reports its connect
 hosts and resource types, and each connector returns its account listing with opaque connection IDs.
 A singleton connection can reuse its row ID when its account is replaced. An empty array makes the system
-available for the picker without creating a connection. The categories refresh from npm hourly, including
+available for the picker without creating a connection. Categories come from the shared package index, including
 abstracts with no installed system. A legacy npm registration without a recorded account name returns null
 for the name.
 

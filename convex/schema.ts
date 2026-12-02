@@ -1,10 +1,9 @@
-import { abstractConnector } from "./model/connectorCatalog";
 import { activeFeedbackVote, feedbackKind, feedbackSection, feedbackTarget } from "./model/feedbackValues";
-import { workflow } from "./model/workflowValues";
 import { accountPreferences } from "./model/accountPreferences";
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { convexServer } from "./model/convexServers";
+import { packageKind } from "./packageIndex";
 
 /** Roughly where an address is (`model/ipLocation.ts`'s `CoarseLocation`). */
 export const coarseLocation = v.object({
@@ -45,7 +44,11 @@ export const pipelineJob = v.object({
  * npm package) are held in that resource's component, and the organization's npm connection in `accountKeys`.
  */
 export default defineSchema({
-  connectorCategories: defineTable({ collectedAt: v.number(), categories: v.array(abstractConnector) }),
+  packageIndex: defineTable({
+    name: v.string(),
+    kind: packageKind,
+    firstSeenAt: v.number(),
+  }).index("by_name", ["name"]).index("by_kind_and_name", ["kind", "name"]),
 
   feedbackPosts: defineTable({
     authorId: v.optional(v.id("accounts")),
@@ -80,16 +83,6 @@ export default defineSchema({
     kind: feedbackKind,
     at: v.number(),
   }).index("by_account_and_kind", ["accountId", "kind", "at"]).index("by_time", ["at"]),
-
-  workflowCatalog: defineTable({
-    active: v.optional(v.object({ generation: v.string(), collectedAt: v.number() })),
-    attempt: v.optional(v.object({ generation: v.string(), startedAt: v.number() })),
-    lastError: v.optional(v.object({ at: v.number(), reason: v.string() })),
-  }),
-  workflowCatalogPages: defineTable({
-    generation: v.string(),
-    workflows: v.array(workflow),
-  }).index("by_generation", ["generation"]),
 
   /** A permanent allocation fence. An uncertain external create is never retried by allocating again. */
   organizationCreations: defineTable({

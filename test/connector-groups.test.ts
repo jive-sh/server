@@ -4,7 +4,6 @@ import { v } from "convex/values";
 import { convexTest } from "convex-test";
 import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
-import { collectConnectorCategories } from "../convex/model/connectorCatalog";
 import { NOT_A_MEMBER } from "../convex/model/organizationMembership";
 import { NOT_SIGNED_IN } from "../convex/model/sessions";
 import { sha256Hex } from "../convex/model/tokens";
@@ -39,14 +38,9 @@ async function fixture(provider = "git-host", npm = false) {
     await db.insert("organizationMemberships", { organizationId: outside, accountId: stranger.accountId, role: "owner" });
     await db.insert("codeRepositories", { organizationId: organization, repositoryId: "11", repositoryOwnerId: "10", owner: "my-owner", name: "my-code" });
     await db.insert("codeRepositories", { organizationId: outside, repositoryId: "21", repositoryOwnerId: "20", owner: "other", name: "other-code" });
-    await db.insert("connectorCategories", {
-      collectedAt: createdAt,
-      categories: [
-        { kind: "git-host", name: "Git host", packageName: "jive-abstract-connector-git-host" },
-        { kind: "moon-base", name: "Moon base", packageName: "jive-abstract-connector-moon-base" },
-        { kind: "package-registry", name: "Package registry", packageName: "jive-abstract-connector-package-registry" },
-      ],
-    });
+    for (const name of ["jive-abstract-connector-git-host", "jive-abstract-resource-provider-moon-base", "jive-abstract-connector-package-registry"]) {
+      await db.insert("packageIndex", { name, kind: "resource-provider-abstract", firstSeenAt: createdAt });
+    }
     return { name, organization, outside, owner, member, stranger };
   });
   const requestedOrganizations = new Set<string>();
@@ -149,27 +143,4 @@ test("mounting Jira lists its read-only extension option without connecting any 
     { system: "jira", name: "Jira", connectHosts: ["extension"], resourceTypes: ["board", "task"], connections: [] },
   ]);
   expect((await read(member.sessionToken)).canConnect).toBe(false);
-});
-
-test("npm abstract category discovery follows pages and returns available packages even without mounts", async () => {
-  const base = "jive-abstract-connector-";
-  const starts: string[] = [];
-  const entries = ["absent", "moon-base", "task-board"].map((suffix) => base + suffix);
-  const fake = (async (raw: URL) => {
-    if (raw.hostname === "replicate.npmjs.com") {
-      const start = JSON.parse(raw.searchParams.get("startkey")!) as string;
-      starts.push(start);
-      expect(JSON.parse(raw.searchParams.get("endkey")!)).toBe("jive-abstract-connector.");
-      const rows = entries.filter((id) => id >= start).slice(0, 2).map((id) => ({ id }));
-      return Response.json({ rows });
-    }
-    const name = raw.pathname.split("/")[1]!;
-    if (name === entries[0]) return new Response(null, { status: 404 });
-    return Response.json({ name, version: "1.0.0" });
-  }) as typeof fetch;
-  expect(await collectConnectorCategories(fake)).toEqual([
-    { kind: "moon-base", name: "Moon base", packageName: entries[1] },
-    { kind: "task-board", name: "Task board", packageName: entries[2] },
-  ]);
-  expect(starts).toEqual([base, entries[1], entries[2]]);
 });
