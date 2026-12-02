@@ -5,6 +5,8 @@ const keys = [process.env.CONVEX_DEPLOY_KEY, process.env.CONVEX_TEAM_ACCESS_TOKE
 const planned: Readonly<Record<string, ReadonlyArray<string>>> = JSON.parse(await Bun.stdin.text());
 const results: Record<string, Record<string, number | null>> = {};
 const diagnostics: Record<string, number> = {};
+let mountedComponents: string[] = [];
+let aggregates: Record<string, number> = {};
 function record(key: string) { diagnostics[key] = (diagnostics[key] ?? 0) + 1; }
 
 async function attempt(key: string) {
@@ -36,22 +38,38 @@ async function attempt(key: string) {
     const observations = Array.isArray(componentResult) ? componentResult : [];
     const mounts: string[] = observations.flatMap(row => typeof row?.path === "string" && row.path ? [row.path] : []);
     if (!observations.length) return false;
-    const tasks: [string, string][] = [];
+    mountedComponents = mounts.sort();
+    const membership = await query("organizations:membershipCounts", {});
+    if (membership && typeof membership === "object") {
+      aggregates = Object.fromEntries(Object.entries(membership).filter(([, value]) => typeof value === "number"));
+    }
     for (const scope of new Set([...Object.keys(planned), ...mounts])) {
       const names = new Set(planned[scope] ?? []);
       const value = await query("_system/cli/tables", { paginationOpts: { numItems: 100, cursor: null } }, scope) as
         | { page?: Array<{ name: string }>; isDone?: boolean } | undefined;
       for (const row of value?.page ?? []) if (typeof row.name === "string") names.add(row.name);
       if (value?.isDone !== true) record("incomplete table listing");
-      for (const table of names) tasks.push([scope, table]);
-    }
-    for (let index = 0; index < tasks.length; index += 8) {
-      await Promise.all(tasks.slice(index, index + 8).map(async ([scope, table]) => {
+      const namespace = results[scope || "root"] ??= {};
+      // The client query token omits the component path. Keep each scope in its own batch.
+      await Promise.all([...names].map(async table => {
         const value = await query("_system/cli/tableSize:default", { tableName: table }, scope);
         const count = typeof value === "bigint" ? Number(value) : value;
-        const namespace = results[scope || "root"] ??= {};
         namespace[table] = typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : null;
       }));
+      if (scope === "computeDigitalOcean" && namespace._storage === null) {
+        let cursor: string | null = null;
+        let count = 0;
+        for (let page = 0; page < 8; page++) {
+          const value = await query("_system/cli/tableData", { table: "_storage", order: "asc",
+            paginationOpts: { cursor, numItems: 50 } }, scope) as
+            | { page?: unknown[]; isDone?: boolean; continueCursor?: string } | undefined;
+          if (!Array.isArray(value?.page)) break;
+          count += value.page.length;
+          if (value.isDone) { namespace._storage = count; break; }
+          if (typeof value.continueCursor !== "string" || cursor === value.continueCursor) break;
+          cursor = value.continueCursor;
+        }
+      }
     }
     return true;
   } finally {
@@ -61,4 +79,4 @@ async function attempt(key: string) {
 for (const candidate of keys) {
   if (candidate && await attempt(candidate.trim())) break;
 }
-console.log(JSON.stringify({ counts: results, diagnostics }));
+console.log(JSON.stringify({ counts: results, diagnostics, mountedComponents, aggregates }));

@@ -154,6 +154,7 @@ def count_scope_through_cli(scope, names):
             if name in missing and type(value) is int and value >= 0:
                 values[scope, name] = value
 
+socket_aggregates = {}
 try:
     observed = subprocess.run(["bun", ".github/inventory-socket.ts"],
         input=json.dumps(tables), capture_output=True, text=True, timeout=105,
@@ -162,6 +163,10 @@ try:
         failures["socket exit " + str(observed.returncode)] += 1
     else:
         socket = json.loads(observed.stdout)
+        socket_aggregates = socket["aggregates"]
+        if socket["mountedComponents"]:
+            component_ids.update({name: None for name in socket["mountedComponents"]})
+            table_listing_complete = not socket["diagnostics"].get("incomplete table listing")
         for diagnostic, count in socket["diagnostics"].items():
             failures[diagnostic] += count
         for namespace, counts in socket["counts"].items():
@@ -217,7 +222,7 @@ receipt = {
     "componentListingComplete": bool(component_ids),
     "mountedComponents": sorted(component_ids),
     "counts": {scope or "root": {table: values[scope, table] for table in names} for scope, names in tables.items()},
-    "aggregates": aggregates,
+    "aggregates": {**socket_aggregates, **aggregates},
     "diagnostics": dict(failures),
 }
 ciphertext = subprocess.run(
