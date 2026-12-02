@@ -209,6 +209,142 @@ export declare const api: {
       }
     >;
   };
+  feedback: {
+    createComment: FunctionReference<
+      "mutation",
+      "public",
+      { body: string; postId: Id<"feedbackPosts">; sessionToken: string },
+      Id<"feedbackComments">
+    >;
+    createPost: FunctionReference<
+      "action",
+      "public",
+      {
+        body: string;
+        packageName?: string;
+        section: "platform" | "workflows" | "connectors" | "abstractions";
+        sessionToken: string;
+        title: string;
+      },
+      Id<"feedbackPosts">
+    >;
+    deleteComment: FunctionReference<
+      "mutation",
+      "public",
+      { commentId: Id<"feedbackComments">; sessionToken: string },
+      null
+    >;
+    deletePost: FunctionReference<
+      "mutation",
+      "public",
+      { postId: Id<"feedbackPosts">; sessionToken: string },
+      null
+    >;
+    editComment: FunctionReference<
+      "mutation",
+      "public",
+      { body: string; commentId: Id<"feedbackComments">; sessionToken: string },
+      null
+    >;
+    editPost: FunctionReference<
+      "action",
+      "public",
+      {
+        body: string;
+        packageName?: string | null;
+        postId: Id<"feedbackPosts">;
+        sessionToken: string;
+        title: string;
+      },
+      null
+    >;
+    listComments: FunctionReference<
+      "query",
+      "public",
+      {
+        paginationOpts: {
+          cursor: string | null;
+          endCursor?: string | null;
+          id?: number;
+          maximumBytesRead?: number;
+          maximumRowsRead?: number;
+          numItems: number;
+        };
+        postId: Id<"feedbackPosts">;
+        sessionToken: string;
+      },
+      {
+        continueCursor: string;
+        isDone: boolean;
+        page: Array<{
+          author: { username: string } | null;
+          body: string;
+          canEdit: boolean;
+          canRemove: boolean;
+          commentId: Id<"feedbackComments">;
+          createdAt: number;
+          editedAt: number | null;
+          myVote: -1 | 0 | 1;
+          postId: Id<"feedbackPosts">;
+          score: number;
+        }>;
+        pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+        splitCursor?: string | null;
+      }
+    >;
+    listPosts: FunctionReference<
+      "query",
+      "public",
+      {
+        paginationOpts: {
+          cursor: string | null;
+          endCursor?: string | null;
+          id?: number;
+          maximumBytesRead?: number;
+          maximumRowsRead?: number;
+          numItems: number;
+        };
+        section: "platform" | "workflows" | "connectors" | "abstractions";
+        sessionToken: string;
+      },
+      {
+        continueCursor: string;
+        isDone: boolean;
+        page: Array<{
+          author: { username: string } | null;
+          body: string;
+          canEdit: boolean;
+          canRemove: boolean;
+          createdAt: number;
+          editedAt: number | null;
+          myVote: -1 | 0 | 1;
+          packageName: string | null;
+          postId: Id<"feedbackPosts">;
+          score: number;
+          section: "platform" | "workflows" | "connectors" | "abstractions";
+          title: string;
+        }>;
+        pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+        splitCursor?: string | null;
+      }
+    >;
+    voteComment: FunctionReference<
+      "mutation",
+      "public",
+      {
+        commentId: Id<"feedbackComments">;
+        sessionToken: string;
+        vote: -1 | 0 | 1;
+      },
+      { myVote: -1 | 0 | 1; score: number }
+    >;
+    votePost: FunctionReference<
+      "mutation",
+      "public",
+      { postId: Id<"feedbackPosts">; sessionToken: string; vote: -1 | 0 | 1 },
+      { myVote: -1 | 0 | 1; score: number }
+    >;
+  };
   keychain: {
     addPasskeyChallenge: FunctionReference<
       "action",
@@ -1092,6 +1228,39 @@ export declare const internal: {
         phoneCheckIns: { lastAt?: number; phones: number };
         repositories: number;
       }
+    >;
+  };
+  feedback: {
+    insertPost: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        body: string;
+        packageName?: string;
+        section: "platform" | "workflows" | "connectors" | "abstractions";
+        sessionToken: string;
+        title: string;
+      },
+      Id<"feedbackPosts">
+    >;
+    postWriteSubject: FunctionReference<
+      "query",
+      "internal",
+      { postId?: Id<"feedbackPosts">; sessionToken: string },
+      "platform" | "workflows" | "connectors" | "abstractions" | null
+    >;
+    pruneActivity: FunctionReference<"mutation", "internal", {}, null>;
+    updatePost: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        body: string;
+        packageName?: string | null;
+        postId: Id<"feedbackPosts">;
+        sessionToken: string;
+        title: string;
+      },
+      null
     >;
   };
   keychain: {

@@ -263,6 +263,24 @@ person approval prompts, and one mistaken tap would hand them a session. A phone
 for is forgotten. `test/phone-approval.test.ts` runs the whole flow against a fake Expo push service and a fake
 `assetlinks.json`, with software passkeys for the desktop and the app.
 
+## Community Feedback
+
+Signed-in accounts can read and write in Platform, Workflows, Connectors, and Abstractions. Use
+`feedback:listPosts` with a section and Convex pagination options. Posts are ordered by score, then newest.
+`feedback:listComments` reads a post’s flat discussion oldest first. Each result includes the viewer’s vote
+and whether they can edit or remove the item. An account that was deleted is shown with no author, and its
+discussion and votes stay visible.
+
+`feedback:createPost` and `feedback:editPost` take a title of up to 160 characters and a body of up to 8,000.
+`feedback:createComment` and `feedback:editComment` take a body of up to 4,000. Text is returned as typed.
+Workflows, Connectors, and Abstractions posts may include one verified public npm package name.
+Omit the package when editing to keep it, or send null to clear it. Each account can create five posts
+and 30 comments in a rolling hour.
+
+`feedback:votePost` and `feedback:voteComment` accept 1, -1, or 0 to clear. The server updates the account’s
+vote and the total in one transaction. Authors can edit their own text. Authors and current jive-sh owners
+can remove items using `feedback:deletePost` and `feedback:deleteComment`.
+
 ## Signing with the account's SSH key
 
 Alex (2026-11-01): "The ssh key will be saved on the account, and a ssh signing request paired with a session token

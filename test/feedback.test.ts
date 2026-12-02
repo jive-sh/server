@@ -1,0 +1,265 @@
+import { expect, setSystemTime, test } from "bun:test";
+import { convexTest } from "convex-test";
+import { ConvexError } from "convex/values";
+import { api, internal } from "../convex/_generated/api";
+import type { Id } from "../convex/_generated/dataModel";
+import { FEEDBACK_LIMITS, FEEDBACK_WINDOW_MS, MISSING_FEEDBACK, ONLY_AUTHOR, ONLY_AUTHOR_OR_MODERATOR } from "../convex/model/feedback";
+import { commentLimit, postLimit, titleLimit } from "../convex/model/feedbackValues";
+import { NOT_SIGNED_IN } from "../convex/model/sessions";
+import { sha256Hex } from "../convex/model/tokens";
+import schema from "../convex/schema";
+
+const refs = api.feedback;
+const modules = {
+  "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
+  "../convex/feedback.ts": () => import("../convex/feedback"),
+};
+const page = { cursor: null, numItems: 20 };
+const platform = { section: "platform", title: "A title", body: "Some text" } as const;
+
+async function fixture() {
+  const t = convexTest(schema, modules);
+  const makeAccount = (sessionToken: string) => t.run(async ({ db }) => {
+    const createdAt = Date.now();
+    const accountId = await db.insert("accounts", { username: sessionToken, webAuthnUserId: sessionToken, createdAt });
+    const sessionId = await db.insert("sessions", {
+      accountId, tokenHash: await sha256Hex(sessionToken), origin: "browser", createdAt, expiresAt: createdAt + 24 * FEEDBACK_WINDOW_MS,
+    });
+    return { accountId, sessionToken, sessionId };
+  });
+  const author = await makeAccount("alice");
+  const reader = await makeAccount("reader");
+  const moderator = await makeAccount("moderator");
+  const member = await makeAccount("member");
+  const ownerElsewhere = await makeAccount("owner-elsewhere");
+  await t.run(async ({ db }) => {
+    const jive = await db.insert("organizations", { name: "jive-sh", seeded: true });
+    const other = await db.insert("organizations", { name: "other", seeded: true });
+    await db.insert("organizationMemberships", { organizationId: jive, accountId: moderator.accountId, role: "owner" });
+    await db.insert("organizationMemberships", { organizationId: jive, accountId: member.accountId, role: "member" });
+    await db.insert("organizationMemberships", { organizationId: other, accountId: ownerElsewhere.accountId, role: "owner" });
+  });
+  function read(sessionToken = reader.sessionToken, paginationOpts = page) {
+    return t.query(refs.listPosts, { sessionToken, section: "platform", paginationOpts });
+  }
+  return { t, author, reader, moderator, member, ownerElsewhere, makeAccount, read };
+}
+
+async function refusal(call: Promise<unknown>) {
+  const error = await call.catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(ConvexError);
+  return (error as ConvexError<string>).data;
+}
+
+test("an account is required on every read and write", async () => {
+  const { t, author, read } = await fixture();
+  const sessionToken = "unknown";
+  const postId = await t.action(refs.createPost, { ...platform, sessionToken: author.sessionToken });
+  const commentId = await t.mutation(refs.createComment, { postId, body: "A comment", sessionToken: author.sessionToken });
+  const calls = [
+    () => read(sessionToken),
+    () => t.query(refs.listComments, { postId, sessionToken, paginationOpts: page }),
+    () => t.action(refs.createPost, { ...platform, sessionToken }),
+    () => t.action(refs.editPost, { sessionToken, postId, title: "Edited", body: "Edited" }),
+    () => t.mutation(refs.deletePost, { sessionToken, postId }),
+    () => t.mutation(refs.votePost, { sessionToken, postId, vote: 1 }),
+    () => t.mutation(refs.createComment, { sessionToken, postId, body: "A comment" }),
+    () => t.mutation(refs.editComment, { sessionToken, commentId, body: "Edited" }),
+    () => t.mutation(refs.deleteComment, { sessionToken, commentId }),
+    () => t.mutation(refs.voteComment, { sessionToken, commentId, vote: -1 }),
+  ];
+  for (const call of calls) expect(await refusal(call())).toBe(NOT_SIGNED_IN);
+  await t.run(({ db }) => db.patch(author.sessionId, { revokedAt: Date.now() }));
+  expect(await refusal(read(author.sessionToken))).toBe(NOT_SIGNED_IN);
+});
+
+test("each section has its own paged reads; text is stored as typed and comments are oldest first", async () => {
+  const { t, author, reader, read, makeAccount } = await fixture();
+  const { sessionToken } = author;
+  const title = "   Is this right?\n";
+  const body = "  One line.\n\n<em>Second line.</em> https://example.com\t ";
+  const first = await t.action(refs.createPost, { ...platform, title, body, sessionToken });
+  const second = await t.action(refs.createPost, { ...platform, sessionToken });
+  const third = await t.action(refs.createPost, { ...platform, sessionToken });
+  const firstPage = await read(reader.sessionToken, { cursor: null, numItems: 1 });
+  expect(firstPage.page.map(({ postId }) => postId)).toEqual([third]);
+  const secondPage = await t.query(refs.listPosts, {
+    sessionToken: reader.sessionToken, section: "platform", paginationOpts: { cursor: firstPage.continueCursor, numItems: 2 },
+  });
+  expect(secondPage.page.map(({ postId }) => postId)).toEqual([second, first]);
+  expect(secondPage.page[1]).toMatchObject({ title, body, author: { username: "alice" }, canEdit: false, canRemove: false });
+  expect(await t.run(({ db }) => db.get(first))).toMatchObject({ title, body });
+  for (const section of ["workflows", "connectors", "abstractions"] as const) {
+    const sectionAuthor = await makeAccount(section);
+    const postId = await t.action(refs.createPost, { ...platform, section, sessionToken: sectionAuthor.sessionToken });
+    const shown = await t.query(refs.listPosts, { sessionToken: reader.sessionToken, section, paginationOpts: page });
+    expect(shown.page).toMatchObject([{ postId, section }]);
+  }
+  const older = await t.mutation(refs.createComment, { postId: first, body, sessionToken });
+  const newer = await t.mutation(refs.createComment, { postId: first, body: "New", sessionToken: reader.sessionToken });
+  const olderPage = await t.query(refs.listComments, { postId: first, sessionToken, paginationOpts: { cursor: null, numItems: 1 } });
+  expect(olderPage.page).toMatchObject([{ commentId: older, body }]);
+  const newerPage = await t.query(refs.listComments, { postId: first, sessionToken, paginationOpts: { cursor: olderPage.continueCursor, numItems: 1 } });
+  expect(newerPage.page).toMatchObject([{ commentId: newer, body: "New" }]);
+});
+
+test("only authors edit; authors and jive-sh owners remove posts and comments", async () => {
+  const { t, author, reader, member, ownerElsewhere, moderator, read } = await fixture();
+  const postId = await t.action(refs.createPost, { ...platform, sessionToken: author.sessionToken });
+  const commentId = await t.mutation(refs.createComment, { postId, sessionToken: reader.sessionToken, body: "Original" });
+  for (const { sessionToken } of [reader, member, ownerElsewhere, moderator]) {
+    expect(await refusal(t.action(refs.editPost, { sessionToken, postId, title: "Edited", body: "Edited" }))).toBe(ONLY_AUTHOR);
+    expect(await refusal(t.mutation(internal.feedback.updatePost, { sessionToken, postId, title: "Edited", body: "Edited" }))).toBe(ONLY_AUTHOR);
+  }
+  for (const { sessionToken } of [author, member, ownerElsewhere, moderator]) {
+    expect(await refusal(t.mutation(refs.editComment, { sessionToken, commentId, body: "Altered" }))).toBe(ONLY_AUTHOR);
+  }
+  for (const { sessionToken } of [member, ownerElsewhere]) {
+    expect(await refusal(t.mutation(refs.deletePost, { sessionToken, postId }))).toBe(ONLY_AUTHOR_OR_MODERATOR);
+    expect(await refusal(t.mutation(refs.deleteComment, { sessionToken, commentId }))).toBe(ONLY_AUTHOR_OR_MODERATOR);
+  }
+  await t.action(refs.editPost, { sessionToken: author.sessionToken, postId, title: " Edited ", body: " Edited body " });
+  await t.mutation(refs.editComment, { sessionToken: reader.sessionToken, commentId, body: " Edited comment " });
+  expect((await read(moderator.sessionToken)).page).toMatchObject([{
+    title: " Edited ", body: " Edited body ", editedAt: expect.any(Number), canEdit: false, canRemove: true,
+  }]);
+  const comments = (sessionToken: string) => t.query(refs.listComments, { sessionToken, postId, paginationOpts: page });
+  expect((await comments(reader.sessionToken)).page).toMatchObject([{ body: " Edited comment ", editedAt: expect.any(Number), canEdit: true, canRemove: true }]);
+  await t.mutation(refs.deleteComment, { sessionToken: moderator.sessionToken, commentId });
+  expect((await comments(reader.sessionToken)).page).toEqual([]);
+  const ownComment = await t.mutation(refs.createComment, { sessionToken: reader.sessionToken, postId, body: "Mine" });
+  await t.mutation(refs.deleteComment, { sessionToken: reader.sessionToken, commentId: ownComment });
+  await t.mutation(refs.deletePost, { sessionToken: author.sessionToken, postId });
+  expect(await refusal(comments(reader.sessionToken))).toBe(MISSING_FEEDBACK);
+  expect(await refusal(t.mutation(refs.votePost, { postId, sessionToken: reader.sessionToken, vote: 1 }))).toBe(MISSING_FEEDBACK);
+  const other = await t.action(refs.createPost, { ...platform, sessionToken: reader.sessionToken });
+  await t.mutation(refs.deletePost, { sessionToken: moderator.sessionToken, postId: other });
+  expect((await read()).page).toEqual([]);
+});
+
+test("racing votes count once per account, can flip or clear, and sort posts by score", async () => {
+  const { t, author, reader, moderator, read } = await fixture();
+  const postId = await t.action(refs.createPost, { ...platform, sessionToken: author.sessionToken });
+  const later = await t.action(refs.createPost, { ...platform, sessionToken: author.sessionToken });
+  const commentId = await t.mutation(refs.createComment, { sessionToken: author.sessionToken, postId, body: "One comment" });
+  for (const target of [{ postId }, { commentId }]) {
+    const vote = (sessionToken: string, vote: -1 | 0 | 1) => target.postId !== undefined
+      ? t.mutation(refs.votePost, { postId: target.postId, sessionToken, vote })
+      : t.mutation(refs.voteComment, { commentId: target.commentId, sessionToken, vote });
+    const { sessionToken } = author;
+    await Promise.all([vote(sessionToken, 1), vote(sessionToken, 1), vote(reader.sessionToken, 1), vote(moderator.sessionToken, -1)]);
+    expect(await vote(sessionToken, 1)).toEqual({ score: 1, myVote: 1 });
+    expect(await vote(moderator.sessionToken, 1)).toEqual({ score: 3, myVote: 1 });
+    expect(await vote(reader.sessionToken, 0)).toEqual({ score: 2, myVote: 0 });
+    expect(await vote(reader.sessionToken, 0)).toEqual({ score: 2, myVote: 0 });
+  }
+  expect((await read(author.sessionToken)).page).toMatchObject([{ postId, score: 2, myVote: 1 }, { postId: later, score: 0, myVote: 0 }]);
+  expect((await t.query(refs.listComments, { sessionToken: reader.sessionToken, postId, paginationOpts: page })).page).toMatchObject([
+    { commentId, score: 2, myVote: 0 },
+  ]);
+});
+
+test("posts and comments have independent hourly limits, unaffected by removing a post", async () => {
+  const now = Date.now();
+  setSystemTime(now);
+  try {
+    const { t, author, reader } = await fixture();
+    const { sessionToken } = author;
+    const posts: Id<"feedbackPosts">[] = [];
+    for (let i = 0; i < FEEDBACK_LIMITS.post; i += 1) posts.push(await t.action(refs.createPost, { ...platform, sessionToken }));
+    await t.mutation(refs.deletePost, { postId: posts[0]!, sessionToken });
+    expect(await refusal(t.action(refs.createPost, { ...platform, sessionToken }))).toContain("hourly limit");
+    const postId = posts[1]!;
+    const makeComment = (sessionToken: string) => t.mutation(refs.createComment, { postId, body: "Some text", sessionToken });
+    for (let i = 0; i < FEEDBACK_LIMITS.comment; i += 1) await makeComment(sessionToken);
+    expect(await refusal(makeComment(sessionToken))).toContain("hourly limit");
+    await makeComment(reader.sessionToken);
+    await t.action(refs.createPost, { ...platform, sessionToken: reader.sessionToken });
+    setSystemTime(now + FEEDBACK_WINDOW_MS + 1000);
+    await t.action(refs.createPost, { ...platform, sessionToken });
+    await makeComment(sessionToken);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("blank and overlength text is refused on creation and edit", async () => {
+  const { t, author } = await fixture();
+  const { sessionToken } = author;
+  const postId = await t.action(refs.createPost, { ...platform, sessionToken });
+  const commentId = await t.mutation(refs.createComment, { postId, body: "Some text", sessionToken });
+  for (const [title, body, label] of [
+    ["  ", platform.body, "Title"], ["t".repeat(titleLimit + 1), platform.body, "Title"],
+    [platform.title, "  ", "Post"], [platform.title, "p".repeat(postLimit + 1), "Post"],
+  ]) {
+    expect(await refusal(t.action(refs.createPost, { ...platform, title: title!, body: body!, sessionToken }))).toContain(label!);
+    expect(await refusal(t.action(refs.editPost, { postId, title: title!, body: body!, sessionToken }))).toContain(label!);
+  }
+  for (const body of ["  ", "c".repeat(commentLimit + 1)]) {
+    expect(await refusal(t.mutation(refs.createComment, { postId, body, sessionToken }))).toContain("Comment");
+    expect(await refusal(t.mutation(refs.editComment, { commentId, body, sessionToken }))).toContain("Comment");
+  }
+});
+
+test("non-Platform sections may name one real public npm package, checked before writing", async () => {
+  const requests: string[] = [];
+  const npm = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      expect(request.headers.has("authorization")).toBe(false);
+      const path = new URL(request.url).pathname;
+      const name = decodeURIComponent(path.replace(/^\//, "").replace(/\/latest$/, ""));
+      requests.push(name);
+      if (name === "registry-error") return new Response(null, { status: 503 });
+      if (name === "missing") return new Response(null, { status: 404 });
+      if (name === "private") return new Response(null, { status: 401 });
+      return Response.json({ name, version: "1.0.0" });
+    },
+  });
+  const previous = process.env.FEEDBACK_NPM_REGISTRY_URL;
+  process.env.FEEDBACK_NPM_REGISTRY_URL = npm.url.href;
+  try {
+    const { t, author, reader } = await fixture();
+    const { sessionToken } = author;
+    const create = (section: "platform" | "workflows" | "connectors" | "abstractions", packageName: string, token = sessionToken) =>
+      t.action(refs.createPost, { ...platform, section, packageName, sessionToken: token });
+    expect(await refusal(create("platform", "package"))).toContain("Platform");
+    expect(await refusal(create("workflows", "package", "unknown"))).toBe(NOT_SIGNED_IN);
+    expect(await refusal(create("workflows", "../path"))).toContain("package");
+    expect(requests).toHaveLength(0);
+    for (const packageName of ["missing", "private"]) expect(await refusal(create("workflows", packageName))).toContain("not found");
+    expect(await refusal(create("workflows", "registry-error"))).toContain("could not verify");
+    for (const section of ["workflows", "connectors", "abstractions"] as const) {
+      const packageName = "@org/example";
+      const postId = await create(section, packageName);
+      const list = () => t.query(refs.listPosts, { section, sessionToken: reader.sessionToken, paginationOpts: page });
+      const count = requests.length;
+      expect(await refusal(t.action(refs.editPost, { title: platform.title, body: platform.body, postId, packageName: "replacement", sessionToken: reader.sessionToken }))).toBe(ONLY_AUTHOR);
+      expect(requests).toHaveLength(count);
+      expect((await list()).page).toMatchObject([{ postId, packageName }]);
+      await t.action(refs.editPost, { postId, title: platform.title, body: platform.body, sessionToken });
+      expect((await list()).page[0]?.packageName).toBe(packageName);
+      await t.action(refs.editPost, { postId, title: platform.title, body: platform.body, packageName: null, sessionToken });
+      expect((await list()).page[0]?.packageName).toBeNull();
+    }
+  } finally {
+    if (previous === undefined) delete process.env.FEEDBACK_NPM_REGISTRY_URL;
+    else process.env.FEEDBACK_NPM_REGISTRY_URL = previous;
+    npm.stop(true);
+  }
+});
+
+test("deleting an account removes its public authorship while keeping the discussion and votes", async () => {
+  const { t, author, reader, read } = await fixture();
+  const { sessionToken } = author;
+  const postId = await t.action(refs.createPost, { ...platform, sessionToken });
+  const commentId = await t.mutation(refs.createComment, { postId, body: "The discussion", sessionToken });
+  await t.mutation(refs.votePost, { postId, sessionToken: reader.sessionToken, vote: 1 });
+  await t.run(({ db }) => db.delete(author.accountId));
+  expect(await refusal(read(sessionToken))).toBe(NOT_SIGNED_IN);
+  expect((await read()).page).toMatchObject([{ postId, author: null, score: 1, body: platform.body }]);
+  expect((await t.query(refs.listComments, { postId, sessionToken: reader.sessionToken, paginationOpts: page })).page).toMatchObject([
+    { commentId, author: null, body: "The discussion" },
+  ]);
+});

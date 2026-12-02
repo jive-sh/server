@@ -1,3 +1,4 @@
+import { activeFeedbackVote, feedbackKind, feedbackSection, feedbackTarget } from "./model/feedbackValues";
 import { workflow } from "./model/workflowValues";
 import { accountPreferences } from "./model/accountPreferences";
 import { defineSchema, defineTable } from "convex/server";
@@ -43,6 +44,40 @@ export const pipelineJob = v.object({
  * npm package) are held in that resource's component, and the organization's npm connection in `accountKeys`.
  */
 export default defineSchema({
+  feedbackPosts: defineTable({
+    authorId: v.optional(v.id("accounts")),
+    section: feedbackSection,
+    title: v.string(),
+    body: v.string(),
+    packageName: v.optional(v.string()),
+    createdAt: v.number(),
+    editedAt: v.optional(v.number()),
+    visible: v.boolean(),
+    score: v.number(),
+  }).index("by_section_and_score", ["section", "visible", "score", "createdAt"]),
+
+  feedbackComments: defineTable({
+    authorId: v.optional(v.id("accounts")),
+    postId: v.id("feedbackPosts"),
+    body: v.string(),
+    createdAt: v.number(),
+    editedAt: v.optional(v.number()),
+    visible: v.boolean(),
+    score: v.number(),
+  }).index("by_post_and_time", ["postId", "visible", "createdAt"]),
+
+  feedbackVotes: defineTable({
+    accountId: v.id("accounts"),
+    target: feedbackTarget,
+    vote: activeFeedbackVote,
+  }).index("by_target_and_account", ["target", "accountId"]),
+
+  feedbackActivity: defineTable({
+    accountId: v.id("accounts"),
+    kind: feedbackKind,
+    at: v.number(),
+  }).index("by_account_and_kind", ["accountId", "kind", "at"]).index("by_time", ["at"]),
+
   workflowCatalog: defineTable({
     active: v.optional(v.object({ generation: v.string(), collectedAt: v.number() })),
     attempt: v.optional(v.object({ generation: v.string(), startedAt: v.number() })),

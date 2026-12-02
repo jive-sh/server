@@ -203,6 +203,111 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
+  feedbackActivity: {
+    document: {
+      accountId: Id<"accounts">;
+      at: number;
+      kind: "post" | "comment";
+      _id: Id<"feedbackActivity">;
+      _creationTime: number;
+    };
+    fieldPaths: "_creationTime" | "_id" | "accountId" | "at" | "kind";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_account_and_kind: ["accountId", "kind", "at", "_creationTime"];
+      by_time: ["at", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
+  feedbackComments: {
+    document: {
+      authorId?: Id<"accounts">;
+      body: string;
+      createdAt: number;
+      editedAt?: number;
+      postId: Id<"feedbackPosts">;
+      score: number;
+      visible: boolean;
+      _id: Id<"feedbackComments">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "authorId"
+      | "body"
+      | "createdAt"
+      | "editedAt"
+      | "postId"
+      | "score"
+      | "visible";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_post_and_time: ["postId", "visible", "createdAt", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
+  feedbackPosts: {
+    document: {
+      authorId?: Id<"accounts">;
+      body: string;
+      createdAt: number;
+      editedAt?: number;
+      packageName?: string;
+      score: number;
+      section: "platform" | "workflows" | "connectors" | "abstractions";
+      title: string;
+      visible: boolean;
+      _id: Id<"feedbackPosts">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "authorId"
+      | "body"
+      | "createdAt"
+      | "editedAt"
+      | "packageName"
+      | "score"
+      | "section"
+      | "title"
+      | "visible";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_section_and_score: [
+        "section",
+        "visible",
+        "score",
+        "createdAt",
+        "_creationTime",
+      ];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
+  feedbackVotes: {
+    document: {
+      accountId: Id<"accounts">;
+      target: Id<"feedbackPosts"> | Id<"feedbackComments">;
+      vote: -1 | 1;
+      _id: Id<"feedbackVotes">;
+      _creationTime: number;
+    };
+    fieldPaths: "_creationTime" | "_id" | "accountId" | "target" | "vote";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_target_and_account: ["target", "accountId", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
   linkedDevices: {
     document: {
       accountId: Id<"accounts">;

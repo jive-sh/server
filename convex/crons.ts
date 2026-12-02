@@ -8,4 +8,6 @@ crons.daily("delete old login history", { hourUTC: 9, minuteUTC: 17 }, internal.
 
 crons.hourly("collect public workflows", { minuteUTC: 23 }, internal.workflows.refresh, {});
 
+crons.hourly("delete old feedback activity", { minuteUTC: 47 }, internal.feedback.pruneActivity, {});
+
 export default crons;
