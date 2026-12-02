@@ -249,6 +249,11 @@ hosts and resource types, and each connector returns its account listing with op
 A singleton connection can reuse its row ID when its account is replaced. An empty array makes the system
 available for the picker without creating a connection. Groups are the provider types reported by the mounted connectors. A legacy npm registration without a recorded account name returns null
 for the name.
+Each connector's `connect` declaration describes the inputs and server sign-in steps, if available. An organization's
+owner calls `connections:start` with `{ sessionToken, organizationName, system, inputs }`, then `connections:poll`
+with `{ sessionToken, organizationName, system, requestId }`. Both return renderable waiting, completed, or refusal
+data. An OAuth provider calls `/connectors/oauth/callback`; the callback consumes single-use state before allowing
+the mounted connector to exchange the code.
 
 **One deployment per managed organization.** A managed organization's deployment is created as its project's default
 production deployment. With no default, opening the project's Production page in Convex's dashboard creates another.

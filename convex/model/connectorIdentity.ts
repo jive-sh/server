@@ -1,3 +1,5 @@
+import { convexIdentity } from "jive-connector-backend-host-convex";
+import { cloudflareIdentity } from "jive-connector-domain-host-cloudflare";
 import { githubIdentity } from "jive-connector-git-host-github";
 import { npmIdentity } from "jive-connector-package-registry-npm";
 import { jiraIdentity } from "jive-connector-task-board-jira";
@@ -10,6 +12,8 @@ interface ConnectorIdentity {
 }
 
 export const connectorIdentity = {
+  backendHostConvex: convexIdentity,
+  domainHostCloudflare: { ...cloudflareIdentity, connectHosts: [] },
   gitHostGithub: githubIdentity,
   packageRegistryNpm: npmIdentity,
   npmConnector: npmIdentity,

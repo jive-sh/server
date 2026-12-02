@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { defineSchema, queryGeneric } from "convex/server";
+import { actionGeneric, defineSchema, queryGeneric } from "convex/server";
 import { v } from "convex/values";
 import { convexTest } from "convex-test";
 import { ConvexError } from "convex/values";
@@ -14,6 +14,7 @@ const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
   "../convex/organizations.ts": () => import("../convex/organizations"),
   "../convex/connections.ts": () => import("../convex/connections"),
+  "../convex/connectorSignIns.ts": () => import("../convex/connectorSignIns"),
 };
 const fakeComponent = defineSchema({});
 const orgArg = { organization: v.string() };
@@ -43,12 +44,14 @@ async function fixture(provider = "git-host", npm = false) {
     return { name, organization, outside, owner, member, stranger };
   });
   const requestedOrganizations = new Set<string>();
+  let cloudflareAuthorized = false;
   const register = (mount: string, provider: string, type: string, account: string | null) => {
     t.registerComponent(mount, fakeComponent, {
       "./_generated/api.js": () => Promise.resolve({}),
       "./connection.ts": async () => ({
         types: queryGeneric({ args: {}, handler: () => [{ provider, type, permissions: ["read"] }] }),
-        ofOrganization: queryGeneric({ args: orgArg, handler: () => ambiguousConnection }),
+        ofOrganization: queryGeneric({ args: orgArg, handler: () => mount === "domainHostCloudflare" && cloudflareAuthorized
+          ? { status: "connected", connection: "cloudflare-connection" } : ambiguousConnection }),
         forOrganization: queryGeneric({
           args: orgArg,
           handler: (_ctx, { organization }) => {
@@ -57,6 +60,15 @@ async function fixture(provider = "git-host", npm = false) {
               ? [{ connection: mount + "-connection", account: { name: account, id: "one-account" }, expiresAt: null }]
               : [];
           },
+        }),
+      }),
+      "./deviceSignIn.ts": async () => ({
+        start: actionGeneric({ args: { ...orgArg, owner: v.string() }, handler: () => ({
+          status: "started", requestId: "cloudflare-request", userCode: "DISPLAY-ONLY", verificationUrl: "https://dash.cloudflare.com/",
+          verificationUrlComplete: "https://dash.cloudflare.com/?user_code=DISPLAY-ONLY", expiresAt: Date.now() + 60_000, pollAfterMs: 5000,
+        }) }),
+        poll: actionGeneric({ args: { owner: v.string(), requestId: v.string(), uses: v.array(v.object({ organization: v.string(), reach: v.array(v.string()) })) },
+          handler: () => cloudflareAuthorized ? { status: "connected", account: "Cloudflare owner" } : { status: "pending", pollAfterMs: 7000 },
         }),
       }),
       "./resource.ts": async () => ({
@@ -70,6 +82,8 @@ async function fixture(provider = "git-host", npm = false) {
       }),
     });
   };
+  register("backendHostConvex", "backend-host", "server", null);
+  register("domainHostCloudflare", "domain-host", "zone", null);
   register("gitHostGithub", provider, "repository", "real-account");
   register("packageRegistryNpm", "package-registry", "package", npm ? "npm-account" : null);
   register("npmConnector", "package-registry", "package", npm ? "npm-account" : null);
@@ -87,7 +101,7 @@ async function fixture(provider = "git-host", npm = false) {
     }),
   });
   const read = (sessionToken: string, name = result.name) => t.query(api.organizations.connectorGroups, { sessionToken, name });
-  return { t, read, requestedOrganizations, ...result };
+  return { t, read, requestedOrganizations, authorizeCloudflare: () => { cloudflareAuthorized = true; }, ...result };
 }
 
 async function refusal(call: Promise<unknown>) {
@@ -104,15 +118,16 @@ test("membership is checked before looking at mounting or connections, and only 
   expect(requestedOrganizations.size).toBe(0);
   expect((await read(owner.sessionToken)).canConnect).toBe(true);
   expect((await read(member.sessionToken)).canConnect).toBe(false);
-  expect((await t.action(api.connections.startGitHub, { sessionToken: member.sessionToken, organizationName: name })).status).toBe("refused");
+  expect((await t.action(api.connections.start, { sessionToken: member.sessionToken, organizationName: name, system: "github", inputs: {} })).status).toBe("refused");
 });
 
 test("connectors use their declared provider, the real account name and only the member's resources", async () => {
   const { read, member, organization, requestedOrganizations } = await fixture("new-provider");
   const result = await read(member.sessionToken);
-  expect(result.categories.map(({ kind }) => kind)).toEqual(["new-provider", "package-registry", "task-board"]);
-  expect(result.categories[0]).toMatchObject({ kind: "new-provider", name: "New provider" });
-  expect(result.categories[0]).not.toHaveProperty("packageName");
+  expect(result.categories.map(({ kind }) => kind)).toEqual(["backend-host", "domain-host", "new-provider", "package-registry", "task-board"]);
+  const provider = result.categories.find(({ kind }) => kind === "new-provider");
+  expect(provider).toMatchObject({ kind: "new-provider", name: "New provider" });
+  expect(provider).not.toHaveProperty("packageName");
   const git = result.categories.find(({ kind }) => kind === "new-provider")?.connectors;
   expect(git).toMatchObject([{
     system: "github", name: "GitHub", connectHosts: expect.arrayContaining(["app"]), resourceTypes: ["repository"],
@@ -148,7 +163,26 @@ test("mounting Jira lists its read-only extension option without connecting any 
   const groups = await read(owner.sessionToken);
   expect(groups.canConnect).toBe(true);
   expect(groups.categories.find(({ kind }) => kind === "task-board")?.connectors).toEqual([
-    { system: "jira", name: "Jira", connectHosts: ["extension"], resourceTypes: ["board", "task"], connections: [] },
+    { system: "jira", name: "Jira", connectHosts: ["extension"], connect: null, resourceTypes: ["board", "task"], connections: [] },
   ]);
   expect((await read(member.sessionToken)).canConnect).toBe(false);
+});
+
+
+test("the installed Cloudflare connector exposes its definition and finishes through the generic device actions", async () => {
+  const { t, read, name, owner, member, authorizeCloudflare } = await fixture();
+  expect((await read(owner.sessionToken)).categories.find(({ kind }) => kind === "domain-host")?.connectors).toMatchObject([
+    { system: "cloudflare", name: "Cloudflare", connect: { inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }] } },
+  ]);
+  const identity = { organizationName: name, system: "cloudflare" };
+  const start = (sessionToken: string) => t.action(api.connections.start, { ...identity, sessionToken, inputs: {} });
+  expect(await start(member.sessionToken)).toMatchObject({ status: "refused" });
+  const started = await start(owner.sessionToken);
+  expect(started).toMatchObject({ status: "waiting", step: { kind: "device-code", verificationUrlComplete: "https://dash.cloudflare.com/?user_code=DISPLAY-ONLY" } });
+  if (started.status !== "waiting") throw new Error("the device flow did not start");
+  const poll = (sessionToken: string) => t.action(api.connections.poll, { ...identity, sessionToken, requestId: started.requestId });
+  expect(await poll(member.sessionToken)).toMatchObject({ status: "refused" });
+  expect(await poll(owner.sessionToken)).toMatchObject({ status: "waiting", step: { kind: "device-code", pollAfterMs: 7000 } });
+  authorizeCloudflare();
+  expect(await poll(owner.sessionToken)).toEqual({ status: "completed", step: { kind: "done", connectionId: "domainHostCloudflare:cloudflare-connection" } });
 });

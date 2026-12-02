@@ -180,28 +180,66 @@ export declare const api: {
       | { status: "missing" }
       | { reason: string; status: "refused" }
     >;
-    pollGitHub: FunctionReference<
+    poll: FunctionReference<
       "action",
       "public",
-      { requestId: string; sessionToken: string },
-      | { pollAfterMs: number; status: "pending" }
-      | { account: string; previousNotEnded?: string; status: "connected" }
-      | { reason: string; status: "refused" }
-      | { reason: string; status: "denied" }
-      | { status: "expired" }
-    >;
-    startGitHub: FunctionReference<
-      "action",
-      "public",
-      { organizationName: string; sessionToken: string },
+      {
+        organizationName: string;
+        requestId: string;
+        sessionToken: string;
+        system: string;
+      },
       | {
-          expiresAt: number;
-          pollAfterMs: number;
           requestId: string;
-          status: "started";
-          userCode: string;
-          verificationUrl: string;
+          status: "waiting";
+          step:
+            | {
+                expiresAt: number;
+                kind: "device-code";
+                pollAfterMs: number;
+                userCode: string;
+                verificationUrl: string;
+                verificationUrlComplete?: string;
+              }
+            | {
+                authorizationUrl: string;
+                expiresAt: number;
+                kind: "oauth-pkce";
+                pollAfterMs: number;
+              };
         }
+      | { status: "completed"; step: { connectionId: string; kind: "done" } }
+      | { reason: string; status: "refused" }
+    >;
+    start: FunctionReference<
+      "action",
+      "public",
+      {
+        inputs: Record<string, string>;
+        organizationName: string;
+        sessionToken: string;
+        system: string;
+      },
+      | {
+          requestId: string;
+          status: "waiting";
+          step:
+            | {
+                expiresAt: number;
+                kind: "device-code";
+                pollAfterMs: number;
+                userCode: string;
+                verificationUrl: string;
+                verificationUrlComplete?: string;
+              }
+            | {
+                authorizationUrl: string;
+                expiresAt: number;
+                kind: "oauth-pkce";
+                pollAfterMs: number;
+              };
+        }
+      | { status: "completed"; step: { connectionId: string; kind: "done" } }
       | { reason: string; status: "refused" }
     >;
   };
@@ -728,6 +766,15 @@ export declare const api: {
         canConnect: boolean;
         categories: Array<{
           connectors: Array<{
+            connect: {
+              inputs: Array<{
+                input:
+                  | { _tag: "FreeText" }
+                  | { _tag: "Choice"; options: Array<string> };
+                name: string;
+              }>;
+              steps: Array<{ kind: "device-code" | "oauth-pkce" | "done" }>;
+            } | null;
             connectHosts: Array<"app" | "extension">;
             connections: Array<{
               accountName: string | null;
@@ -1238,21 +1285,6 @@ export declare const internal: {
     >;
   };
   connections: {
-    githubSignInAccess: FunctionReference<
-      "query",
-      "internal",
-      { organizationName?: string; sessionToken: string },
-      | {
-          organization?: Id<"organizations">;
-          owner: Id<"accounts">;
-          status: "allowed";
-          uses: Array<{
-            organization: Id<"organizations">;
-            reach: Array<string>;
-          }>;
-        }
-      | { reason: string; status: "refused" }
-    >;
     mayConnect: FunctionReference<
       "mutation",
       "internal",
@@ -1298,6 +1330,73 @@ export declare const internal: {
       "internal",
       { organizationId: Id<"organizations"> },
       string
+    >;
+  };
+  connectorSignIns: {
+    access: FunctionReference<
+      "query",
+      "internal",
+      {
+        organizationName: string;
+        sessionToken: string;
+        sharedGitHub: boolean;
+        system: string;
+      },
+      any
+    >;
+    claimOAuth: FunctionReference<
+      "mutation",
+      "internal",
+      { stateHash: string },
+      any
+    >;
+    finishOAuth: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        id: Id<"connectorOAuthRequests">;
+        outcome:
+          | { connectionId: string; status: "completed" }
+          | { reason: string; status: "refused" };
+        requestId: string;
+      },
+      null
+    >;
+    readOAuth: FunctionReference<
+      "query",
+      "internal",
+      {
+        organization: Id<"organizations">;
+        owner: Id<"accounts">;
+        requestId: string;
+        session: Id<"sessions">;
+        system: string;
+      },
+      any
+    >;
+    receiveOAuth: FunctionReference<
+      "action",
+      "internal",
+      { code?: string; state: string },
+      boolean
+    >;
+    storeOAuth: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        authorization: { keyVersion: number; sealed: string };
+        expiresAt: number;
+        inputs: Record<string, string>;
+        organization: Id<"organizations">;
+        owner: Id<"accounts">;
+        redirectUri: string;
+        requestId: string;
+        session: Id<"sessions">;
+        stateHash: string;
+        system: string;
+        verifier: { keyVersion: number; sealed: string };
+      },
+      any
     >;
   };
   deploys: {
@@ -2162,5 +2261,7 @@ export declare const components: {
   npmConnector: import("jive-connector-package-registry-npm/_generated/component.js").ComponentApi<"npmConnector">;
   gitHostGithub: import("jive-connector-git-host-github/_generated/component.js").ComponentApi<"gitHostGithub">;
   taskBoardJira: import("jive-connector-task-board-jira/_generated/component.js").ComponentApi<"taskBoardJira">;
+  backendHostConvex: import("jive-connector-backend-host-convex/_generated/component.js").ComponentApi<"backendHostConvex">;
+  domainHostCloudflare: import("jive-connector-domain-host-cloudflare/_generated/component.js").ComponentApi<"domainHostCloudflare">;
   accountKeys: import("../components/accountKeys/_generated/component.js").ComponentApi<"accountKeys">;
 };

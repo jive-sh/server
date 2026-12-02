@@ -1,3 +1,5 @@
+import { connectDeclaration } from "./connectorSignInContract";
+import { driverFor } from "./connectorSignInDrivers";
 import { v, type Infer } from "convex/values";
 import { components } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
@@ -76,6 +78,7 @@ const installedConnector = v.object({
   system: v.string(),
   name: v.string(),
   connectHosts: v.array(connectHost),
+  connect: v.union(connectDeclaration, v.null()),
   resourceTypes: v.array(v.string()),
   connections: v.array(linkedConnector),
 });
@@ -106,11 +109,21 @@ async function recordedResources(ctx: QueryCtx, organization: Doc<"organizations
     .sort((left, right) => byName(left.name, right.name));
 }
 
+async function attachedAccounts(ctx: QueryCtx, mount: Mount, organization: string) {
+  if (mount === "backendHostConvex") {
+    const { connection } = installedConnectors.backendHostConvex;
+    const selected = await ctx.runQuery(connection.ofOrganization, { organization });
+    if (selected.status !== "connected") return [];
+    const found = await ctx.runQuery(connection.status, { connection: selected.connection, organization });
+    return found.status === "connected" ? [{ connection: selected.connection, account: found.account }] : [];
+  }
+  return await ctx.runQuery(installedConnectors[mount].connection.forOrganization, { organization });
+}
+
 async function readMount(ctx: QueryCtx, mount: Mount, organization: string) {
-  const { connection } = installedConnectors[mount];
   const [types, attached] = await Promise.all([
-    ctx.runQuery(connection.types, {}),
-    ctx.runQuery(connection.forOrganization, { organization }),
+    ctx.runQuery(installedConnectors[mount].connection.types, {}),
+    attachedAccounts(ctx, mount, organization),
   ]);
   return {
     types,
@@ -151,7 +164,10 @@ export async function readConnectorGroups(ctx: QueryCtx, organization: Doc<"orga
       const key = kind + "/" + identity.system;
       let system = systems.get(key);
       if (system === undefined) {
-        const connector = { ...identity, connectHosts: [...identity.connectHosts], resourceTypes: [], connections: [] } satisfies Connector;
+        const connector = {
+          system: identity.system, name: identity.name, connectHosts: [...identity.connectHosts],
+          connect: driverFor(identity.system)?.driver.declaration ?? null, resourceTypes: [], connections: [],
+        } satisfies Connector;
         system = { connector, accounts: new Map() };
         group.connectors.push(connector);
         systems.set(key, system);

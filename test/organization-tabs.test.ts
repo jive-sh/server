@@ -20,6 +20,7 @@ const NOT_SIGNED_IN = "The session token opens no live session. Sign in again.";
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
   "../convex/connections.ts": () => import("../convex/connections"),
+  "../convex/connectorSignIns.ts": () => import("../convex/connectorSignIns"),
   "../convex/organizationSnapshots.ts": () => import("../convex/organizationSnapshots"),
   "../convex/organizations.ts": () => import("../convex/organizations"),
   "../convex/organizationMemberships.ts": () => import("../convex/organizationMemberships"),
@@ -149,17 +150,17 @@ describe("connectors", () => {
         expires_in: 900, interval: 5,
       });
     }, { preconnect: realFetch.preconnect });
-    const start = (sessionToken: string, organizationName: string) => t.action(api.connections.startGitHub, { sessionToken, organizationName });
-    const poll = (sessionToken: string, requestId: string) => t.action(api.connections.pollGitHub, { sessionToken, requestId });
+    const start = (sessionToken: string, organizationName: string) => t.action(api.connections.start, { sessionToken, organizationName, system: "github", inputs: {} });
+    const poll = (sessionToken: string, requestId: string) => t.action(api.connections.poll, { sessionToken, requestId, organizationName: "org-a", system: "github" });
     expect(await start("member", "org-a")).toMatchObject({ status: "refused" });
     expect(await start("stranger", "org-a")).toMatchObject({ status: "refused" });
     expect(await start("nobody", "org-a")).toEqual({ status: "refused", reason: NOT_SIGNED_IN });
     expect(requests).toEqual([]);
 
     const started = await start("owner", "org-a");
-    expect(started).toMatchObject({ status: "started", userCode: "ABCD-2345", verificationUrl: "https://github.com/login/device" });
-    if (started.status !== "started") throw new Error("Expected device authorization to start");
-    expect(await poll("owner", started.requestId)).toMatchObject({ status: "pending" });
+    expect(started).toMatchObject({ status: "waiting", step: { kind: "device-code", userCode: "ABCD-2345", verificationUrl: "https://github.com/login/device" } });
+    if (started.status !== "waiting") throw new Error("Expected device authorization to start");
+    expect(await poll("owner", started.requestId)).toMatchObject({ status: "waiting", step: { kind: "device-code" } });
     expect(await poll("stranger", started.requestId)).toMatchObject({ status: "refused" });
     expect(await poll("nobody", started.requestId)).toEqual({ status: "refused", reason: NOT_SIGNED_IN });
     await t.mutation(internal.organizationMemberships.set, { organizationId: a, accountId: owner, role: "member" });

@@ -1,3 +1,4 @@
+import { connectorOAuthRequests } from "./model/connectorOAuth";
 import { organizationSnapshot } from "./model/organizationSnapshot";
 import { activeFeedbackVote, feedbackKind, feedbackSection, feedbackTarget } from "./model/feedbackValues";
 import { accountPreferences } from "./model/accountPreferences";
@@ -370,6 +371,7 @@ export default defineSchema({
    * only a deployment admin gets one) and redeemed by `connections:completeNpmConnection`, which lets the
    * credential travel in an HTTPS body instead of a command line. Only the SHA-256 of the id is stored.
    */
+  connectorOAuthRequests,
   connectionRequests: defineTable({
     organizationId: v.id("organizations"),
     connector: v.literal("npm"),

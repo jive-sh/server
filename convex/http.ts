@@ -2,6 +2,7 @@ import { httpRouter, makeFunctionReference } from "convex/server";
 import { Schema } from "effect";
 import { api, internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
+import { CALLBACK_PATH, callbackParameters } from "./model/connectorOAuth";
 import { relyingParty } from "./model/ceremony";
 import { packageKindNamed } from "./packageIndex";
 
@@ -56,6 +57,20 @@ const websiteHeaders = async (): Promise<Record<string, string>> => ({
 });
 
 const http = httpRouter();
+
+http.route({
+  path: CALLBACK_PATH,
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const parameters = callbackParameters(new URL(request.url));
+    const connected = parameters !== null && await ctx.runAction(internal.connectorSignIns.receiveOAuth, parameters);
+    const message = connected ? "Connection complete. Return to Jive." : "Connection could not be completed. Return to Jive.";
+    return new Response(message, {
+      status: connected ? 200 : 400,
+      headers: { "cache-control": "no-store", "referrer-policy": "no-referrer", "content-type": "text/plain; charset=utf-8" },
+    });
+  }),
+});
 
 http.route({
   path: "/package-index",

@@ -143,6 +143,62 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
+  connectorOAuthRequests: {
+    document: {
+      authorization: { keyVersion: number; sealed: string };
+      expiresAt: number;
+      inputs: Record<string, string>;
+      organization: Id<"organizations">;
+      owner: Id<"accounts">;
+      redirectUri: string;
+      requestId: string;
+      session: Id<"sessions">;
+      state:
+        | {
+            status: "waiting";
+            verifier: { keyVersion: number; sealed: string };
+          }
+        | { status: "exchanging" }
+        | { connectionId: string; status: "completed" }
+        | { reason: string; status: "refused" };
+      stateHash: string;
+      system: string;
+      _id: Id<"connectorOAuthRequests">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "authorization"
+      | "authorization.keyVersion"
+      | "authorization.sealed"
+      | "expiresAt"
+      | "inputs"
+      | `inputs.${string}`
+      | "organization"
+      | "owner"
+      | "redirectUri"
+      | "requestId"
+      | "session"
+      | "state"
+      | "state.connectionId"
+      | "state.reason"
+      | "state.status"
+      | "state.verifier"
+      | "state.verifier.keyVersion"
+      | "state.verifier.sealed"
+      | "stateHash"
+      | "system";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_intent: ["owner", "organization", "system", "_creationTime"];
+      by_request: ["requestId", "_creationTime"];
+      by_state: ["stateHash", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
   deviceEvents: {
     document: {
       accountId: Id<"accounts">;
