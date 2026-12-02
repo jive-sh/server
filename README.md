@@ -89,7 +89,7 @@ choices as `APPEARANCE_CHOICES`, `LOOK_NAMES`, and `TAB_STYLES`. Clients supply 
 preferences the account has yet to choose.
 
 The workflow catalog scans the public npm replication API hourly and once on deploy. It walks the full ordered
-`_all_docs` name range for `jive-agentic-` and for each Jive organization’s `@<organization>/agentic-workflow-`
+`_all_docs` name range for `jive-agentic-workflow-` and for each Jive organization’s `@<organization>/agentic-workflow-`
 prefix. It follows the inclusive `startkey` cursor until the range ends and checks each name’s latest public npm
 manifest for a `./workflows` export. It drops unpublished and deprecated packages on the next successful pass.
 Descriptions are plain text capped at 500 characters. Repository links use HTTPS GitHub addresses from npm metadata.

@@ -72,12 +72,12 @@ function fakeNpm(names: string[], metadata: Record<string, unknown>, options: { 
 test("walks all unscoped and Jive scope pages, filters on the latest workflows export and returns safe text and links", async () => {
   const { list, refresh } = await fixture();
   const scoped = "@jive-team/agentic-workflow-collection";
-  const alpha = "jive-agentic-alpha";
-  const workforce = "jive-agentic-force";
-  const skills = "jive-agentic-skills";
-  const zeta = "jive-agentic-zeta";
+  const alpha = "jive-agentic-workflow-alpha";
+  const workforce = "jive-agentic-workflow-force";
+  const skills = "jive-agentic-workflow-skills";
+  const zeta = "jive-agentic-workflow-zeta";
   const npm = fakeNpm(
-    ["@unregistered/agentic-workflow-one", "jive-agentic-", "not-a-workflow", alpha, workforce, skills, zeta, scoped],
+    ["@unregistered/agentic-workflow-one", "jive-agentic-workflow-", "not-a-workflow", alpha, workforce, skills, zeta, scoped],
     {
       [alpha]: packument(alpha, {
         description: "<b>plain text</b>\n" + "x".repeat(600),
@@ -105,19 +105,32 @@ test("walks all unscoped and Jive scope pages, filters on the latest workflows e
     expect(workflows.find(({ name }) => name === alpha)).toEqual({
       name: alpha, description: "<b>plain text</b> " + "x".repeat(482), version: "2.0.0",
       publishedAt: Date.parse(date), repositoryUrl: "https://github.com/jive-sh/catalog",
-      npmUrl: "https://www.npmjs.com/package/jive-agentic-alpha",
+      npmUrl: "https://www.npmjs.com/package/jive-agentic-workflow-alpha",
     });
     expect(workflows.find(({ name }) => name === scoped)?.npmUrl).toBe("https://www.npmjs.com/package/%40jive-team/agentic-workflow-collection");
     expect(workflows.filter(({ name }) => name !== alpha).every(({ repositoryUrl }) => repositoryUrl === null)).toBe(true);
   } finally { npm.restore(); }
 });
 
+test("the unscoped range requires the workflow kind in the package name", async () => {
+  const { list, refresh } = await fixture();
+  const current = "jive-agentic-workflow-x";
+  const old = "jive-agentic-skill-refinement";
+  const npm = fakeNpm([old, current], {});
+  try {
+    expect(await refresh()).toMatchObject({ status: "collected", soleWorkflow: current });
+    expect(npm.starts[0]).toBe("jive-agentic-workflow-");
+    expect(npm.lookups).toEqual([current]);
+    expect((await list()).workflows.map(({ name }) => name)).toEqual([current]);
+  } finally { npm.restore(); }
+});
+
 test("removes a deprecated, unpublished, private, or missing latest package on the next successful collection", async () => {
   const { list, refresh } = await fixture();
-  const gone = "jive-agentic-gone";
-  const deprecated = "jive-agentic-retired";
-  const unpublished = "jive-agentic-unpublished";
-  const priv = "jive-agentic-private";
+  const gone = "jive-agentic-workflow-gone";
+  const deprecated = "jive-agentic-workflow-retired";
+  const unpublished = "jive-agentic-workflow-unpublished";
+  const priv = "jive-agentic-workflow-private";
   const packageNames = [gone, deprecated, unpublished, priv];
   const metadata: Record<string, unknown> = {};
   const npm = fakeNpm(packageNames, metadata);
@@ -135,8 +148,8 @@ test("removes a deprecated, unpublished, private, or missing latest package on t
 
 test("a failed collection keeps the last successful list and time, even after staging new packages", async () => {
   const { t, list, refresh } = await fixture();
-  const original = "jive-agentic-alpha";
-  const replacement = "jive-agentic-replacement";
+  const original = "jive-agentic-workflow-alpha";
+  const replacement = "jive-agentic-workflow-replacement";
   const names = [original];
   const options: { failRange?: string } = {};
   const npm = fakeNpm(names, {}, options);

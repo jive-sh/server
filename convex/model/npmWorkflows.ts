@@ -59,7 +59,7 @@ export async function collectNpmWorkflows(
   fetchNpm = fetch,
 ): Promise<void> {
   const deadline = Date.now() + COLLECTION_BUDGET_MS;
-  const prefixes = ["jive-agentic-", ...new Set(organizations.map((org) => "@" + org.toLowerCase() + "/agentic-workflow-"))];
+  const prefixes = ["jive-agentic-workflow-", ...new Set(organizations.map((org) => "@" + org.toLowerCase() + "/agentic-workflow-"))];
   for (const prefix of prefixes) {
     for await (const names of namesInRange(fetchNpm, prefix, deadline)) {
       for (let start = 0; start < names.length; start += METADATA_CONCURRENCY) {

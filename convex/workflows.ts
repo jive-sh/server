@@ -73,6 +73,7 @@ export const finish = internalMutation({
     if (catalog.active !== undefined) await ctx.scheduler.runAfter(0, internal.workflows.discard, { generation: catalog.active.generation });
     // Observe the newly activated rows so the deployment can verify its first live collection.
     const pages = await ctx.db.query("workflowCatalogPages").withIndex("by_generation", (q) => q.eq("generation", generation)).take(2);
+    if (pages.length === 0) console.info("The Community Workflows snapshot is empty.");
     const firstPage = pages.length === 1 ? pages[0] : undefined;
     const soleWorkflow = firstPage?.workflows.length === 1 ? firstPage.workflows[0]!.name : null;
     return { collectedAt, soleWorkflow };
