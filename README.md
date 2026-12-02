@@ -594,6 +594,10 @@ A credential (for npm: the token) is stored sealed, never in the clear: AES-256-
 
 ## Scaffolding
 
+The deploy checks every stored provisioning implementation against the installed packages for its resource kind.
+It reports the number of rows it checked. If any values fail the check, it lists them and fails the release before
+the client package is published. The check reads the provisioning configuration without changing it.
+
 When enabled in the deploy manifest, `deploys:afterDeploy` registers the organizations, code repositories and resource
 implementations listed in `convex/model/registrations.ts`, idempotently, so a repository's pipeline can sign in without
 anyone running the commands below. Today it lists `open-empires`, with `open-empires/open-empires-organization` and

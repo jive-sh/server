@@ -1831,6 +1831,24 @@ export declare const internal: {
       | { reason: string; status: "refused" }
     >;
   };
+  provisioningAudit: {
+    afterDeploy: FunctionReference<
+      "action",
+      "internal",
+      { environment: string; sourceCommitSha: string },
+      { checkedProvisioningRows: number; invalidProvisioningRows: number }
+    >;
+    inspectPage: FunctionReference<
+      "query",
+      "internal",
+      { cursor: string | null },
+      {
+        checked: number;
+        cursor: string | null;
+        invalid: Array<{ implementation: string; kind: string }>;
+      }
+    >;
+  };
   seed: {
     accountWithPasskey: FunctionReference<
       "mutation",
