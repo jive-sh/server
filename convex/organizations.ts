@@ -10,6 +10,7 @@ import { deployTargetOf } from "./model/deployTarget";
 import { memberOf } from "./model/memberOrganization";
 import { billingOf, measuredBilling } from "./model/organizationBilling";
 import { organizationConnector, organizationConnectorGroups, readConnectorGroups, readConnectors } from "./model/organizationConnectors";
+import { sameSnapshotTarget, utcMonth } from "./model/organizationSnapshot";
 import { organizationWorkflows, readWorkflows } from "./model/organizationWorkflows";
 import { accountOfSession, mayCreateOrganizations, maySeedAdopt, NOT_THE_OWNER, organizationsOwnedBy, REGISTERED_OWNER_USERNAME } from "./model/organizationOwner";
 import { REGISTRATIONS } from "./model/registrations";
@@ -468,6 +469,36 @@ export const billing = action({
     if (after.role !== "owner") return { hosting: "managed", usage: { status: "ownersOnly" } };
     if (Option.isNone(read) || after.convexServer?.url !== url) return { hosting: "managed", usage: { status: "unavailable" } };
     return { hosting: "managed", usage: billingOf({ usage: read.value, now: Date.now() }) };
+  },
+});
+
+/** Live membership and the current server binding determine what a subscription can see. */
+export const workflowsSnapshot = query({
+  args: namedOrganization,
+  returns: v.union(v.null(), organizationWorkflows),
+  handler: async (ctx, named) => {
+    const { organization } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, named.sessionToken), name: named.name });
+    if (!organization.convexServer) return { status: "read" as const, workflows: [] };
+    if (Option.isNone(readableServer(organization.convexServer))) return { status: "unreadable" as const };
+    const row = await ctx.db.query("organizationSnapshots").withIndex("by_organization", q => q.eq("organizationId", organization._id)).unique();
+    return row?.workflows && sameSnapshotTarget(organization.convexServer, row.workflows.target) ? row.workflows.value : null;
+  },
+});
+
+/** Owners subscribe to current-period usage for their current deployment. Members can see hosting only. */
+export const billingSnapshot = query({
+  args: namedOrganization,
+  returns: v.union(v.null(), billingAnswer),
+  handler: async (ctx, named): Promise<Infer<typeof billingAnswer> | null> => {
+    const { organization, role } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, named.sessionToken), name: named.name });
+    const server = organization.convexServer;
+    if (server?.hosting !== "managed") return { hosting: server?.hosting ?? "none" };
+    if (role !== "owner") return { hosting: "managed" as const, usage: { status: "ownersOnly" as const } };
+    if (Option.isNone(readableServer(server))) return { hosting: "managed" as const, usage: { status: "unavailable" as const } };
+    const row = await ctx.db.query("organizationSnapshots").withIndex("by_organization", q => q.eq("organizationId", organization._id)).unique();
+    if (!row?.billing || !sameSnapshotTarget(server, row.billing.target)) return null;
+    const usage = row.billing.month === utcMonth(Date.now()) ? row.billing.value : { status: "unavailable" as const };
+    return { hosting: "managed" as const, usage };
   },
 });
 

@@ -44,6 +44,7 @@ class Unreadable extends Error {}
 async function runQuery<A>(input: { readonly url: string; readonly token: string; readonly path: string; readonly answer: Schema.Codec<A, unknown> }): Promise<A> {
   const response = await fetch(`${input.url}/api/query`, {
     method: "POST",
+    signal: AbortSignal.timeout(15_000),
     redirect: "error",
     headers: { authorization: `Convex ${input.token}`, "content-type": "application/json" },
     body: JSON.stringify({ path: input.path, args: {}, format: "json" }),

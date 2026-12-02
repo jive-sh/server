@@ -516,6 +516,85 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
+  organizationSnapshots: {
+    document: {
+      billing?: {
+        month: number;
+        sampledAt: number;
+        target: { team: number; url: string };
+        value:
+          | {
+              complete: boolean;
+              lines: Array<{
+                included?: number;
+                label: string;
+                projectedCost?: number;
+                projectedValue?: number;
+                unit: string;
+                value?: number;
+              }>;
+              monthEndsAt: number;
+              prices: { plan: string; readOn: string; url: string };
+              projectedCost?: number;
+              status: "measured";
+            }
+          | { status: "unavailable" };
+      };
+      organizationId: Id<"organizations">;
+      workflows?: {
+        sampledAt: number;
+        target: { team: number; url: string };
+        value:
+          | {
+              status: "read";
+              workflows: Array<{
+                ends: Array<{ count: number; name: string }>;
+                name: string;
+                running: number;
+                waiting: number;
+              }>;
+            }
+          | { status: "unreadable" };
+      };
+      _id: Id<"organizationSnapshots">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "billing"
+      | "billing.month"
+      | "billing.sampledAt"
+      | "billing.target"
+      | "billing.target.team"
+      | "billing.target.url"
+      | "billing.value"
+      | "billing.value.complete"
+      | "billing.value.lines"
+      | "billing.value.monthEndsAt"
+      | "billing.value.prices"
+      | "billing.value.prices.plan"
+      | "billing.value.prices.readOn"
+      | "billing.value.prices.url"
+      | "billing.value.projectedCost"
+      | "billing.value.status"
+      | "organizationId"
+      | "workflows"
+      | "workflows.sampledAt"
+      | "workflows.target"
+      | "workflows.target.team"
+      | "workflows.target.url"
+      | "workflows.value"
+      | "workflows.value.status"
+      | "workflows.value.workflows";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_organization: ["organizationId", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
   passkeys: {
     document: {
       accountId: Id<"accounts">;

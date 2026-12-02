@@ -1,3 +1,4 @@
+import { organizationSnapshot } from "./model/organizationSnapshot";
 import { activeFeedbackVote, feedbackKind, feedbackSection, feedbackTarget } from "./model/feedbackValues";
 import { accountPreferences } from "./model/accountPreferences";
 import { defineSchema, defineTable } from "convex/server";
@@ -44,6 +45,7 @@ export const pipelineJob = v.object({
  * npm package) are held in that resource's component, and the organization's npm connection in `accountKeys`.
  */
 export default defineSchema({
+  organizationSnapshots: defineTable(organizationSnapshot).index("by_organization", ["organizationId"]),
   publicPackageNames: defineTable({
     name: v.string(),
     kind: packageKind,

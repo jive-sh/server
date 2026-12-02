@@ -678,6 +678,35 @@ export declare const api: {
             | { status: "ownersOnly" };
         }
     >;
+    billingSnapshot: FunctionReference<
+      "query",
+      "public",
+      { name: string; sessionToken: string },
+      | null
+      | { hosting: "none" }
+      | { hosting: "selfHosted" }
+      | {
+          hosting: "managed";
+          usage:
+            | {
+                complete: boolean;
+                lines: Array<{
+                  included?: number;
+                  label: string;
+                  projectedCost?: number;
+                  projectedValue?: number;
+                  unit: string;
+                  value?: number;
+                }>;
+                monthEndsAt: number;
+                prices: { plan: string; readOn: string; url: string };
+                projectedCost?: number;
+                status: "measured";
+              }
+            | { status: "unavailable" }
+            | { status: "ownersOnly" };
+        }
+    >;
     connectorGroups: FunctionReference<
       "query",
       "public",
@@ -809,6 +838,22 @@ export declare const api: {
       "action",
       "public",
       { name: string; sessionToken: string },
+      | {
+          status: "read";
+          workflows: Array<{
+            ends: Array<{ count: number; name: string }>;
+            name: string;
+            running: number;
+            waiting: number;
+          }>;
+        }
+      | { status: "unreadable" }
+    >;
+    workflowsSnapshot: FunctionReference<
+      "query",
+      "public",
+      { name: string; sessionToken: string },
+      | null
       | {
           status: "read";
           workflows: Array<{
@@ -1743,6 +1788,72 @@ export declare const internal: {
         use: "sig";
         x: string;
         y: string;
+      }>
+    >;
+  };
+  organizationSnapshots: {
+    publish: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        reading:
+          | {
+              kind: "workflows";
+              organizationId: Id<"organizations">;
+              sampledAt: number;
+              target: { team: number; url: string };
+              value:
+                | {
+                    status: "read";
+                    workflows: Array<{
+                      ends: Array<{ count: number; name: string }>;
+                      name: string;
+                      running: number;
+                      waiting: number;
+                    }>;
+                  }
+                | { status: "unreadable" };
+            }
+          | {
+              kind: "billing";
+              month: number;
+              organizationId: Id<"organizations">;
+              sampledAt: number;
+              target: { team: number; url: string };
+              value:
+                | {
+                    complete: boolean;
+                    lines: Array<{
+                      included?: number;
+                      label: string;
+                      projectedCost?: number;
+                      projectedValue?: number;
+                      unit: string;
+                      value?: number;
+                    }>;
+                    monthEndsAt: number;
+                    prices: { plan: string; readOn: string; url: string };
+                    projectedCost?: number;
+                    status: "measured";
+                  }
+                | { status: "unavailable" };
+            };
+      },
+      null
+    >;
+    refresh: FunctionReference<
+      "action",
+      "internal",
+      { kind: "workflows" | "billing" },
+      null
+    >;
+    targets: FunctionReference<
+      "mutation",
+      "internal",
+      { kind: "workflows" | "billing"; team: number },
+      Array<{
+        organizationId: Id<"organizations">;
+        target: { team: number; url: string };
       }>
     >;
   };

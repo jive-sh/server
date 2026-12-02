@@ -231,6 +231,12 @@ be too low. A self-hosted organization is not listed.
   so organizations that together exceed one cost more than their projections add up to. Convex reports no storage figure,
   so storage is listed without one and is in no cost.
 
+- `organizations:workflowsSnapshot` and `organizations:billingSnapshot` are queries for subscriptions. They answer the
+  same shapes as their respective actions, with `null` while the first read of the current deployment is outstanding.
+  Jive samples managed workflows once a minute and billing every five minutes, with a billing refresh at the UTC month
+  boundary. Convex does not publish an update interval for its current usage API. Each query checks the current session,
+  membership and deployment. Only current owners see managed usage, and a sample from a prior billing month is unavailable.
+
 `organizations:connectorGroups({ sessionToken, name })` returns the organization’s connector categories,
 the installed systems in each, and the accounts and recorded resources under each connection. Only members
 read it. `canConnect` reports whether the member is an owner. Each installed connector reports its connect

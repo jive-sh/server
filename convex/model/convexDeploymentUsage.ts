@@ -29,7 +29,7 @@ const formatIssue = SchemaIssue.makeFormatterDefault();
 
 /** Reads the deployment's usage with `token` (a team access token of its team, or one of its deploy keys). Never puts the token in an error. */
 export async function readCurrentMonthUsage(input: { readonly deploymentUrl: string; readonly token: string }): Promise<CurrentMonthUsage> {
-  const response = await fetch(`${input.deploymentUrl}/api/v1/get_current_usage`, { headers: { authorization: `Convex ${input.token}` } });
+  const response = await fetch(`${input.deploymentUrl}/api/v1/get_current_usage`, { redirect: "error", signal: AbortSignal.timeout(15_000), headers: { authorization: `Convex ${input.token}` } });
   const text = await response.text();
   if (!response.ok) throw new Error(`Convex refused to report ${input.deploymentUrl}'s usage: HTTP ${response.status} ${text.slice(0, 300)}`);
   const decoded = await Effect.runPromise(Effect.result(pipe(

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { ConvexHttpClient } from "convex/browser";
+import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
 import { sha256Hex } from "../convex/model/tokens";
@@ -64,6 +64,8 @@ const convexCloud = {
   unauthorized: 0,
 };
 /** Each deployment asked for its usage, by name. */
+let snapshotUsage = 340;
+let snapshotWaiting = 2;
 const usageRequests: Array<string> = [];
 let managementApi: ReturnType<typeof Bun.serve>;
 
@@ -210,7 +212,7 @@ beforeAll(async () => {
         if (usagePath[1]!.startsWith("broken")) return new Response("internal detail", { status: 500 });
         if (request.headers.get("authorization") !== `Convex ${CONVEX_TEAM_TOKEN}`) return new Response("unauthorized", { status: 401 });
         return Response.json({ seedStatus: "complete", metrics: {
-          functionCalls: { unit: "calls", usage: { current_day: 12, current_month: 340 } },
+          functionCalls: { unit: "calls", usage: { current_day: 12, current_month: snapshotUsage } },
           databaseStorage: { unit: "GB", usage: { current_day: 0.01, current_month: 0.02 } },
           aiGatewaySpend: { unit: "dollars", usage: { current_day: 0.5, current_month: 1.25 } },
         } });
@@ -221,7 +223,7 @@ beforeAll(async () => {
         const { path } = await request.json() as { path: string };
         return Response.json({ status: "success", value: path === "_system/cli/modules:apiSpec"
           ? [{ identifier: "workflows.js:installedWorkflows" }]
-          : [{ name: "refine", registered: { version: 1, queued: 2, inSteps: 1, ends: [{ end: "Done", tasks: 3 }] } }] });
+          : [{ name: "refine", registered: { version: 1, queued: snapshotWaiting, inSteps: 1, ends: [{ end: "Done", tasks: 3 }] } }] });
       }
       const team = TEAM_OF_TOKEN.get((request.headers.get("authorization") ?? "").replace(/^Bearer /, ""));
       if (team === undefined) {
@@ -958,6 +960,45 @@ describe("organizations and their Convex servers", () => {
     expect(await client.action(api.organizations.workflows, named)).toEqual({ status: "read", workflows: [{ name: "refine", running: 1, waiting: 2, ends: [{ name: "Done", count: 3 }] }] });
     expect(await client.action(api.organizations.billing, named)).toMatchObject({ hosting: "managed", usage: { status: "measured", complete: true, lines: [{ label: "Function calls", unit: "calls", value: 340, projectedCost: 0 }, {}, {}, {}, {}, {}, {}, {}, {}, {}] } });
     await expect(client.query(api.organizations.connectors, { ...named, sessionToken: other.sessionToken })).rejects.toThrow("This organization is unavailable to this account.");
+  }, TIMEOUT);
+
+  test("organization snapshot subscriptions deliver provider changes and hide demoted owner billing", async () => {
+    const name = `live-reads-${run}`;
+    const owner = { name, sessionToken: person.sessionToken };
+    expect((await createOrganization(person.sessionToken, name, { hosting: "managed" })).body.status).toBe("success");
+    const organizationId = JSON.parse(await convex(["run", "--inline-query", `return (await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "${name}")).unique())._id`])) as string;
+    const client = new ConvexClient(convexUrl);
+    const billing: Array<number | string | undefined> = [];
+    const workflows: Array<number | undefined> = [];
+    client.onUpdate(api.organizations.billingSnapshot, owner, value => {
+      if (value?.hosting === "managed") billing.push(value.usage.status === "measured" ? value.usage.lines[0]?.value : value.usage.status);
+    });
+    client.onUpdate(api.organizations.workflowsSnapshot, owner, value => {
+      if (value?.status === "read") workflows.push(value.workflows[0]?.waiting);
+    });
+    const refresh = (kind: "billing" | "workflows") => convex(["run", "organizationSnapshots:refresh", JSON.stringify({ kind })]);
+    const until = async (condition: () => boolean) => {
+      const deadline = Date.now() + 8_000;
+      while (!condition() && Date.now() < deadline) await Bun.sleep(20);
+      expect(condition()).toBe(true);
+    };
+    try {
+      await refresh("billing");
+      await refresh("workflows");
+      await until(() => billing.includes(340) && workflows.includes(2));
+      snapshotUsage = 411;
+      snapshotWaiting = 6;
+      await refresh("billing");
+      await refresh("workflows");
+      await until(() => billing.includes(411) && workflows.includes(6));
+      const accountId = JSON.parse(await convex(["run", "--inline-query", `return (await ctx.db.get("${organizationId}")).createdByAccountId`])) as string;
+      await convex(["run", "organizationMemberships:set", JSON.stringify({ organizationId, accountId, role: "member" })]);
+      await until(() => billing.at(-1) === "ownersOnly");
+    } finally {
+      snapshotUsage = 340;
+      snapshotWaiting = 2;
+      await client.close();
+    }
   }, TIMEOUT);
 
   test("another account reads no organization's usage, and no deployment is asked", async () => {

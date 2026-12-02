@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
+import type { FunctionArgs } from "convex/server";
 import { internal, api } from "../convex/_generated/api";
 import schema from "../convex/schema";
 import accountKeysSchema from "../convex/components/accountKeys/schema";
@@ -19,6 +20,7 @@ const NOT_SIGNED_IN = "The session token opens no live session. Sign in again.";
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
   "../convex/connections.ts": () => import("../convex/connections"),
+  "../convex/organizationSnapshots.ts": () => import("../convex/organizationSnapshots"),
   "../convex/organizations.ts": () => import("../convex/organizations"),
   "../convex/organizationMemberships.ts": () => import("../convex/organizationMemberships"),
 };
@@ -379,4 +381,48 @@ describe("the projected cost", () => {
   test("a month Convex hasn't loaded whole says so", () => {
     expect(billingOf({ usage: usage({}, "partial"), now }).complete).toBe(false);
   });
+});
+
+test("snapshots re-evaluate owner authority, reject stale bindings and clear an expired billing month", async () => {
+  const { t, a, owner } = await fixture();
+  serve(() => new Response(null, { status: 500 }));
+  const named = { name: "org-a", sessionToken: "owner" };
+  const billing = () => t.query(api.organizations.billingSnapshot, named);
+  const workflows = () => t.query(api.organizations.workflowsSnapshot, named);
+  expect(await billing()).toBeNull();
+  expect(await workflows()).toBeNull();
+  expect(await t.query(api.organizations.billingSnapshot, { ...named, sessionToken: "member" })).toEqual({ hosting: "managed", usage: { status: "ownersOnly" } });
+  expect(await refusalOf(t.query(api.organizations.workflowsSnapshot, { ...named, sessionToken: "stranger" }))).toContain(NOT_A_MEMBER);
+
+  const target = { url: SERVER, team: TEAM };
+  const now = Date.now();
+  const month = new Date(now);
+  const monthStart = Date.UTC(month.getUTCFullYear(), month.getUTCMonth(), 1);
+  const publish = (reading: FunctionArgs<typeof internal.organizationSnapshots.publish>["reading"]) =>
+    t.mutation(internal.organizationSnapshots.publish, { reading });
+  const measured = billingOf({ usage: { seedStatus: "complete", metrics: [{ metric: "functionCalls", unit: "calls", currentMonth: 0 }] }, now });
+  await publish({ kind: "billing", organizationId: a, target, sampledAt: now, month: monthStart, value: measured });
+  await publish({ kind: "workflows", organizationId: a, target, sampledAt: now, value: { status: "read", workflows: [] } });
+  expect(await billing()).toEqual({ hosting: "managed", usage: measured });
+  expect(measured.lines[0]?.value).toBe(0);
+  expect(measured.lines[1]?.value).toBeUndefined();
+  expect(await workflows()).toEqual({ status: "read", workflows: [] });
+
+  await t.mutation(internal.organizationMemberships.set, { organizationId: a, accountId: owner, role: "member" });
+  expect(await billing()).toEqual({ hosting: "managed", usage: { status: "ownersOnly" } });
+  await t.mutation(internal.organizationMemberships.set, { organizationId: a, accountId: owner, role: "owner" });
+  await t.run(async ({ db }) => {
+    const row = (await db.query("organizationSnapshots").withIndex("by_organization", q => q.eq("organizationId", a)).unique())!;
+    await db.patch(row._id, { billing: { ...row.billing!, month: monthStart - 1 } });
+  });
+  expect(await billing()).toEqual({ hosting: "managed", usage: { status: "unavailable" } });
+  await t.mutation(internal.organizationSnapshots.targets, { kind: "billing", team: TEAM });
+  expect(await billing()).toEqual({ hosting: "managed", usage: { status: "unavailable" } });
+  await t.run(({ db }) => db.patch(a, { convexServer: { hosting: "managed", team: TEAM, url: "https://replacement.example" } }));
+  await publish({ kind: "workflows", organizationId: a, target, sampledAt: now + 5, value: { status: "unreadable" } });
+  expect(await billing()).toBeNull();
+  expect(await workflows()).toBeNull();
+  await t.run(({ db }) => db.patch(a, { convexServer: { hosting: "selfHosted", url: "https://own.example" } }));
+  expect(await billing()).toEqual({ hosting: "selfHosted" });
+  expect(await workflows()).toEqual({ status: "unreadable" });
 });
