@@ -9,7 +9,7 @@ import { currentMonthUsage, readCurrentMonthUsage, usageReader } from "./model/c
 import { deployTargetOf } from "./model/deployTarget";
 import { memberOf } from "./model/memberOrganization";
 import { billingOf, measuredBilling } from "./model/organizationBilling";
-import { organizationConnector, readConnectors } from "./model/organizationConnectors";
+import { organizationConnector, organizationConnectorGroups, readConnectorGroups, readConnectors } from "./model/organizationConnectors";
 import { organizationWorkflows, readWorkflows } from "./model/organizationWorkflows";
 import { accountOfSession, mayCreateOrganizations, maySeedAdopt, NOT_THE_OWNER, organizationsOwnedBy, REGISTERED_OWNER_USERNAME } from "./model/organizationOwner";
 import { REGISTRATIONS } from "./model/registrations";
@@ -394,6 +394,16 @@ export const connectors = query({
   args: namedOrganization,
   returns: v.array(organizationConnector),
   handler: async (ctx, named) => readConnectors(ctx, (await memberOf(ctx.db, { session: await resolveSession(ctx.db, named.sessionToken), name: named.name })).organization),
+});
+
+/** Categories, installed connectors and attached accounts for a member of the organization. */
+export const connectorGroups = query({
+  args: namedOrganization,
+  returns: organizationConnectorGroups,
+  handler: async (ctx, named) => {
+    const { organization, role } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, named.sessionToken), name: named.name });
+    return await readConnectorGroups(ctx, organization, role === "owner");
+  },
 });
 
 const memberServerAnswer = v.object({ role: v.union(v.literal("owner"), v.literal("member")), convexServer: v.optional(convexServer) });

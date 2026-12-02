@@ -671,6 +671,35 @@ export declare const api: {
             | { status: "ownersOnly" };
         }
     >;
+    connectorGroups: FunctionReference<
+      "query",
+      "public",
+      { name: string; sessionToken: string },
+      {
+        canConnect: boolean;
+        categories: Array<{
+          connectors: Array<{
+            connectHosts: Array<"app" | "extension">;
+            connections: Array<{
+              accountName: string | null;
+              connectionId: string;
+              resources: Array<{
+                id: string;
+                name: string;
+                type: string;
+                url?: string;
+              }>;
+            }>;
+            name: string;
+            resourceTypes: Array<string>;
+            system: string;
+          }>;
+          kind: string;
+          name: string;
+          packageName: string;
+        }>;
+      }
+    >;
     connectors: FunctionReference<
       "query",
       "public",
@@ -1193,6 +1222,31 @@ export declare const internal: {
       "mutation",
       "internal",
       { organizationName: string; requestHash: string },
+      null
+    >;
+  };
+  connectorCategories: {
+    refresh: FunctionReference<
+      "action",
+      "internal",
+      {},
+      | { kinds: Array<string>; status: "collected" }
+      | { reason: string; status: "failed" }
+    >;
+    refreshOnDeploy: FunctionReference<
+      "action",
+      "internal",
+      { environment: string; sourceCommitSha: string },
+      | { kinds: Array<string>; status: "collected" }
+      | { reason: string; status: "failed" }
+    >;
+    save: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        categories: Array<{ kind: string; name: string; packageName: string }>;
+        collectedAt: number;
+      },
       null
     >;
   };

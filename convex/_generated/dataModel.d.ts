@@ -143,6 +143,21 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
+  connectorCategories: {
+    document: {
+      categories: Array<{ kind: string; name: string; packageName: string }>;
+      collectedAt: number;
+      _id: Id<"connectorCategories">;
+      _creationTime: number;
+    };
+    fieldPaths: "_creationTime" | "_id" | "categories" | "collectedAt";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
   deviceEvents: {
     document: {
       accountId: Id<"accounts">;

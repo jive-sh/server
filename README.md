@@ -233,6 +233,14 @@ be too low. A self-hosted organization is not listed.
   so organizations that together exceed one cost more than their projections add up to. Convex reports no storage figure,
   so storage is listed without one and is in no cost.
 
+`organizations:connectorGroups({ sessionToken, name })` returns the organization’s connector categories,
+the installed systems in each, and the accounts and recorded resources under each connection. Only members
+read it. `canConnect` reports whether the member is an owner. Each installed connector reports its connect
+hosts and resource types, and each connector returns a connections array with opaque connection IDs. An empty array makes the system
+available for the picker without creating a connection. The categories refresh from npm hourly, including
+abstracts with no installed system. A legacy npm registration without a recorded account name returns null
+for the name.
+
 **One deployment per managed organization.** A managed organization's deployment is created as its project's default
 production deployment. With no default, opening the project's Production page in Convex's dashboard creates another.
 

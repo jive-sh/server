@@ -2,7 +2,10 @@ import { v, type Infer } from "convex/values";
 import { components } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
+import { abstractCategory, abstractConnector } from "./connectorCatalog";
+import { connectorIdentity } from "./connectorIdentity";
 import { publicConvexServer, publicConvexServerOf } from "./convexServers";
+import { installedConnectors } from "./installedConnectors";
 
 /**
  * The outside systems an organization can be connected to, whether it is, and the resources Jive holds under each
@@ -61,4 +64,112 @@ export async function readConnectors(ctx: QueryCtx, organization: Doc<"organizat
       ? { kind: "convex", state: "notConnected", resources: {} }
       : { kind: "convex", state: "connected", resources: { server: publicConvexServerOf(server) } },
   ];
+}
+
+const connectHost = v.union(v.literal("app"), v.literal("extension"));
+const connectorResource = v.object({ type: v.string(), id: v.string(), name: v.string(), url: v.optional(v.string()) });
+const linkedConnector = v.object({
+  connectionId: v.string(),
+  accountName: v.union(v.string(), v.null()),
+  resources: v.array(connectorResource),
+});
+const installedConnector = v.object({
+  system: v.string(),
+  name: v.string(),
+  connectHosts: v.array(connectHost),
+  resourceTypes: v.array(v.string()),
+  connections: v.array(linkedConnector),
+});
+const category = v.object({ ...abstractConnector.fields, connectors: v.array(installedConnector) });
+export const organizationConnectorGroups = v.object({ canConnect: v.boolean(), categories: v.array(category) });
+
+type Connector = Infer<typeof installedConnector>;
+type Category = Infer<typeof category>;
+type Resource = Infer<typeof connectorResource>;
+type Connection = Infer<typeof linkedConnector>;
+type Mount = keyof typeof installedConnectors;
+
+async function recordedResources(ctx: QueryCtx, organization: Doc<"organizations">, system: string): Promise<Resource[]> {
+  if (system !== "npm" && system !== "github") return [];
+  const repositories = await ctx.db.query("codeRepositories").withIndex("by_organization", (q) => q.eq("organizationId", organization._id)).collect();
+  if (system === "github") {
+    return repositories.map(({ _id, owner, name }) => ({
+      type: "repository", id: _id, name: owner + "/" + name,
+      url: "https://github.com/" + encodeURIComponent(owner) + "/" + encodeURIComponent(name),
+    })).sort((left, right) => byName(left.name, right.name));
+  }
+  const codeRepositoryIds = new Set<string>(repositories.map(({ _id }) => _id));
+  const packages = await ctx.runQuery(components.packageRegistryNpm.resource.packagesOfCodeRepositories, {
+    codeRepositoryIds: [...codeRepositoryIds],
+  });
+  return packages.filter(({ codeRepositoryId }) => codeRepositoryIds.has(codeRepositoryId))
+    .map(({ packageName }) => ({ type: "package", id: packageName, name: packageName }))
+    .sort((left, right) => byName(left.name, right.name));
+}
+
+async function readMount(ctx: QueryCtx, mount: Mount, organization: string) {
+  const { connection } = installedConnectors[mount];
+  const [types, attached] = await Promise.all([
+    ctx.runQuery(connection.types, {}),
+    ctx.runQuery(connection.ofOrganization, { organization }),
+  ]);
+  const connections = [];
+  if (attached.status === "connected") {
+    const status = await ctx.runQuery(connection.status, { organization, connection: attached.connection });
+    if (status.status === "connected") connections.push({
+      id: status.account.id,
+      connection: { connectionId: mount + ":" + attached.connection, accountName: status.account.name, resources: [] } satisfies Connection,
+    });
+  }
+  return { types, connections };
+}
+
+/** The new view groups the mounted connectors by their own declared providers, including declared categories with no mount. */
+export async function readConnectorGroups(ctx: QueryCtx, organization: Doc<"organizations">, canConnect: boolean): Promise<Infer<typeof organizationConnectorGroups>> {
+  const saved = await ctx.db.query("connectorCategories").unique();
+  const categories = new Map<string, Category>(saved?.categories.map((entry) => [entry.kind, { ...entry, connectors: [] }]));
+  const mounts = Object.keys(installedConnectors) as Mount[];
+  const read = await Promise.all(mounts.map(async (mount) => ({ mount, ...await readMount(ctx, mount, organization._id) })));
+  const systems = new Map<string, { connector: Connector; accounts: Map<string, Connection> }>();
+  for (const { mount, types, connections } of read) {
+    const identity = connectorIdentity[mount];
+    const kinds = new Set(types.map(({ provider }) => provider));
+    for (const kind of kinds) {
+      const group = categories.get(kind) ?? { ...abstractCategory(kind), connectors: [] };
+      categories.set(kind, group);
+      const key = kind + "/" + identity.system;
+      let system = systems.get(key);
+      if (system === undefined) {
+        const connector = { ...identity, connectHosts: [...identity.connectHosts], resourceTypes: [], connections: [] } satisfies Connector;
+        system = { connector, accounts: new Map() };
+        group.connectors.push(connector);
+        systems.set(key, system);
+      }
+      const sameCategory = types.filter(({ provider }) => provider === kind).map(({ type }) => type);
+      system.connector.resourceTypes = [...new Set([...system.connector.resourceTypes, ...sameCategory])].sort(byName);
+      for (const { id, connection } of connections) {
+        if (!system.accounts.has(id)) system.accounts.set(id, { ...connection });
+      }
+    }
+  }
+  for (const { connector, accounts } of systems.values()) {
+    connector.connections = [...accounts.values()];
+    if (connector.system === "npm" && connector.connections.length === 0) {
+      const legacy = await ctx.runQuery(components.accountKeys.npmConnection.status, { organizationId: organization._id });
+      if (legacy.hasToken) connector.connections.push({ connectionId: "legacy-npm", accountName: null, resources: [] });
+    }
+    // Legacy Jive resource records belong to the organization. Only a sole connection can own them unambiguously.
+    const soleConnection = connector.connections.length === 1 ? connector.connections[0] : undefined;
+    if (soleConnection !== undefined) {
+      const resources = await recordedResources(ctx, organization, connector.system);
+      soleConnection.resources = resources.filter(({ type }) => connector.resourceTypes.includes(type));
+    }
+    connector.connections.sort((left, right) => byName(left.accountName ?? "", right.accountName ?? "") || byName(left.connectionId, right.connectionId));
+  }
+  return {
+    canConnect,
+    categories: [...categories.values()].sort((left, right) => byName(left.name, right.name)).map((entry) => ({
+      ...entry, connectors: entry.connectors.sort((left, right) => byName(left.name, right.name)),
+    })),
+  };
 }

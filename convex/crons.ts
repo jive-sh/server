@@ -10,4 +10,6 @@ crons.hourly("collect public workflows", { minuteUTC: 23 }, internal.workflows.r
 
 crons.hourly("delete old feedback activity", { minuteUTC: 47 }, internal.feedback.pruneActivity, {});
 
+crons.hourly("refresh connector categories", { minuteUTC: 41 }, internal.connectorCategories.refresh, {});
+
 export default crons;

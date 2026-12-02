@@ -1,3 +1,4 @@
+import { abstractConnector } from "./model/connectorCatalog";
 import { activeFeedbackVote, feedbackKind, feedbackSection, feedbackTarget } from "./model/feedbackValues";
 import { workflow } from "./model/workflowValues";
 import { accountPreferences } from "./model/accountPreferences";
@@ -44,6 +45,8 @@ export const pipelineJob = v.object({
  * npm package) are held in that resource's component, and the organization's npm connection in `accountKeys`.
  */
 export default defineSchema({
+  connectorCategories: defineTable({ collectedAt: v.number(), categories: v.array(abstractConnector) }),
+
   feedbackPosts: defineTable({
     authorId: v.optional(v.id("accounts")),
     section: feedbackSection,
