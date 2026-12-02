@@ -17,6 +17,7 @@ const modules = {
 };
 const fakeComponent = defineSchema({});
 const orgArg = { organization: v.string() };
+const ambiguousConnection = { status: "refused", reason: "more than one connection is available; select a connection" } as const;
 
 async function fixture(provider = "git-host", npm = false) {
   const t = convexTest(schema, modules);
@@ -47,6 +48,7 @@ async function fixture(provider = "git-host", npm = false) {
       "./_generated/api.js": () => Promise.resolve({}),
       "./connection.ts": async () => ({
         types: queryGeneric({ args: {}, handler: () => [{ provider, type, permissions: ["read"] }] }),
+        ofOrganization: queryGeneric({ args: orgArg, handler: () => ambiguousConnection }),
         forOrganization: queryGeneric({
           args: orgArg,
           handler: (_ctx, { organization }) => {
@@ -124,6 +126,13 @@ test("connectors use their declared provider, the real account name and only the
   }]);
   expect(JSON.stringify(result)).not.toContain("other-code");
   expect(JSON.stringify(result)).not.toContain("other-package");
+});
+
+test("a disconnect without a selected connection preserves the connector's ambiguity refusal", async () => {
+  const { t, name, owner } = await fixture();
+  expect(await t.action(api.connections.disconnect, {
+    sessionToken: owner.sessionToken, organizationName: name, system: "github",
+  })).toEqual(ambiguousConnection);
 });
 
 test("two mounts of the same system and account give one entry and the real name takes precedence", async () => {

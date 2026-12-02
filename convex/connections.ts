@@ -221,7 +221,7 @@ export const disconnect = action({
     const organization = await ctx.runQuery(internal.connections.ownedOrganization, { sessionToken, organizationName });
     if (organization === null) return { status: "missing" as const };
     const found = await ctx.runQuery(components.gitHostGithub.connection.ofOrganization, { organization });
-    if (found.status === "missing") return found;
+    if (found.status !== "connected") return found;
     return await ctx.runAction(components.gitHostGithub.connection.disconnect, { organization, connection: found.connection });
   },
 });
