@@ -82,6 +82,13 @@ const drivers: Partial<Record<Mount, ConnectorDriver>> = {
     poll: components.gitHostGithub.deviceSignIn.poll,
     present: components.gitHostGithub.deviceSignIn.present,
   },
+  packageRegistryNpm: {
+    kind: "device-code",
+    declaration: wireDeclaration(connectorIdentity.packageRegistryNpm.connect),
+    start: components.packageRegistryNpm.deviceSignIn.start,
+    poll: components.packageRegistryNpm.deviceSignIn.poll,
+    present: components.packageRegistryNpm.deviceSignIn.present,
+  },
 };
 
 function oauthClientId(prefix: "CONVEX" | "JIRA"): string | undefined {

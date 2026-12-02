@@ -8,9 +8,9 @@ import type { ProvisionResult, ResourceImplementation } from "./resourceKinds";
  * The `connector-package-registry` implementation, jive-connector-package-registry-npm, installed here as
  * `packageRegistryNpm`. Its package name is stored in the organization's provisioning configuration.
  *
- * The organization's npm account stays in `accountKeys`. Each provisioning connects the component with it again, so the
- * component never acts with a token the organization has since replaced; `endable` is false, so nothing here ever ends
- * that token at npm. A repository may ask for any package: which one is its own, the component's binding decides.
+ * Browser sign-in stores the npm session directly in `packageRegistryNpm`. Organizations with existing credentials still
+ * connect with the current key from `accountKeys` and never revoke that key here. The package binding decides whether a
+ * repository can provision the requested name.
  *
  * The caller's repository, workflow and environment are the ones npm's trusted publisher is registered for: a deploy
  * job's own, or the pipeline a person named, which is the one that publishes. Neither is handed the token.
@@ -36,14 +36,25 @@ export const packageRegistryNpm: ResourceImplementation = {
     if (Option.isNone(caller.maybeEnvironment)) {
       return { status: "refused", reason: "npm's trusted publisher is registered for a GitHub Actions environment; name the one the pipeline publishes from" };
     }
-    const account = await ctx.runAction(components.accountKeys.npmConnection.token, { organizationId: caller.organizationId });
-    if (account === null) return { status: "refused", reason: `the organization ${organizationName} has not connected an npm account to Jive` };
     const npm = components.packageRegistryNpm;
     const organization = caller.organizationId;
     const holder = `repository:${caller.codeRepositoryId}`;
-    const connected = await ctx.runAction(npm.connection.connect, { organization, reach: ["*"], blob: npmBlob({ token: account.token, endable: false }) });
+    const account = await ctx.runAction(components.accountKeys.npmConnection.token, { organizationId: organization });
+    if (account === null && (await ctx.runQuery(components.accountKeys.npmConnection.status, { organizationId: organization })).hasToken) {
+      return { status: "refused", reason: "Jive could not open the organization's existing npm connection" };
+    }
+    const connected = account === null
+      ? await ctx.runQuery(npm.connection.ofOrganization, { organization })
+      : await ctx.runAction(npm.connection.connect, { organization, reach: ["*"], blob: npmBlob({ token: account.token, endable: false }) });
     if (connected.status === "refused") return { status: "refused", reason: connected.reason };
+    if (connected.status === "missing") return { status: "refused", reason: `the organization ${organizationName} has not connected an npm account to Jive` };
     const { connection } = connected;
+    if (account === null) {
+      const session = await ctx.runQuery(npm.connection.status, { organization, connection });
+      if (session.status !== "connected" || (session.expiresAt !== null && session.expiresAt <= Date.now())) {
+        return { status: "refused", reason: "This npm session expired. Reconnect npm in Jive." };
+      }
+    }
     await ctx.runMutation(npm.connection.allow, { connection, organization, holder, grants: [{ resourceType: "package", instance: "*", permission: "publish" }] });
     const created = await ctx.runAction(npm.packages.create, {
       connection,

@@ -115,7 +115,7 @@ async function attachedAccounts(ctx: QueryCtx, mount: Mount, organization: strin
     const selected = await ctx.runQuery(connection.ofOrganization, { organization });
     if (selected.status !== "connected") return [];
     const found = await ctx.runQuery(connection.status, { connection: selected.connection, organization });
-    return found.status === "connected" ? [{ connection: selected.connection, account: found.account }] : [];
+    return found.status === "connected" ? [{ connection: selected.connection, account: found.account, expiresAt: found.expiresAt }] : [];
   }
   return ctx.runQuery(installedConnectors[mount].connection.forOrganization, { organization });
 }
@@ -127,7 +127,9 @@ async function readMount(ctx: QueryCtx, mount: Mount, organization: string) {
   ]);
   return {
     types,
-    connections: attached.map(({ connection: id, account }) => ({
+    connections: attached.filter(({ expiresAt }) =>
+      connectorIdentity[mount].system !== "npm" || expiresAt === null || expiresAt > Date.now()
+    ).map(({ connection: id, account }) => ({
       id: account.id,
       connection: { connectionId: mount + ":" + id, accountName: account.name, resources: [] } satisfies Connection,
     })),
@@ -182,9 +184,13 @@ export async function readConnectorGroups(ctx: QueryCtx, organization: Doc<"orga
   }
   for (const { connector, accounts } of systems.values()) {
     connector.connections = [...accounts.values()];
-    if (connector.system === "npm" && connector.connections.length === 0) {
+    if (connector.system === "npm") {
       const legacy = await ctx.runQuery(components.accountKeys.npmConnection.status, { organizationId: organization._id });
-      if (legacy.hasToken) connector.connections.push({ connectionId: "legacy-npm", accountName: null, resources: [] });
+      if (legacy.hasToken) {
+        connector.connect = null;
+        connector.connectHosts = [];
+        if (connector.connections.length === 0) connector.connections.push({ connectionId: "legacy-npm", accountName: null, resources: [] });
+      }
     }
     // Legacy Jive resource records belong to the organization. Only a sole connection can own them unambiguously.
     const soleConnection = connector.connections.length === 1 ? connector.connections[0] : undefined;

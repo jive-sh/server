@@ -23,7 +23,9 @@ const app = defineApp({
     JIRA_OAUTH_REDIRECT_URI: v.optional(v.string()),
   },
 });
-app.use(npmConnector, { name: "packageRegistryNpm", env: { NPM_REGISTRY_URL: app.env.NPM_REGISTRY_URL, CONNECTION_KEY: app.env.CONNECTION_KEY } });
+app.use(npmConnector, { name: "packageRegistryNpm", env: {
+  NPM_REGISTRY_URL: app.env.NPM_REGISTRY_URL, CONNECTION_KEY: app.env.CONNECTION_KEY, REQUIRE_ACCOUNT_ACTIVATION: "true",
+} });
 // Keep the side-by-side mount while the provisioning switch settles.
 app.use(npmConnector, { name: "npmConnector", env: { NPM_REGISTRY_URL: app.env.NPM_REGISTRY_URL, CONNECTION_KEY: app.env.CONNECTION_KEY } });
 app.use(gitHostGithub, { name: "gitHostGithub", env: { CONNECTION_KEY: app.env.CONNECTION_KEY, REQUIRE_ACCOUNT_ACTIVATION: "true" } });

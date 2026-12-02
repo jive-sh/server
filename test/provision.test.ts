@@ -415,6 +415,38 @@ describe("provisioning", () => {
     expect(npm.oneTimePasswords).toEqual([]);
   }, TIMEOUT);
 
+  test("the signed deploy of an organization without a legacy npm key uses its own live browser session", async () => {
+    const organizationName = "native-npm-fixture";
+    const repository = { repositoryId: "901001", repositoryOwnerId: "901002", owner: organizationName, name: "package" };
+    const { organizationId } = JSON.parse(await convex(["run", "seed:organizationWithRepository", JSON.stringify({ organizationName, repository })]));
+    await configureNpm(organizationName);
+    const repo = repository.owner + "/" + repository.name;
+    const deploy = () => signedIn({
+      sub: "repo:" + repo + ":environment:latest",
+      repository: repo, repository_id: repository.repositoryId, repository_owner_id: repository.repositoryOwnerId,
+      workflow_ref: repo + "/.github/workflows/pipeline.yml@refs/heads/main",
+    });
+    const connect = async (expiresAt: number) => JSON.parse(await convex(["run", "--component", "packageRegistryNpm", "connection:connect", JSON.stringify({
+      organization: organizationId, reach: ["*"], blob: JSON.stringify({ token: NPM_TOKEN, endable: false, sessionExpiresAt: expiresAt }),
+    })]));
+    const packageName = PACKAGE + "-native";
+    const previousTrust = npm.trust;
+    npm.packages.set(packageName, { maintainers: ["jive-test-account"], publishedBy: ["trust-native"] });
+    npm.trust = [{ id: "trust-native", type: "github", claims: { repository: repo, workflow_ref: { file: "pipeline.yml" }, environment: "latest" } }];
+    try {
+      const connected = await connect(Date.now() + 600_000);
+      expect(connected).toMatchObject({ status: "connected" });
+      expect((await provision(await deploy(), { instance: { packageName } })).body.value)
+        .toMatchObject({ status: "ready", instance: { packageName } });
+      expect(await connect(Date.now() - 1)).toMatchObject({ status: "connected", connection: connected.connection });
+      expect((await provision(await deploy(), { instance: { packageName } })).body.value)
+        .toEqual({ status: "refused", reason: "This npm session expired. Reconnect npm in Jive." });
+    } finally {
+      npm.packages.delete(packageName);
+      npm.trust = previousTrust;
+    }
+  }, TIMEOUT);
+
   test("another deploy job's claim answers inProgress, and the package provisions once it is released", async () => {
     await convex(["run", "--component", "packageRegistryNpm", "resource:claim", JSON.stringify({ packageName: PACKAGE, holder: "another-job", expiresInMs: 60_000 })]);
     expect((await provision(await signedIn({}))).body.value).toEqual({ status: "inProgress", retryAfterSeconds: 10 });

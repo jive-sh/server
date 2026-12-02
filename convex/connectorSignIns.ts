@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import { open, seal } from "jive-abstract-connector";
-import { internal } from "./_generated/api";
+import { components, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
 import { managedOAuthTarget, OAUTH_REQUEST_MS, oauthAuthorization } from "./model/connectorOAuth";
@@ -38,13 +38,17 @@ function stillLive(session: Doc<"sessions"> | null, owner: Id<"accounts">): bool
 
 export const access = internalQuery({
   args: { ...connectorSignInIdentityArgs, sharedGitHub: v.boolean(), requiresManagedTarget: v.optional(v.boolean()) },
-  handler: async (ctx, { sessionToken, organizationName, sharedGitHub, requiresManagedTarget }) => {
+  handler: async (ctx, { sessionToken, organizationName, system, sharedGitHub, requiresManagedTarget }) => {
     const session = await resolveSession(ctx.db, sessionToken);
     if (session === null) return refused(NOT_SIGNED_IN);
     const owner = session.accountId;
     if (await ctx.db.get(owner) === null) return refused(NOT_SIGNED_IN);
     const organization = await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", organizationName)).unique();
     if (organization === null || (await membershipOf(ctx.db, organization._id, owner))?.role !== "owner") return unavailable;
+    if (system === "npm") {
+      const { hasToken } = await ctx.runQuery(components.accountKeys.npmConnection.status, { organizationId: organization._id });
+      if (hasToken) return refused("This organization already has an npm connection.");
+    }
     if (requiresManagedTarget && organization.convexServer?.hosting !== "managed") return unavailable;
     const managedTarget = requiresManagedTarget && organization.convexServer !== undefined
       ? { name: organization.name, url: organization.convexServer.url } : undefined;

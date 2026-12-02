@@ -10,13 +10,10 @@ import { githubUsesOfAccount, isJiraAuthorization, isOneTimeCode } from "./model
 import { mintSecret, sha256Hex } from "./model/tokens";
 
 /**
- * An organization's npm connection is held sealed by the `accountKeys` component (`npmConnection`), which
- * `provision` reads it from. No client can read a credential back.
+ * The older npm credential path is used by the server's registered organizations. The generic sign-in
+ * uses the npm connector directly for organizations without a legacy credential.
  *
- * Connecting npm is scaffolding until `connections.create` exists (design doc §3), and is what `bun run
- * connect-npm` drives: a deployment admin asks `openNpmConnectionRequest` (through `convex run`, which carries no
- * secret) for a single-use request id, then sends the credential with that id to `completeNpmConnection` in an
- * HTTPS body, so the token never appears on a command line.
+ * A deployment admin can still rotate a legacy credential through a single-use request. No client can read it back.
  */
 
 /** How long a connection request can be redeemed. */

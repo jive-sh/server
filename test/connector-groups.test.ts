@@ -21,7 +21,7 @@ const fakeComponent = defineSchema({});
 const orgArg = { organization: v.string() };
 const ambiguousConnection = { status: "refused", reason: "more than one connection is available; select a connection" } as const;
 
-async function fixture(provider = "git-host", npm = false) {
+async function fixture(provider = "git-host", npm = false, legacyNpm = true) {
   const t = convexTest(schema, modules);
   const result = await t.run(async ({ db }) => {
     const name = "test-organization";
@@ -46,10 +46,15 @@ async function fixture(provider = "git-host", npm = false) {
   });
   const requestedOrganizations = new Set<string>();
   let cloudflareAuthorized = false;
+  let npmAuthorized = false;
   let computeConsent: { organization: string; reach: string[]; blob: string } | undefined;
   const cloudflareRequest = () => ({
     status: "started" as const, requestId: "cloudflare-request", userCode: "DISPLAY-ONLY", verificationUrl: "https://dash.cloudflare.com/",
     verificationUrlComplete: "https://dash.cloudflare.com/?user_code=DISPLAY-ONLY", expiresAt: Date.now() + 60_000, pollAfterMs: 5000,
+  });
+  const npmRequest = () => ({
+    status: "started" as const, requestId: "npm-request", userCode: "", verificationUrl: "https://www.npmjs.com/",
+    verificationUrlComplete: "https://www.npmjs.com/login?next=fixture", expiresAt: Date.now() + 60_000, pollAfterMs: 5000,
   });
   const register = (mount: string, provider: string, type: string, account: string | null) => {
     t.registerComponent(mount, fakeComponent, {
@@ -73,15 +78,24 @@ async function fixture(provider = "git-host", npm = false) {
         }),
       }),
       "./deviceSignIn.ts": async () => ({
-        start: actionGeneric({ args: { ...orgArg, owner: v.string() }, handler: cloudflareRequest }),
+        start: actionGeneric({ args: { ...orgArg, owner: v.string() }, handler: mount === "packageRegistryNpm" ? npmRequest : cloudflareRequest }),
         present: queryGeneric({
           args: { ...orgArg, owner: v.string(), requestId: v.string() },
-          handler: (_ctx, { organization, requestId }) => organization === result.organization && requestId === "cloudflare-request" ? cloudflareRequest() : null,
+          handler: (_ctx, { organization, requestId }) => {
+            if (organization !== result.organization) return null;
+            const request = mount === "packageRegistryNpm" ? npmRequest() : cloudflareRequest();
+            return request.requestId === requestId ? request : null;
+          },
         }),
         poll: actionGeneric({ args: { ...orgArg, owner: v.string(), requestId: v.string(), uses: v.array(v.object({ organization: v.string(), reach: v.array(v.string()) })) },
           handler: (_ctx, { organization, uses }) => {
             expect(organization).toBe(result.organization);
             expect(uses).toEqual([{ organization, reach: ["*"] }]);
+            if (mount === "packageRegistryNpm") {
+              return npmAuthorized
+                ? { status: "connected", account: "npm owner", connectionId: "npm-connection" }
+                : { status: "pending", pollAfterMs: 7000 };
+            }
             return cloudflareAuthorized
               ? { status: "connected", account: "Cloudflare owner", connectionId: "cloudflare-connection" }
               : { status: "pending", pollAfterMs: 7000 };
@@ -115,12 +129,14 @@ async function fixture(provider = "git-host", npm = false) {
     "./npmConnection.ts": async () => ({
       status: queryGeneric({
         args: { organizationId: v.string() },
-        handler: (_ctx, { organizationId }) => ({ hasToken: organizationId === result.organization, passkeyRegistered: false }),
+        handler: (_ctx, { organizationId }) => ({ hasToken: legacyNpm && organizationId === result.organization, passkeyRegistered: false }),
       }),
     }),
   });
   const read = (sessionToken: string, name = result.name) => t.query(api.organizations.connectorGroups, { sessionToken, name });
-  return { t, read, requestedOrganizations, authorizeCloudflare: () => { cloudflareAuthorized = true; }, computeConsent: () => computeConsent, ...result };
+  return { t, read, requestedOrganizations, authorizeCloudflare: () => { cloudflareAuthorized = true; },
+    authorizeNpm: () => { npmAuthorized = true; }, computeConsent: () => computeConsent, ...result,
+  };
 }
 
 async function refusal(call: Promise<unknown>) {
@@ -254,4 +270,22 @@ test("the installed DigitalOcean component declares compute workers and volumes"
   });
   const types = await t.query(components.computeDigitalOcean.connection.types, {});
   expect(types.map(({ provider, type }) => provider + "/" + type).sort()).toEqual(["compute/volume", "compute/worker"]);
+});
+
+test("npm opens browser approval for a new connection while preserving the existing npm credential path", async () => {
+  const legacy = await fixture();
+  expect(await legacy.t.action(api.connections.start, {
+    sessionToken: legacy.owner.sessionToken, organizationName: legacy.name, system: "npm", inputs: {},
+  })).toEqual({ status: "refused", reason: "This organization already has an npm connection." });
+  const { t, read, owner, member, name, authorizeNpm } = await fixture("git-host", false, false);
+  expect((await read(owner.sessionToken)).categories.find(({ kind }) => kind === "package-registry")?.connectors)
+    .toMatchObject([{ system: "npm", connectHosts: ["app"], connect: { inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }] }, connections: [] }]);
+  const identity = { organizationName: name, system: "npm" };
+  expect(await t.action(api.connections.start, { ...identity, sessionToken: member.sessionToken, inputs: {} })).toMatchObject({ status: "refused" });
+  expect(await t.action(api.connections.start, { ...identity, sessionToken: owner.sessionToken, inputs: {} })).toMatchObject({
+    status: "waiting", requestId: "npm-request", step: { kind: "device-code", userCode: "", verificationUrlComplete: "https://www.npmjs.com/login?next=fixture" },
+  });
+  authorizeNpm();
+  expect(await t.action(api.connections.poll, { ...identity, sessionToken: owner.sessionToken, requestId: "npm-request" }))
+    .toEqual({ status: "completed", step: { kind: "done", connectionId: "packageRegistryNpm:npm-connection" } });
 });

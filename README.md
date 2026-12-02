@@ -328,10 +328,10 @@ day later.
 
 ## The organization's npm connection
 
-The same component holds one npm connection per organization (connector `npm`) and the P-256 signing passkey
-registered on that npm account. The connection is created once, in one of two ways:
-- by the server's own deploy, from a deployment variable its registration names (jive-sh's, from `NPM_TOKEN`; below);
-- by a deployment admin running `bun run connect-npm` (Scaffolding, below).
+An organization's owner adds npm from the Connectors tab and approves the session in npm's browser flow. The npm
+component seals the issued session. The organization's packages keep their repository bindings when the same account
+reconnects. Organizations with an existing legacy credential continue to use the sealed credential in `accountKeys`,
+which also holds the P-256 signing passkey registered on that npm account.
 
 `npmSessions` and `signingPasskey` check the Jive session and that repository, then call the component.
 `signingPasskey:ensure` and `signingPasskey:sign` act only on a passkey the caller's own account created: `ensure`
@@ -428,8 +428,8 @@ calls. It is `provision` for kind `connector-package-registry`, in its older sha
    - an organization with no implementation configured for the kind;
    - a configured implementation this server didn't install.
 3. **The implementation's standard call** (`convex/model/packageRegistryNpm.ts` for npm): it checks the instance is
-   `{ packageName }`, reads the organization's npm token from `accountKeys` (refusing an organization with none),
-   and calls `packageRegistryNpm`'s `resource.ensureInstance`. That call does the work, in the connector:
+   `{ packageName }`, selects the organization's active npm connection and calls `packageRegistryNpm`.
+   The connector:
    - binds the package to the code repository that first provisioned it;
    - claims it, so two deploy jobs don't act at once;
    - creates the `0.0.0` placeholder if it's missing;
@@ -583,8 +583,8 @@ January 2027, and from then on the stored token can no longer publish.
 `@jive-sh/server-client` with, from its `NPM_TOKEN` secret. The deploy copies that secret into the deployment variable
 `NPM_TOKEN` (`fromSecret` in `package.json`). Its after-deploy step stores it, sealed, as jive-sh's npm connection
 (`npmConnectionFromDeploymentVariable` in `convex/model/registrations.ts`). Replacing that one secret on
-jive-sh/server and deploying replaces the token every jive-sh pipeline is handed. An organization without that line
-connects npm with `connect-npm` (Scaffolding, below).
+jive-sh/server and deploying rotates that organization's existing credential. Organizations without a legacy
+credential connect npm in Jive.
 
 **Adding a connector** (Cloudflare, Expo and GitHub are next) is one module implementing `Connector`, listed in
 `CONNECTORS`:
@@ -638,18 +638,6 @@ The implementation the organization uses for a resource kind (one per kind):
 ```sh
 bunx convex run seed:resourceImplementation '{"organizationName":"…","kind":"connector-package-registry","implementation":"jive-connector-package-registry-npm"}' --deployment <deployment>
 ```
-
-The npm connection, so that the token is never on a command line or in shell history:
-
-```sh
-bun run connect-npm -- --deployment <deployment> --organization <organization>
-```
-
-It prompts for the npm access token without echoing it, and checks the token with npm's read-only `/-/whoami`; it
-never sends a one-time password to npm. It then has `convex run connections:openNpmConnectionRequest`
-issue a single-use request id, valid for 5 minutes and stored only as its SHA-256, and sends the credential with
-that id to the public action `connections:completeNpmConnection` in an HTTPS body. That action stores the token in
-`accountKeys`, sealed, replacing any npm connection the organization had, and spends the id.
 
 Alex's account was made by `seed:accountWithPasskey` (once, on production, 2026-11-01) from the passkey
 skill-sync-service holds in its `credentials` table, copied, not moved, so skill-sync keeps it too.
