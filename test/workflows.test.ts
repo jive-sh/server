@@ -115,8 +115,8 @@ test("walks all unscoped and Jive scope pages, filters on the latest workflows e
 test("the unscoped range requires the workflow kind in the package name", async () => {
   const { list, refresh } = await fixture();
   const current = "jive-agentic-workflow-x";
-  const old = "jive-agentic-skill-refinement";
-  const npm = fakeNpm([old, current], {});
+  const missingKind = "jive-agentic-example";
+  const npm = fakeNpm([missingKind, current], {});
   try {
     expect(await refresh()).toMatchObject({ status: "collected", soleWorkflow: current });
     expect(npm.starts[0]).toBe("jive-agentic-workflow-");
