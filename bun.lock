@@ -30,6 +30,7 @@
     },
   },
   "patchedDependencies": {
+    "jive-connector-compute-digitalocean@0.3.0": "patches/jive-connector-compute-digitalocean@0.3.0.patch",
     "jive-abstract-backend-convex@0.7.0": "patches/jive-abstract-backend-convex@0.7.0.patch",
   },
   "overrides": {

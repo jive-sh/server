@@ -44,7 +44,8 @@
     "@effect/platform-node-shared": "4.1.7"
   },
   "patchedDependencies": {
-    "jive-abstract-backend-convex@0.7.0": "patches/jive-abstract-backend-convex@0.7.0.patch"
+    "jive-abstract-backend-convex@0.7.0": "patches/jive-abstract-backend-convex@0.7.0.patch",
+    "jive-connector-compute-digitalocean@0.3.0": "patches/jive-connector-compute-digitalocean@0.3.0.patch"
   },
   "jive": {
     "cicd": {
