@@ -5,9 +5,13 @@ import json
 import os
 import subprocess
 import urllib.request
+import urllib.error
+import collections
 
 host = "https://adventurous-viper-740.convex.cloud"
-key = os.environ.pop("CONVEX_DEPLOY_KEY", "")
+raw_key = os.environ.pop("CONVEX_DEPLOY_KEY", "")
+key = raw_key.strip()
+failures = collections.Counter()
 if key.partition("|")[0] != "prod:adventurous-viper-740":
     raise SystemExit("The existing CI key is not scoped to the expected production deployment.")
 
@@ -35,11 +39,19 @@ opener = urllib.request.build_opener(NoRedirect())
 def post(path, payload):
     body = json.dumps(payload).encode()
     request = urllib.request.Request(host + path, data=body, headers={
-        "Authorization": "Convex " + key, "Content-Type": "application/json",
+        "Authorization": "Convex " + key, "Content-Type": "application/json", "Convex-Client": "npm-1.48.0",
     })
-    with opener.open(request, timeout=12) as response:
-        answer = json.load(response)
+    try:
+        with opener.open(request, timeout=12) as response:
+            answer = json.load(response)
+    except urllib.error.HTTPError as error:
+        failures[path + " http " + str(error.code)] += 1
+        raise
+    except Exception as error:
+        failures[path + " " + type(error).__name__] += 1
+        raise
     if answer.get("status") != "success":
+        failures[path + " refused"] += 1
         raise ValueError("read refused")
     return answer["value"]
 
@@ -108,9 +120,45 @@ for scope, names in tables.items():
                 values[scope, name] = value
         except Exception:
             pass
+def cli(body, component=""):
+    command = ["node", "node_modules/convex/bin/main.js", "run",
+               "--codegen", "disable", "--typecheck", "disable", "--inline-query", body]
+    if component:
+        command.extend(["--component", component])
+    try:
+        result = subprocess.run(command, env={**os.environ, "CONVEX_DEPLOY_KEY": key, "CI": "true"},
+                                capture_output=True, text=True, timeout=26)
+        if result.returncode == 0:
+            return json.loads(result.stdout)
+        text = result.stderr
+        for phrase in ("401 Unauthorized", "403 Forbidden", "404 Not Found", "Component", "not supported", "MissingAccessToken"):
+            if phrase in text:
+                failures["cli " + phrase] += 1
+        failures["cli exit " + str(result.returncode)] += 1
+    except Exception as error:
+        failures["cli " + type(error).__name__] += 1
+    return None
+
+def count_scope_through_cli(scope, names):
+    missing = [name for name in names if values[scope, name] is None]
+    if not missing:
+        return
+    fields = [
+        json.dumps(name) + ": (await ctx.db." + ("system." if name.startswith("_") else "")
+        + "query(" + json.dumps(name) + ").collect()).length"
+        for name in missing
+    ]
+    counts = cli("return {" + ",".join(fields) + "};", scope)
+    if type(counts) is dict:
+        for name, value in counts.items():
+            if name in missing and type(value) is int and value >= 0:
+                values[scope, name] = value
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+    list(executor.map(lambda entry: count_scope_through_cli(*entry), tables.items()))
+
 aggregates = {}
-try:
-    aggregates = inline("""
+aggregate_query = """
         const memberships = await ctx.db.query("organizationMemberships").collect();
         const organizations = await ctx.db.query("organizations").collect();
         const snapshots = await ctx.db.query("organizationSnapshots").collect();
@@ -131,7 +179,12 @@ try:
             connectorPackages: packages.filter(row => row.kind === "connector").length,
             workflowPackagesReady: packages.filter(row => row.kind === "workflow" && row.workflowMetadata?.value.status === "ready").length
         };
-    """)
+    """
+try:
+    try:
+        aggregates = inline(aggregate_query)
+    except Exception:
+        aggregates = cli(aggregate_query)
     if type(aggregates) is not dict or not all(type(value) is int for value in aggregates.values()):
         aggregates = {}
 except Exception:
@@ -144,6 +197,7 @@ receipt = {
     "mountedComponents": sorted(component_ids),
     "counts": {scope or "root": {table: values[scope, table] for table in names} for scope, names in tables.items()},
     "aggregates": aggregates,
+    "diagnostics": dict(failures),
 }
 ciphertext = subprocess.run(
     ["openssl", "cms", "-encrypt", "-binary", "-aes-256-cbc", "-outform", "DER", ".github/inventory-recipient.pem"],
