@@ -222,9 +222,9 @@ be too low. A self-hosted organization is not listed.
   (`convex/model/organizationConnectors.ts`): the registered repositories, the packages Jive made ready on npm, and the
   server's `{ hosting, url }`. GitHub is `notConnected` until its connector is installed here. No credential is in it.
 - `organizations:workflows` answers what is installed on the organization's managed server, read from the server with
-  Jive's team token (`convex/model/organizationWorkflows.ts`): the organization exposes its workforce's
-  `installedWorkflows` as the internal query `workforce:installedWorkflows`. A server with no workforce has none;
-  `unreadable` is a self-hosted server, one that doesn't answer, or a workforce that doesn't expose it.
+  Jive's team token (`convex/model/organizationWorkflows.ts`): the internal query `workflows:installedWorkflows` that
+  jive-abstract-organization's `workflowFunctions` makes. A server that exports no workflow functions has none;
+  `unreadable` is a self-hosted server, one that doesn't answer, or one whose workflow functions don't include it.
 - `organizations:billing` answers the hosting and, to an owner, a managed server's usage this month by label, with its
   projected cost (`convex/model/organizationBilling.ts`): use so far carried to the month's end at the prices in
   `convex/model/convexPrices.ts`, which names their source and the day they were read. Included amounts are the team's,

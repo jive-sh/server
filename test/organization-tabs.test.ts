@@ -235,14 +235,14 @@ describe("workflows", () => {
     return { answer: await t.action(api.organizations.workflows, { sessionToken: "member", name: "org-a" }), requests };
   };
 
-  test("a server with no workforce has none, and only its functions are listed", async () => {
-    const { answer, requests } = await read([{ identifier: "workforce.js:register" }, { functionType: "HttpAction" }]);
+  test("a server with no workflow functions has none, and only its functions are listed", async () => {
+    const { answer, requests } = await read([{ identifier: "workflows.js:register" }, { functionType: "HttpAction" }]);
     expect(answer).toEqual({ status: "read", workflows: [] });
     expect(requests).toEqual([{ url: `${SERVER}/api/query`, query: "_system/cli/modules:apiSpec", authorization: `Convex ${TEAM_TOKEN}` }]);
   });
 
   test("the installed workflows are answered by name, one not registered yet with no tasks", async () => {
-    const { answer } = await read([{ identifier: "workforce.js:installedWorkflows" }, { identifier: "workforce.js:take" }], [
+    const { answer } = await read([{ identifier: "workflows.js:installedWorkflows" }, { identifier: "workflows.js:take" }], [
       { name: "refine", usesAgents: true, registered: { version: 2, queued: 4, inSteps: 1, ends: [{ end: "Done", tasks: 9 }], budgets: {} } },
       { name: "check", usesAgents: false, registered: null },
     ]);
@@ -252,9 +252,9 @@ describe("workflows", () => {
     ] });
   });
 
-  test("a workforce that doesn't say what it runs, or answers in another shape, is unreadable, never empty", async () => {
-    expect((await read([{ identifier: "workforce.js:take" }])).answer).toEqual({ status: "unreadable" });
-    expect((await read([{ identifier: "workforce.js:installedWorkflows" }], [{ title: "refine" }])).answer).toEqual({ status: "unreadable" });
+  test("workflow functions that don't say what they run, or answer in another shape, are unreadable, never empty", async () => {
+    expect((await read([{ identifier: "workflows.js:take" }])).answer).toEqual({ status: "unreadable" });
+    expect((await read([{ identifier: "workflows.js:installedWorkflows" }], [{ title: "refine" }])).answer).toEqual({ status: "unreadable" });
     expect((await read("not a list")).answer).toEqual({ status: "unreadable" });
   });
 

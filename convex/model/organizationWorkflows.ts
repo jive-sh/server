@@ -2,9 +2,9 @@ import { v, type Infer } from "convex/values";
 import { Effect, Result, Schema } from "effect";
 
 /**
- * The workflows installed on an organization's managed server, read from the server itself: its workforce's
- * `installedWorkflows` (jive-abstract-agentic-workforce), which the organization exposes as the internal query
- * `workforce:installedWorkflows`. A server that runs no workforce has none. Only queries are run, so nothing is written.
+ * The workflows installed on an organization's managed server, read from the server itself: the internal query
+ * `workflows:installedWorkflows`, which jive-abstract-organization's `workflowFunctions` makes and an organization exports
+ * from `src/convex/workflows.ts`. A server that exports no workflow functions has none. Only queries are run, so nothing is written.
  */
 
 export const organizationWorkflows = v.union(
@@ -24,11 +24,11 @@ export const organizationWorkflows = v.union(
 );
 
 const FUNCTIONS = "_system/cli/modules:apiSpec";
-const INSTALLED = "workforce:installedWorkflows";
-/** What every workforce's workers call, so its presence shows a workforce whatever else the organization exposes. */
-const TAKE = "workforce:take";
+const INSTALLED = "workflows:installedWorkflows";
+/** What every organization's workers take tasks through, so its presence shows workflow functions whatever else the organization exposes. */
+const TAKE = "workflows:take";
 
-/** An HTTP action has no identifier. A module is named with its file's extension: `workforce.js:take`. */
+/** An HTTP action has no identifier. A module is named with its file's extension: `workflows.js:take`. */
 const Functions = Schema.Array(Schema.Struct({ identifier: Schema.optionalKey(Schema.String) }));
 const Installed = Schema.Array(Schema.Struct({
   name: Schema.String,

@@ -220,7 +220,7 @@ beforeAll(async () => {
         if (request.headers.get("authorization") !== `Convex ${CONVEX_TEAM_TOKEN}`) return new Response("unauthorized", { status: 401 });
         const { path } = await request.json() as { path: string };
         return Response.json({ status: "success", value: path === "_system/cli/modules:apiSpec"
-          ? [{ identifier: "workforce.js:installedWorkflows" }]
+          ? [{ identifier: "workflows.js:installedWorkflows" }]
           : [{ name: "refine", registered: { version: 1, queued: 2, inSteps: 1, ends: [{ end: "Done", tasks: 3 }] } }] });
       }
       const team = TEAM_OF_TOKEN.get((request.headers.get("authorization") ?? "").replace(/^Bearer /, ""));
