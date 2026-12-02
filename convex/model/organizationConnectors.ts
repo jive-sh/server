@@ -111,17 +111,15 @@ async function readMount(ctx: QueryCtx, mount: Mount, organization: string) {
   const { connection } = installedConnectors[mount];
   const [types, attached] = await Promise.all([
     ctx.runQuery(connection.types, {}),
-    ctx.runQuery(connection.ofOrganization, { organization }),
+    ctx.runQuery(connection.forOrganization, { organization }),
   ]);
-  const connections = [];
-  if (attached.status === "connected") {
-    const status = await ctx.runQuery(connection.status, { organization, connection: attached.connection });
-    if (status.status === "connected") connections.push({
-      id: status.account.id,
-      connection: { connectionId: mount + ":" + attached.connection, accountName: status.account.name, resources: [] } satisfies Connection,
-    });
-  }
-  return { types, connections };
+  return {
+    types,
+    connections: attached.map(({ connection: id, account }) => ({
+      id: account.id,
+      connection: { connectionId: mount + ":" + id, accountName: account.name, resources: [] } satisfies Connection,
+    })),
+  };
 }
 
 /** The new view groups the mounted connectors by their own declared providers, including declared categories with no mount. */

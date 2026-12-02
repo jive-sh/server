@@ -55,16 +55,14 @@ async function fixture(provider = "git-host", npm = false) {
       "./_generated/api.js": () => Promise.resolve({}),
       "./connection.ts": async () => ({
         types: queryGeneric({ args: {}, handler: () => [{ provider, type, permissions: ["read"] }] }),
-        ofOrganization: queryGeneric({
+        forOrganization: queryGeneric({
           args: orgArg,
           handler: (_ctx, { organization }) => {
             requestedOrganizations.add(organization);
-            return account !== null && organization === result.organization ? { status: "connected", connection: mount + "-connection" } : { status: "missing" };
+            return account !== null && organization === result.organization
+              ? [{ connection: mount + "-connection", account: { name: account, id: "one-account" }, expiresAt: null }]
+              : [];
           },
-        }),
-        status: queryGeneric({
-          args: { ...orgArg, connection: v.string() },
-          handler: () => ({ status: "connected", account: { name: account, id: "one-account" }, expiresAt: null }),
         }),
       }),
       "./resource.ts": async () => ({

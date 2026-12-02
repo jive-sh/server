@@ -236,7 +236,8 @@ be too low. A self-hosted organization is not listed.
 `organizations:connectorGroups({ sessionToken, name })` returns the organization’s connector categories,
 the installed systems in each, and the accounts and recorded resources under each connection. Only members
 read it. `canConnect` reports whether the member is an owner. Each installed connector reports its connect
-hosts and resource types, and each connector returns a connections array with opaque connection IDs. An empty array makes the system
+hosts and resource types, and each connector returns its account listing with opaque connection IDs.
+A singleton connection can reuse its row ID when its account is replaced. An empty array makes the system
 available for the picker without creating a connection. The categories refresh from npm hourly, including
 abstracts with no installed system. A legacy npm registration without a recorded account name returns null
 for the name.
