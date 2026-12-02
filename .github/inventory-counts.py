@@ -154,8 +154,29 @@ def count_scope_through_cli(scope, names):
             if name in missing and type(value) is int and value >= 0:
                 values[scope, name] = value
 
-with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
-    list(executor.map(lambda entry: count_scope_through_cli(*entry), tables.items()))
+try:
+    observed = subprocess.run(["bun", ".github/inventory-socket.ts"],
+        input=json.dumps(tables), capture_output=True, text=True, timeout=105,
+        env={**os.environ, "CONVEX_DEPLOY_KEY": key})
+    if observed.returncode != 0:
+        failures["socket exit " + str(observed.returncode)] += 1
+    else:
+        socket = json.loads(observed.stdout)
+        for diagnostic, count in socket["diagnostics"].items():
+            failures[diagnostic] += count
+        for namespace, counts in socket["counts"].items():
+            scope = "" if namespace == "root" else namespace
+            for name, count in counts.items():
+                if type(count) is int and count >= 0:
+                    tables.setdefault(scope, [])
+                    if name not in tables[scope]:
+                        tables[scope].append(name)
+                    values[scope, name] = count
+except Exception as error:
+    failures["socket " + type(error).__name__] += 1
+if not any(value is not None for value in values.values()):
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        list(executor.map(lambda entry: count_scope_through_cli(*entry), tables.items()))
 
 aggregates = {}
 aggregate_query = """

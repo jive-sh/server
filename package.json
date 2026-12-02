@@ -58,7 +58,8 @@
       "runsOnPullRequests": true,
       "runsOn": "ubuntu-latest",
       "requiredSecrets": [
-        "CONVEX_DEPLOY_KEY"
+        "CONVEX_DEPLOY_KEY",
+        "CONVEX_TEAM_ACCESS_TOKEN"
       ]
     },
     "backend-convex": {
