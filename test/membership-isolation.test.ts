@@ -224,6 +224,105 @@ test("revocation during person provisioning withholds returned credentials", asy
   } finally { release(); provider.mockRestore(); }
 });
 
+test("organization deployment keys add environment scopes only for the bound owner's shared deploy job", async () => {
+  const { t, token, a } = await fixture();
+  const pipelineToken = "fixture-pipeline-session";
+  const pipelineHash = await sha256Hex(pipelineToken);
+  const url = "https://org-a.convex.cloud";
+  const server = { hosting: "managed" as const, team: 1, url };
+  const githubOwner = { id: "42", login: "repo-owner" };
+  const { repositoryId, pipelineId, job } = await t.run(async ctx => {
+    const repository = (await ctx.db.query("codeRepositories").unique())!;
+    await ctx.db.patch(repository._id, { repositoryOwnerId: githubOwner.id });
+    await ctx.db.insert("resourceImplementations", {
+      organizationId: a, kind: "convex-deployment", implementation: "jive-connector-backend-host-convex",
+    });
+    const job = { ref: "refs/heads/main", refProtected: false, eventName: "push" as const, jobWorkflowRef: SHARED_PIPELINE_WORKFLOW_REF };
+    const pipelineId = await ctx.db.insert("pipelineSessions", {
+      tokenHash: pipelineHash, codeRepositoryId: repository._id, repository: { owner: repository.owner, name: repository.name },
+      environment: "production", workflowFile: "pipeline.yml", job, createdAt: Date.now(), expiresAt: Date.now() + 60_000,
+    });
+    return { repositoryId: repository._id, pipelineId, job };
+  });
+  const bound = { ...server, codeRepositoryId: repositoryId };
+  const params = { kind: "convex-deployment", instance: { name: "org-a" } };
+  const provision = () => t.action(api.provision.default, { ...params, sessionToken: pipelineToken });
+  const minted: { name: string; expiresAt: number; allowedActions: string[] }[] = [];
+  const baseActions = [
+    "deployment:deploy", "deployment:functions:runInternalQueries",
+    "deployment:functions:runInternalMutations", "deployment:functions:runInternalActions",
+  ];
+  const management = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      if (request.method === "POST" && path === "/deployments/d-org-a/create_deploy_key") {
+        minted.push(await request.json() as typeof minted[number]);
+        return Response.json({ deployKey: "fixture-deploy-key" });
+      }
+      if (request.method !== "GET") return new Response(null, { status: 405 });
+      switch (path) {
+        case "/teams/1/projects/org-a":
+          return Response.json({ id: 1, slug: "org-a" });
+        case "/teams/1/projects/jive-server":
+          return Response.json({ id: 2, slug: "jive-server" });
+        case "/projects/1/list_deployments":
+          return Response.json([{ name: "d-org-a", deploymentUrl: url, deploymentType: "prod", kind: "cloud" }]);
+        case "/projects/2/list_deployments":
+          return Response.json([{ name: "d-main", deploymentUrl: "https://main.convex.cloud", deploymentType: "prod", kind: "cloud" }]);
+        default:
+          return new Response(null, { status: 404 });
+      }
+    },
+  });
+  const env = {
+    CONVEX_TEAM_ID: "1",
+    CONVEX_TEAM_ACCESS_TOKEN: "fixture-token",
+    CONVEX_MANAGEMENT_API_URL: management.url.origin,
+  };
+  const previous = Object.entries(env).map(([name]) => [name, process.env[name]] as const);
+  Object.assign(process.env, env);
+  try {
+    await t.run(ctx => ctx.db.patch(a, { convexServer: server, githubOwner }));
+    expect(await provision()).toMatchObject({ status: "ready" });
+    expect(minted.at(-1)?.allowedActions).toEqual(baseActions);
+    expect(await t.run(async ctx => (await ctx.db.get(a))?.convexServer?.codeRepositoryId)).toBe(repositoryId);
+
+    const before = Date.now();
+    expect(await provision()).toMatchObject({ status: "ready", outputs: { url, deployKey: "fixture-deploy-key" } });
+    expect(minted.at(-1)?.allowedActions).toEqual([...baseActions, "deployment:env:view", "deployment:env:write"]);
+    expect(minted.at(-1)!.expiresAt).toBeGreaterThanOrEqual(before + 3_600_000);
+    expect(minted.at(-1)!.expiresAt).toBeLessThanOrEqual(Date.now() + 3_600_000);
+
+    expect(await t.action(api.provision.default, {
+      ...params, sessionToken: token, pipeline: { repository: { owner: "repo-owner", name: "a" } },
+    })).toMatchObject({ status: "ready" });
+    expect(minted.at(-1)?.allowedActions).toEqual(baseActions);
+
+    for (const owner of [{ ...githubOwner, id: "43" }, undefined]) {
+      await t.run(ctx => ctx.db.patch(a, { githubOwner: owner }));
+      expect(await provision()).toMatchObject({ status: "ready" });
+      expect(minted.at(-1)?.allowedActions).toEqual(baseActions);
+    }
+
+    await t.run(ctx => ctx.db.patch(a, { githubOwner, convexServer: { ...bound, url: "https://other.convex.cloud" } }));
+    expect(await provision()).toMatchObject({ status: "refused", reason: expect.stringContaining("production deployment is the one recorded") });
+    await t.run(async ctx => {
+      await ctx.db.patch(a, { convexServer: bound });
+      await ctx.db.patch(pipelineId, { job: { ...job, jobWorkflowRef: "repo-owner/a/.github/workflows/pipeline.yml@refs/heads/main" } });
+    });
+    expect(await provision()).toMatchObject({ status: "refused", reason: expect.stringContaining("shared pipeline") });
+    expect(minted).toHaveLength(5);
+  } finally {
+    management.stop(true);
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
 test("CI query is scoped to immutable registered repository identity and its own name, and writes no state", async () => {
   const { t } = await fixture();
   const query = makeFunctionReference<"query", { name: string }, string | null>("organizationBuildPlan:authenticatedUrl");
@@ -237,5 +336,46 @@ test("CI query is scoped to immutable registered repository identity and its own
   for (const changed of [{ repository_id: "foreign" }, { repository_owner_id: "foreign" }, { issuer: "https://foreign.example" }, { job_workflow_ref: "foreign" }, { ref: "refs/heads/other" }, { event_name: "pull_request" }, { runner_environment: "self-hosted" }]) {
     expect(await t.withIdentity({ ...identity, ...changed }).query(query, { name: "org-a" })).toBeNull();
   }
+  expect(await state()).toEqual(before);
+});
+
+test("CI query answers a repository no row registers through the organization bound to its GitHub owner, and no other organization", async () => {
+  const t = convexTest(schema, modules);
+  const query = makeFunctionReference<"query", { name: string }, string | null>("organizationBuildPlan:authenticatedUrl");
+  const connections = makeFunctionReference<"query", { name: string }>("organizationBuildPlan:authenticatedConnections");
+  await t.run(async ctx => {
+    const jive = await ctx.db.insert("organizations", { name: "jive-sh", seeded: true, githubOwner: { id: "214628231", login: "jive-sh" }, convexServer: { hosting: "selfHosted", url: "https://jive-sh.example" } });
+    await ctx.db.insert("organizations", { name: "open-empires", seeded: true, githubOwner: { id: "262308468", login: "open-empires" }, convexServer: { hosting: "selfHosted", url: "https://open-empires.example" } });
+    const registeredElsewhere = await ctx.db.insert("organizations", { name: "org-a", seeded: true, convexServer: { hosting: "selfHosted", url: "https://a.example" } });
+    // A repository of jive-sh's GitHub owner that a row registers to another organization: the row decides.
+    await ctx.db.insert("codeRepositories", { organizationId: registeredElsewhere, repositoryId: "registered-elsewhere", repositoryOwnerId: "214628231", owner: "jive-sh", name: "registered-elsewhere" });
+    return jive;
+  });
+  const docs = { issuer: "https://token.actions.githubusercontent.com", subject: "build", repository_id: "docs-id", repository_owner_id: "214628231", repository: "jive-sh/docs", workflow_ref: "jive-sh/docs/.github/workflows/pipeline.yml@refs/heads/main", job_workflow_ref: SHARED_PIPELINE_WORKFLOW_REF, ref: "refs/heads/main", event_name: "push", runner_environment: "github-hosted", ref_protected: "false" };
+  const state = () => t.run(async ctx => ({ organizations: await ctx.db.query("organizations").collect(), repositories: await ctx.db.query("codeRepositories").collect(), sessions: await ctx.db.query("pipelineSessions").collect() }));
+  const before = await state();
+
+  for (const event_name of ["push", "workflow_dispatch"]) {
+    expect(await t.withIdentity({ ...docs, event_name }).query(query, { name: "jive-sh" })).toBe("https://jive-sh.example");
+  }
+  // Another organization's name, and a repository of another organization's owner asking for jive-sh.
+  expect(await t.withIdentity(docs).query(query, { name: "open-empires" })).toBeNull();
+  expect(await t.withIdentity({ ...docs, repository_id: "oe-id", repository_owner_id: "262308468", repository: "open-empires/site", workflow_ref: "open-empires/site/.github/workflows/pipeline.yml@refs/heads/main" }).query(query, { name: "jive-sh" })).toBeNull();
+  expect(await t.withIdentity({ ...docs, repository_owner_id: "no-organization-binds-this" }).query(query, { name: "jive-sh" })).toBeNull();
+  // A registered repository is its row's organization's, even when the owner is bound to another.
+  const registered = { ...docs, repository_id: "registered-elsewhere", repository: "jive-sh/registered-elsewhere", workflow_ref: "jive-sh/registered-elsewhere/.github/workflows/pipeline.yml@refs/heads/main" };
+  expect(await t.withIdentity(registered).query(query, { name: "org-a" })).toBe("https://a.example");
+  expect(await t.withIdentity(registered).query(query, { name: "jive-sh" })).toBeNull();
+  // Every check a registered repository's job passes still holds for one its owner's binding finds.
+  for (const changed of [
+    { issuer: "https://foreign.example" }, { job_workflow_ref: SHARED_PIPELINE_WORKFLOW_REF.replace("main", "other") }, { job_workflow_ref: "jive-sh/docs/.github/workflows/pipeline.yml@refs/heads/main" },
+    { workflow_ref: "jive-sh/docs/.github/workflows/other.yml@refs/heads/main" }, { ref: "refs/heads/other" }, { ref: "refs/pull/1/merge" },
+    { event_name: "pull_request" }, { event_name: "pull_request_target" }, { runner_environment: "self-hosted" },
+  ]) {
+    expect(await t.withIdentity({ ...docs, ...changed }).query(query, { name: "jive-sh" })).toBeNull();
+  }
+  // The connection catalog still answers only a registered repository's deploy job.
+  expect(await t.withIdentity({ ...docs, environment: "Production" }).query(connections, { name: "jive-sh" })).toBeNull();
+  // Reading registers nothing: the repository gets its row only when its deploy job signs in.
   expect(await state()).toEqual(before);
 });

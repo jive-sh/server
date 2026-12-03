@@ -35,6 +35,7 @@ test("worker grants require a live owner session, its linked machine signature, 
   t.registerComponent("accountKeys", accountKeysSchema, {
     "../convex/components/accountKeys/_generated/server.ts": () => import("../convex/components/accountKeys/_generated/server"),
     "../convex/components/accountKeys/workerSigningKeys.ts": () => import("../convex/components/accountKeys/workerSigningKeys"),
+    "../convex/components/accountKeys/accessTokenSigningKey.ts": () => import("../convex/components/accountKeys/accessTokenSigningKey"),
     "../convex/components/accountKeys/fixture.ts": async () => fixtureModule,
   });
   const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);

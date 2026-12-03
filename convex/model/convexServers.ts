@@ -94,5 +94,7 @@ export async function mintableDeployment(input: { readonly organizationName: str
 }
 
 /** A deploy key for that deployment, minted for one deploy and expiring after an hour; none is stored. */
-export const mintDeployKey = (input: { readonly deployment: ConvexCloudDeployment; readonly keyName: string }): Promise<string> =>
-  createDeployKey(jiveTeamApi(), { deployment: input.deployment, name: input.keyName, now: Date.now() });
+export const mintDeployKey = (input: { readonly deployment: ConvexCloudDeployment; readonly keyName: string; readonly mayManageEnvironment: boolean }): Promise<string> =>
+  createDeployKey(jiveTeamApi(), {
+    deployment: input.deployment, name: input.keyName, now: Date.now(), mayManageEnvironment: input.mayManageEnvironment,
+  });

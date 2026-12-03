@@ -39,8 +39,8 @@ export async function convex(args: ReadonlyArray<string>) {
  * variable is set. Throws unless that is an anonymous backend on this machine, so a test writes its keys and rows
  * nowhere else.
  */
-export function localDeploymentUrl(): string {
-  const envLocal = readFileSync(resolve(SERVER_DIR, ".env.local"), "utf8");
+export function localDeploymentUrl(directory: string = SERVER_DIR): string {
+  const envLocal = readFileSync(resolve(directory, ".env.local"), "utf8");
   const deployment = envLocal.match(/^CONVEX_DEPLOYMENT=(.*)$/m)?.[1]?.trim() ?? "(none)";
   const url = envLocal.match(/^CONVEX_URL=(.*)$/m)?.[1]?.trim() ?? "(none)";
   if (!deployment.startsWith("anonymous:") || !url.startsWith("http://127.0.0.1:")) {
@@ -50,9 +50,9 @@ export function localDeploymentUrl(): string {
 }
 
 /** The local deployment's HTTP actions origin (`CONVEX_SITE_URL`), on this machine only, as `localDeploymentUrl` checks. */
-export function localSiteUrl(): string {
-  localDeploymentUrl();
-  const envLocal = readFileSync(resolve(SERVER_DIR, ".env.local"), "utf8");
+export function localSiteUrl(directory: string = SERVER_DIR): string {
+  localDeploymentUrl(directory);
+  const envLocal = readFileSync(resolve(directory, ".env.local"), "utf8");
   const url = envLocal.match(/^CONVEX_SITE_URL=(.*)$/m)?.[1]?.trim() ?? "(none)";
   if (!url.startsWith("http://127.0.0.1:")) throw new Error(`refusing HTTP actions at ${url}: not on this machine`);
   return url;
@@ -86,10 +86,10 @@ export interface DevServer {
   stop(): Promise<void>;
 }
 
-/** `convex dev` pushes the functions and keeps the local backend up for HTTP calls until `stop`. */
-export async function startDevServer(): Promise<DevServer> {
+/** `convex dev` pushes the Convex project in `directory` and keeps its local backend up for HTTP calls until `stop`. */
+export async function startDevServer(directory: string = SERVER_DIR): Promise<DevServer> {
   const devServer = Bun.spawn(["bunx", "convex", "dev", "--tail-logs", "disable", "--typecheck", "disable"], {
-    cwd: SERVER_DIR, env: LOCAL_ENV, stdout: "ignore", stderr: "pipe",
+    cwd: directory, env: LOCAL_ENV, stdout: "ignore", stderr: "pipe",
   });
   const decoder = new TextDecoder();
   let printed = "";
@@ -119,5 +119,5 @@ export async function startDevServer(): Promise<DevServer> {
     await stop();
     throw cause;
   }
-  return { url: localDeploymentUrl(), stop };
+  return { url: localDeploymentUrl(directory), stop };
 }

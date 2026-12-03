@@ -119,11 +119,17 @@ http.route({
   }),
 });
 
+/**
+ * `GET /.well-known/jwks.json`: jive-sh's worker key, as before, and Jive's access token key, which an organization's own
+ * server trusts for the tokens `organizations:accessToken` signs. Each appears once it exists.
+ */
 http.route({
   path: "/.well-known/jwks.json",
   method: "GET",
   handler: httpAction(async (ctx) => {
-    const keys = await ctx.runQuery(makeFunctionReference<"query">("organizations:workerPublicKeys"), {});
+    const workerKeys = await ctx.runQuery(makeFunctionReference<"query">("organizations:workerPublicKeys"), {});
+    const accessTokenKey = await ctx.runQuery(components.accountKeys.accessTokenSigningKey.active, {});
+    const keys = accessTokenKey === null ? workerKeys : [...workerKeys, accessTokenKey.publicKey];
     return Response.json({ keys }, { headers: { "cache-control": "no-store" } });
   }),
 });

@@ -19,6 +19,7 @@ import { initializeOwnerMembership, membershipOf, NOT_A_MEMBER, organizationsFor
 import { workerGrantAuthority } from "./model/workerGrants";
 import { parseConnectionKey } from "./model/sealing";
 import { signWorkerToken } from "./model/workerSigningKey";
+import { signOrganizationAccessToken } from "./model/organizationAccessToken";
 import { workflowCatalog as workflowCatalogAnswer } from "./model/workflowCatalog";
 
 const workerGrantArgs = {
@@ -74,6 +75,52 @@ export const workerToken = action({
       || result.success.expiresAt > latest.sessionExpiresAt
       || latestKey?.keyId !== activeKey.keyId || latestKey.sealed !== activeKey.sealed) throw refused();
     return { deployment: authority.deployment, ...result.success };
+  },
+});
+
+const accessTokenArgs = { sessionToken: v.string(), organization: v.string() };
+const accessTokenAuthorityAnswer = v.object({
+  organizationId: v.id("organizations"), account: v.id("accounts"),
+  role: v.union(v.literal("owner"), v.literal("member")), sessionExpiresAt: v.number(),
+});
+
+/** The caller's live session and their membership in the organization now; refuses as `memberOf` does. */
+export const accessTokenAuthority = internalQuery({
+  args: accessTokenArgs,
+  returns: accessTokenAuthorityAnswer,
+  handler: async (ctx, { sessionToken, organization: name }) => {
+    const session = await resolveSession(ctx.db, sessionToken);
+    if (session === null) throw new ConvexError(NOT_SIGNED_IN);
+    const { account, organization, role } = await memberOf(ctx.db, { session, name });
+    return { organizationId: organization._id, account: account._id, role, sessionExpiresAt: session.expiresAt };
+  },
+});
+
+/**
+ * A token for the organization's own Convex server (`model/organizationAccessToken.ts`), for a member with a live session:
+ * it names their account, the organization and their role now, and lasts ten minutes or until the session ends, if sooner.
+ * It is signed with Jive's one access token key, created on the first request by a member, never with a worker key.
+ * The membership and key are read again after signing, so a removal, role change or new key meanwhile refuses.
+ */
+export const accessToken = action({
+  args: accessTokenArgs,
+  returns: v.object({ token: v.string(), expiresAt: v.number() }),
+  handler: async (ctx, input): Promise<{ token: string; expiresAt: number }> => {
+    const unavailable = () => new ConvexError("This organization's server can't be reached with Jive yet.");
+    const authority: Infer<typeof accessTokenAuthorityAnswer> = await ctx.runQuery(internal.organizations.accessTokenAuthority, input);
+    const signingKey = await ctx.runAction(components.accountKeys.accessTokenSigningKey.ensure, {}).catch(() => null);
+    if (signingKey === null) throw unavailable();
+    const result = await Effect.runPromise(Effect.result(Effect.gen(function* () {
+      const sealingKey = yield* parseConnectionKey(process.env.CONNECTION_KEY);
+      return yield* signOrganizationAccessToken({ ...authority, signingKey, sealingKey, organization: input.organization, now: Date.now() });
+    })));
+    if (result._tag === "Failure") throw unavailable();
+    const latest: Infer<typeof accessTokenAuthorityAnswer> = await ctx.runQuery(internal.organizations.accessTokenAuthority, input);
+    const latestKey = await ctx.runQuery(components.accountKeys.accessTokenSigningKey.active, {});
+    if (latest.account !== authority.account || latest.organizationId !== authority.organizationId || latest.role !== authority.role
+      || result.success.expiresAt > latest.sessionExpiresAt
+      || latestKey?.keyId !== signingKey.keyId || latestKey.sealed !== signingKey.sealed) throw unavailable();
+    return result.success;
   },
 });
 
@@ -138,7 +185,7 @@ export const create = action({
 });
 
 const deployTargetAnswer = v.union(
-  v.object({ status: v.literal("allowed"), convexServer }),
+  v.object({ status: v.literal("allowed"), convexServer, mayManageEnvironment: v.boolean() }),
   v.object({ status: v.literal("refused"), reason: v.string() }),
 );
 
@@ -178,7 +225,7 @@ export const bindConvexServer = internalMutation({
     if (decided.status === "refused") return decided;
     const server = { ...decided.convexServer, codeRepositoryId: target.codeRepositoryId };
     if (decided.convexServer.codeRepositoryId === undefined) await ctx.db.patch(target.organizationId, { convexServer: server });
-    return { status: "allowed" as const, convexServer: server };
+    return { ...decided, convexServer: server };
   },
 });
 

@@ -1,0 +1,8 @@
+{
+  "name": "organization-server-stub",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "convex": "^1.48.0"
+  }
+}

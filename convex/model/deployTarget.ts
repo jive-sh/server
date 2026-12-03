@@ -4,7 +4,7 @@ import { REGISTRATIONS } from "./registrations";
 import type { ConvexServer } from "./convexServers";
 
 export type DeployTarget =
-  | { readonly status: "allowed"; readonly convexServer: ConvexServer }
+  | { readonly status: "allowed"; readonly convexServer: ConvexServer; readonly mayManageEnvironment: boolean }
   | { readonly status: "refused"; readonly reason: string };
 
 /**
@@ -38,5 +38,9 @@ export function deployTargetOf(input: {
   if (bound !== undefined && bound !== repository._id) {
     return refused(`the Convex server of ${organization.name} is deployed by ${boundRepository === null ? "another repository" : `${boundRepository.owner}/${boundRepository.name}`}, which it is bound to`);
   }
-  return { status: "allowed", convexServer: organization.convexServer };
+  return {
+    status: "allowed",
+    convexServer: organization.convexServer,
+    mayManageEnvironment: bound === repository._id && organization.githubOwner?.id === repository.repositoryOwnerId,
+  };
 }

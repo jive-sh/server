@@ -20,7 +20,8 @@ const refused = (reason: string): ProvisionResult => ({ status: "refused", reaso
  * 3. for a managed server, the deployment is the organization's own, in Jive's team, and not this server's;
  * 4. then the server is bound to the repository, deciding 2 again in the same mutation;
  * 5. then the key is minted.
- * Only the first half of 1 differs between a deploy job and a person: 2 to 5 run the same for both.
+ * Only a deploy job for an already-bound repository whose immutable owner matches the organization's GitHub owner
+ * gets environment access. The binding and owner match must hold before deployment verification and again after it.
  *
  * `ready` carries the outputs its deploy job pushes with, as strings: `{ hosting: "managed", url, deployKey }`, the key
  * minted for this call and expiring after an hour, or `{ hosting: "selfHosted", url, adminKey }`, for a deploy job only:
@@ -64,9 +65,13 @@ export const convexDeploymentOrganization: ResourceImplementation = {
       step = "bind it to this repository";
       const bound = await bind();
       if (bound.status === "refused") return refused(bound.reason);
+      const mayManageEnvironment = ProvisionActor.$is("Pipeline")(caller.actor) &&
+        decided.mayManageEnvironment && bound.mayManageEnvironment &&
+        bound.convexServer.hosting === "managed" && bound.convexServer.team === server.team &&
+        bound.convexServer.url === mintable.deployment.deploymentUrl;
       step = "mint its deploy key";
       const deployKey = await mintDeployKey({
-        deployment: mintable.deployment, keyName: `jive-${caller.repository.owner}-${caller.repository.name}-${ProvisionActor.$match(caller.actor, { Pipeline: () => "", Person: () => "person-" })}${Date.now()}`,
+        deployment: mintable.deployment, mayManageEnvironment, keyName: `jive-${caller.repository.owner}-${caller.repository.name}-${ProvisionActor.$match(caller.actor, { Pipeline: () => "", Person: () => "person-" })}${Date.now()}`,
       });
       return ready({ hosting: server.hosting, url: server.url, deployKey });
     } catch {

@@ -794,6 +794,12 @@ export declare const api: {
     >;
   };
   organizations: {
+    accessToken: FunctionReference<
+      "action",
+      "public",
+      { organization: string; sessionToken: string },
+      { expiresAt: number; token: string }
+    >;
     billing: FunctionReference<
       "action",
       "public",
@@ -1857,6 +1863,17 @@ export declare const internal: {
     >;
   };
   organizations: {
+    accessTokenAuthority: FunctionReference<
+      "query",
+      "internal",
+      { organization: string; sessionToken: string },
+      {
+        account: Id<"accounts">;
+        organizationId: Id<"organizations">;
+        role: "owner" | "member";
+        sessionExpiresAt: number;
+      }
+    >;
     bindConvexServer: FunctionReference<
       "mutation",
       "internal",
@@ -1878,6 +1895,7 @@ export declare const internal: {
                 hosting: "selfHosted";
                 url: string;
               };
+          mayManageEnvironment: boolean;
           status: "allowed";
         }
       | { reason: string; status: "refused" }
@@ -1937,6 +1955,7 @@ export declare const internal: {
                 hosting: "selfHosted";
                 url: string;
               };
+          mayManageEnvironment: boolean;
           status: "allowed";
         }
       | { reason: string; status: "refused" }

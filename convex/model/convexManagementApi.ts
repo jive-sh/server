@@ -145,12 +145,18 @@ export async function createProductionDeployment(api: ManagementApi, input: {
 }
 
 /** A deploy key for one deployment, expiring on its own after `DEPLOY_KEY_LIFETIME_MS`. */
-export async function createDeployKey(api: ManagementApi, input: { readonly deployment: ConvexCloudDeployment; readonly name: string; readonly now: number }): Promise<string> {
+export async function createDeployKey(api: ManagementApi, input: { readonly deployment: ConvexCloudDeployment; readonly name: string; readonly now: number; readonly mayManageEnvironment: boolean }): Promise<string> {
   const purpose = `create deploy key "${input.name}" for ${input.deployment.name}`;
   const answer = await request(api, {
     method: "POST",
     path: `/deployments/${input.deployment.name}/create_deploy_key`,
-    body: { name: input.name, expiresAt: input.now + DEPLOY_KEY_LIFETIME_MS, allowedActions: DEPLOY_KEY_ACTIONS },
+    body: {
+      name: input.name,
+      expiresAt: input.now + DEPLOY_KEY_LIFETIME_MS,
+      allowedActions: input.mayManageEnvironment
+        ? [...DEPLOY_KEY_ACTIONS, "deployment:env:view", "deployment:env:write"]
+        : DEPLOY_KEY_ACTIONS,
+    },
     purpose,
   });
   if (answer.status === 404) throw new Error(`Convex has no deployment ${input.deployment.name}`);

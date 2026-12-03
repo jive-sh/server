@@ -21,6 +21,46 @@ import { anyApi, componentsGeneric } from "convex/server";
  * ```
  */
 export const api: {
+  accessTokenSigningKey: {
+    active: FunctionReference<
+      "query",
+      "public",
+      {},
+      null | {
+        keyId: string;
+        keyVersion: number;
+        publicKey: {
+          alg: "ES256";
+          crv: "P-256";
+          kid: string;
+          kty: "EC";
+          use: "sig";
+          x: string;
+          y: string;
+        };
+        sealed: string;
+      }
+    >;
+    ensure: FunctionReference<
+      "action",
+      "public",
+      {},
+      {
+        keyId: string;
+        keyVersion: number;
+        publicKey: {
+          alg: "ES256";
+          crv: "P-256";
+          kid: string;
+          kty: "EC";
+          use: "sig";
+          x: string;
+          y: string;
+        };
+        sealed: string;
+      }
+    >;
+  };
   convexServer: {
     credential: FunctionReference<
       "action",
@@ -128,21 +168,7 @@ export const api: {
       "query",
       "public",
       { organizationId: string },
-      null | {
-        keyId: string;
-        keyVersion: number;
-        organization: string;
-        publicKey: {
-          alg: "ES256";
-          crv: "P-256";
-          kid: string;
-          kty: "EC";
-          use: "sig";
-          x: string;
-          y: string;
-        };
-        sealed: string;
-      }
+      any
     >;
   };
 } = anyApi as any;
@@ -156,6 +182,40 @@ export const api: {
  * ```
  */
 export const internal: {
+  accessTokenSigningKey: {
+    store: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        keyId: string;
+        keyVersion: number;
+        publicKey: {
+          alg: "ES256";
+          crv: "P-256";
+          kid: string;
+          kty: "EC";
+          use: "sig";
+          x: string;
+          y: string;
+        };
+        sealed: string;
+      },
+      {
+        keyId: string;
+        keyVersion: number;
+        publicKey: {
+          alg: "ES256";
+          crv: "P-256";
+          kid: string;
+          kty: "EC";
+          use: "sig";
+          x: string;
+          y: string;
+        };
+        sealed: string;
+      }
+    >;
+  };
   convexServer: {
     sealedCredential: FunctionReference<
       "query",

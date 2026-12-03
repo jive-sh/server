@@ -27,6 +27,46 @@ import type { GenericId } from "convex/values";
  */
 
 export type DataModel = {
+  accessTokenSigningKeys: {
+    document: {
+      createdAt: number;
+      keyId: string;
+      keyVersion: number;
+      publicKey: {
+        alg: "ES256";
+        crv: "P-256";
+        kid: string;
+        kty: "EC";
+        use: "sig";
+        x: string;
+        y: string;
+      };
+      sealed: string;
+      _id: Id<"accessTokenSigningKeys">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "createdAt"
+      | "keyId"
+      | "keyVersion"
+      | "publicKey"
+      | "publicKey.alg"
+      | "publicKey.crv"
+      | "publicKey.kid"
+      | "publicKey.kty"
+      | "publicKey.use"
+      | "publicKey.x"
+      | "publicKey.y"
+      | "sealed";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
   convexServerCredentials: {
     document: {
       keyVersion: number;

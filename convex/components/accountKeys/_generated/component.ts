@@ -23,6 +23,48 @@ import type { FunctionReference } from "convex/server";
  */
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
+    accessTokenSigningKey: {
+      active: FunctionReference<
+        "query",
+        "internal",
+        {},
+        null | {
+          keyId: string;
+          keyVersion: number;
+          publicKey: {
+            alg: "ES256";
+            crv: "P-256";
+            kid: string;
+            kty: "EC";
+            use: "sig";
+            x: string;
+            y: string;
+          };
+          sealed: string;
+        },
+        Name
+      >;
+      ensure: FunctionReference<
+        "action",
+        "internal",
+        {},
+        {
+          keyId: string;
+          keyVersion: number;
+          publicKey: {
+            alg: "ES256";
+            crv: "P-256";
+            kid: string;
+            kty: "EC";
+            use: "sig";
+            x: string;
+            y: string;
+          };
+          sealed: string;
+        },
+        Name
+      >;
+    };
     convexServer: {
       credential: FunctionReference<
         "action",
@@ -145,21 +187,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         { organizationId: string },
-        null | {
-          keyId: string;
-          keyVersion: number;
-          organization: string;
-          publicKey: {
-            alg: "ES256";
-            crv: "P-256";
-            kid: string;
-            kty: "EC";
-            use: "sig";
-            x: string;
-            y: string;
-          };
-          sealed: string;
-        },
+        any,
         Name
       >;
     };
