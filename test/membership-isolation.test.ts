@@ -323,6 +323,30 @@ test("organization deployment keys add environment scopes only for the bound own
   }
 });
 
+test("organization deployment keys recognize an explicitly registered repository's immutable owner", async () => {
+  const t = convexTest(schema, modules);
+  const server = { hosting: "managed" as const, team: 1, url: "https://open-empires.example" };
+  const ids = await t.run(async ctx => {
+    const organizationId = await ctx.db.insert("organizations", { name: "open-empires", seeded: true, convexServer: server });
+    const codeRepositoryId = await ctx.db.insert("codeRepositories", {
+      organizationId, repositoryId: "1475377365", repositoryOwnerId: "262308468", owner: "open-empires", name: "open-empires-organization",
+    });
+    return { organizationId, codeRepositoryId };
+  });
+  const target = () => t.query(internal.organizations.deployTarget, ids);
+
+  expect(await target()).toMatchObject({ status: "allowed", mayManageEnvironment: false });
+  await t.run(ctx => ctx.db.patch(ids.organizationId, { convexServer: { ...server, codeRepositoryId: ids.codeRepositoryId } }));
+  expect(await target()).toMatchObject({ status: "allowed", mayManageEnvironment: true });
+  await t.run(ctx => ctx.db.patch(ids.codeRepositoryId, { repositoryOwnerId: "transferred-owner" }));
+  expect(await target()).toMatchObject({ status: "allowed", mayManageEnvironment: false });
+  await t.run(async ctx => {
+    await ctx.db.patch(ids.codeRepositoryId, { repositoryOwnerId: "262308468" });
+    await ctx.db.patch(ids.organizationId, { githubOwner: { id: "different-owner", login: "different-owner" } });
+  });
+  expect(await target()).toMatchObject({ status: "allowed", mayManageEnvironment: false });
+});
+
 test("CI query is scoped to immutable registered repository identity and its own name, and writes no state", async () => {
   const { t } = await fixture();
   const query = makeFunctionReference<"query", { name: string }, string | null>("organizationBuildPlan:authenticatedUrl");

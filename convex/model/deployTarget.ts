@@ -38,9 +38,14 @@ export function deployTargetOf(input: {
   if (bound !== undefined && bound !== repository._id) {
     return refused(`the Convex server of ${organization.name} is deployed by ${boundRepository === null ? "another repository" : `${boundRepository.owner}/${boundRepository.name}`}, which it is bound to`);
   }
+  const verifiedOwnerMatches = organization.githubOwner !== undefined
+    ? organization.githubOwner.id === repository.repositoryOwnerId
+    : registration?.repositories.some(({ repositoryId, repositoryOwnerId }) =>
+      repositoryId === repository.repositoryId && repositoryOwnerId === repository.repositoryOwnerId,
+    ) === true;
   return {
     status: "allowed",
     convexServer: organization.convexServer,
-    mayManageEnvironment: bound === repository._id && organization.githubOwner?.id === repository.repositoryOwnerId,
+    mayManageEnvironment: bound === repository._id && verifiedOwnerMatches,
   };
 }

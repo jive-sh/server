@@ -20,8 +20,8 @@ const refused = (reason: string): ProvisionResult => ({ status: "refused", reaso
  * 3. for a managed server, the deployment is the organization's own, in Jive's team, and not this server's;
  * 4. then the server is bound to the repository, deciding 2 again in the same mutation;
  * 5. then the key is minted.
- * Only a deploy job for an already-bound repository whose immutable owner matches the organization's GitHub owner
- * gets environment access. The binding and owner match must hold before deployment verification and again after it.
+ * Only a deploy job for an already-bound repository whose immutable owner matches the organization or the explicit
+ * repository registration gets environment access. The binding and owner must match before and after deployment verification.
  *
  * `ready` carries the outputs its deploy job pushes with, as strings: `{ hosting: "managed", url, deployKey }`, the key
  * minted for this call and expiring after an hour, or `{ hosting: "selfHosted", url, adminKey }`, for a deploy job only:
