@@ -67,17 +67,3 @@ test("a package that npm no longer serves remains indexed but is unavailable for
     globalThis.fetch = realFetch;
   }
 });
-
-test("indexed connectors expose their published identity display names", async () => {
-  const t = await fixture();
-  await t.run(async ({ db }) => {
-    await db.insert("publicPackageNames", { name: "jive-connector-git-host-github", kind: "connector", firstSeenAt: 1 });
-    await db.insert("publicPackageNames", { name: "jive-connector-static-site-host-github-pages", kind: "connector", firstSeenAt: 1 });
-  });
-  const list = await t.query(api.packageIndex.list, { kind: "connector" });
-  expect(list.map(({ name, displayName }) => ({ name, displayName }))).toEqual([
-    { name: "jive-connector-git-host-github", displayName: "GitHub" },
-    { name: "jive-connector-sample", displayName: undefined },
-    { name: "jive-connector-static-site-host-github-pages", displayName: "GitHub Pages" },
-  ]);
-});

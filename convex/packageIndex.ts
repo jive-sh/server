@@ -1,5 +1,4 @@
 import { v, type Infer } from "convex/values";
-import { connectorIdentity } from "./model/connectorIdentity";
 import { internal } from "./_generated/api";
 import { internalAction, internalMutation, query, type QueryCtx } from "./_generated/server";
 
@@ -15,18 +14,7 @@ const indexedPackage = v.object({
   kind: packageKind,
   firstSeenAt: v.number(),
   npmUrl: v.string(),
-  displayName: v.optional(v.string()),
 });
-
-const indexedConnectorIdentities = {
-  "jive-connector-backend-host-convex": connectorIdentity.backendHostConvex,
-  "jive-connector-compute-digitalocean": connectorIdentity.computeDigitalOcean,
-  "jive-connector-domain-host-cloudflare": connectorIdentity.domainHostCloudflare,
-  "jive-connector-git-host-github": connectorIdentity.gitHostGithub,
-  "jive-connector-package-registry-npm": connectorIdentity.packageRegistryNpm,
-  "jive-connector-static-site-host-github-pages": connectorIdentity.staticSiteHostGithubPages,
-  "jive-connector-task-board-jira": connectorIdentity.taskBoardJira,
-} satisfies Record<string, { readonly name: string }>;
 
 const replication = "https://replicate.npmjs.com/registry/_all_docs";
 const pageSize = 100;
@@ -47,14 +35,9 @@ export async function readPackageNames({ db, kind }: {
   const entries = kind === undefined
     ? await names.withIndex("by_name").collect()
     : await names.withIndex("by_kind_and_name", (q) => q.eq("kind", kind)).collect();
-  return entries.map(({ name, kind, firstSeenAt }) => {
-    const identity = Object.hasOwn(indexedConnectorIdentities, name)
-      ? indexedConnectorIdentities[name as keyof typeof indexedConnectorIdentities] : undefined;
-    return {
-      name, kind, firstSeenAt, npmUrl: "https://www.npmjs.com/package/" + encodeURIComponent(name),
-      ...(identity === undefined ? {} : { displayName: identity.name }),
-    };
-  });
+  return entries.map(({ name, kind, firstSeenAt }) => ({
+    name, kind, firstSeenAt, npmUrl: "https://www.npmjs.com/package/" + encodeURIComponent(name),
+  }));
 }
 
 export const list = query({
