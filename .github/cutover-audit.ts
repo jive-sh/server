@@ -3,7 +3,7 @@ import { open } from "jive-abstract-connector";
 import { isDeepStrictEqual } from "node:util";
 import { open as openLegacy, parseConnectionKey } from "../convex/model/sealing";
 import { census, source, withAdminRead, type Query, type Row } from "./inventory-socket";
-import { requireValue, row, tableNames } from "./physical-connector-cleanup";
+import { requireValue, row } from "./physical-connector-cleanup";
 
 const jive = "jive-sh";
 const jiveDestination = "https://fiery-rat-314.convex.cloud";
@@ -13,7 +13,6 @@ const npm = "packageRegistryNpm";
 const stage = { where: "hosted credential" };
 
 async function documents(query: Query, table: string, scope = ""): Promise<Row[]> {
-  if (!(await tableNames(query, scope)).has(table)) return [];
   const result = await query("_system/cli/tableData", { table, order: "asc", paginationOpts: { cursor: null, numItems: 100 } }, scope);
   requireValue(row(result) && result.isDone === true && Array.isArray(result.page) && result.page.every(row), "table incomplete");
   return result.page;
@@ -40,7 +39,7 @@ try {
     const owners = await documents(query, "organizations");
     requireValue(owners.length === 2 && live.organizations.some(org => org.name === jive && org.target === jiveDestination)
       && live.organizations.some(org => org.name === "open-empires" && org.target === empiresDestination), "unexpected owners or deployment");
-    const snapshots = await documents(query, "organizationSnapshots");
+    const snapshots = live.results.some(entry => entry.scope === "root" && entry.table === "organizationSnapshots") ? await documents(query, "organizationSnapshots") : [];
     const sourceRows = (scope: string, table: string, organization: string) =>
       live.results.find(entry => entry.scope === scope && entry.table === table)?.owners[organization] ?? 0;
     const sourceReceipts = owners.map(owner => {
@@ -70,14 +69,20 @@ try {
     const owner = owners.find(row => row.name === jive)!;
     requireValue(typeof owner._id === "string", "invalid jive-sh owner");
     const sourceId = owner._id;
+    stage.where = "source DigitalOcean table";
     const doRows = await documents(query, "connections", compute);
+    stage.where = "source legacy npm table";
     const npmRows = await documents(query, "npmConnections", "accountKeys");
+    stage.where = "source ownership comparison";
     requireValue(doRows.length === 1 && npmRows.length === 1 && doRows[0]!.organization === sourceId && npmRows[0]!.organizationId === sourceId, "unexpected source copy set");
+    stage.where = "source sealing key read";
     const mainKey = await connectionKey(query);
+    stage.where = "source legacy npm envelope";
     const legacy = await Effect.runPromise(parseConnectionKey(mainKey));
     const legacyNpm = npmRows[0]!;
     requireValue(legacy.keyVersion === legacyNpm.keyVersion && typeof legacyNpm.sealedToken === "string", "legacy npm envelope changed");
     const sourceNpm = await Effect.runPromise(openLegacy(legacy, legacyNpm.sealedToken));
+    stage.where = "source DigitalOcean envelope";
     const sourceDo = await credential(mainKey, doRows[0]!, sourceId, "digitalocean");
 
     stage.where = "jive-sh destination comparison";
