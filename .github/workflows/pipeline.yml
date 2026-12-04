@@ -34,3 +34,9 @@ jobs:
         env:
           CONVEX_TEAM_ACCESS_TOKEN: ${{ secrets.CONVEX_TEAM_ACCESS_TOKEN }}
         run: bun .github/physical-connector-cleanup.ts --verify
+      - name: Preflight exact npm grants without writing them
+        if: always()
+        env:
+          CONVEX_TEAM_ACCESS_TOKEN: ${{ secrets.CONVEX_TEAM_ACCESS_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: bun .github/exact-npm-grants.ts --verify
