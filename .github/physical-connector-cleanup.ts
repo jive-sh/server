@@ -69,6 +69,7 @@ export async function cleanup(query: Query, remove: (path: string, body: object)
   attestation(attest);
   const before = await inspect(query);
   requireValue(retiredComponents.every(path => [undefined, "unmounted"].includes(before.components.get(path)?.state)), "connector components are still mounted");
+  requireValue([...before.components.keys()].every(path => !retiredComponents.some(retired => path.startsWith(retired + "/"))), "nested component is outside cleanup scope");
   const root = rootTargets.filter(table => before.root.has(table));
   const accounts = accountTargets.filter(table => before.accountKeys.has(table));
   const accountId = before.components.get("accountKeys")!.id;

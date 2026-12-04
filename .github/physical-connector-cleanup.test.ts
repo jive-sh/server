@@ -52,7 +52,7 @@ test("removes the eight retired components and four legacy tables, preserving ac
     accountTablesRemoved: ["npmConnections", "signingPasskeys"],
   });
   expect(state.writes).toEqual([
-    ...retiredComponents.map(path => ["/api/delete_component", { componentId: "fixture-" + path }]),
+    ...retiredComponents.map(path => ["/api/delete_component", { componentId: "fixture-" + path }] as [string, unknown]),
     ["/api/delete_tables", { tableNames: ["connectionRequests", "connectorOAuthRequests"], componentId: null }],
     ["/api/delete_tables", { tableNames: ["npmConnections", "signingPasskeys"], componentId: "keep" }],
   ]);

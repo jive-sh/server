@@ -80,7 +80,7 @@ try {
     stage.where = "source legacy npm envelope";
     const legacy = await Effect.runPromise(parseConnectionKey(mainKey));
     const legacyNpm = npmRows[0]!;
-    requireValue(legacy.keyVersion === legacyNpm.keyVersion && typeof legacyNpm.sealedToken === "string", "legacy npm envelope changed");
+    requireValue(legacy.version === legacyNpm.keyVersion && typeof legacyNpm.sealedToken === "string", "legacy npm envelope changed");
     const sourceNpm = await Effect.runPromise(openLegacy(legacy, legacyNpm.sealedToken));
     stage.where = "source DigitalOcean envelope";
     const sourceDo = await credential(mainKey, doRows[0]!, sourceId, "digitalocean");

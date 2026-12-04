@@ -12,6 +12,7 @@ const holder = "repository:" + repo;
 const proof = { resourceType: "package", instance: "jive-abstract-library", permission: "publish" } as const;
 let stage = "team credential";
 let httpStatus: number | undefined;
+let responseKind: string | undefined;
 
 async function rows(query: Query, table: string, component = mount): Promise<Row[]> {
   const result = await query("_system/cli/tableData", { table, order: "asc", paginationOpts: { cursor: null, numItems: 100 } }, component);
@@ -59,7 +60,7 @@ try {
     requireValue(previous.length <= 1 && previous.every(grant => exact(grant, id)), "different grants exist for this holder");
     if (previous.length === 0) {
       stage = "destination deploy key";
-      const deployKey = await createDeployKey(api, { deployment: production, name: "npm-proof-grant-" + Date.now(), now: Date.now() });
+      const deployKey = await createDeployKey(api, { deployment: production, name: "npm-proof-grant-" + Date.now(), now: Date.now(), mayManageEnvironment: false });
       stage = "immediate holder grant recheck";
       requireValue((await rows(query, "grants")).every(grant => grant.holder !== holder), "holder grants changed");
       stage = "apply exact destination grant";
@@ -74,7 +75,18 @@ try {
       httpStatus = response.status;
       requireValue(response.ok, "grant API denied");
       const result: unknown = await response.json();
-      requireValue(row(result) && result.status === "success" && result.value === null, "grant response refused");
+      if (!row(result)) responseKind = "unexpected envelope";
+      else if (result.status === "success") responseKind = "success";
+      else {
+        const message = typeof result.errorMessage === "string" ? result.errorMessage : "";
+        responseKind = [
+          [/not.*permission|unauthori[sz]ed|permission denied/i, "authorization"],
+          [/could not find|not found|unknown function/i, "function unavailable"],
+          [/no permission.*on|no .* id|grant names|could be a/i, "permission or resource rejected"],
+          [/ArgumentValidation|validator/i, "argument validation"],
+          [/no connection|connection isn't|connection does not/i, "connection rejected"],
+        ].find(([match]) => (match as RegExp).test(message))?.[1] as string | undefined ?? "execution refused";
+      }
     }
     stage = "read back exact grant and untouched other holders";
     const after = await rows(query, "grants");
@@ -89,6 +101,6 @@ try {
     }));
   });
 } catch {
-  console.error("NPM_PROOF_GRANT_STOP=" + JSON.stringify({ stage, httpStatus }));
+  console.error("NPM_PROOF_GRANT_STOP=" + JSON.stringify({ stage, httpStatus, responseKind }));
   process.exitCode = 1;
 }

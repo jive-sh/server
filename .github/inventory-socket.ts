@@ -95,6 +95,13 @@ export async function census(query: Query) {
   return { sampledAt: new Date().toISOString(), source, organizations: [...new Set(organizations.values())], mounts, componentStates, environmentVariableNames, results, gaps };
 }
 
+// The CLI admin client uses these SDK methods, which are omitted from public declarations.
+type AdminSocket = BaseConvexClient & {
+  setAdminAuth(key: string): void;
+  localQueryResultByToken(token: string): unknown;
+  subscribe(path: string, args: Record<string, any>, options: { componentPath: string }): { queryToken: string; unsubscribe(): void };
+};
+
 export async function withAdminRead<T>(url: string, key: string, read: (query: Query) => Promise<T>) {
   const pending = new Map<string, (value: unknown) => void>();
   const client = new BaseConvexClient(url, tokens => {
@@ -104,7 +111,7 @@ export async function withAdminRead<T>(url: string, key: string, read: (query: Q
       try { finish(client.localQueryResultByToken(token)); }
       catch { finish(undefined); }
     }
-  }, { unsavedChangesWarning: false, logger: false });
+  }, { unsavedChangesWarning: false, logger: false }) as AdminSocket;
   client.setAdminAuth(key);
   const query: Query = (path, args, componentPath = "") => new Promise(resolve => {
     const { queryToken, unsubscribe } = client.subscribe(path, args, { componentPath });
