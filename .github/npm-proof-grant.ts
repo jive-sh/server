@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { convexToJson } from "convex/values";
-import { CONVEX_MANAGEMENT_API_URL, createDeployKey, findProductionDeployment, findProject, teamOfToken } from "../convex/model/convexManagementApi";
+import { CONVEX_MANAGEMENT_API_URL, findProductionDeployment, findProject, teamOfToken } from "../convex/model/convexManagementApi";
 import { source, withAdminRead, type Query, type Row } from "./inventory-socket";
 import { requireValue, row } from "./physical-connector-cleanup";
 
@@ -59,14 +59,12 @@ try {
     const previous = before.filter(grant => grant.holder === holder);
     requireValue(previous.length <= 1 && previous.every(grant => exact(grant, id)), "different grants exist for this holder");
     if (previous.length === 0) {
-      stage = "destination deploy key";
-      const deployKey = await createDeployKey(api, { deployment: production, name: "npm-proof-grant-" + Date.now(), now: Date.now(), mayManageEnvironment: false });
       stage = "immediate holder grant recheck";
       requireValue((await rows(query, "grants")).every(grant => grant.holder !== holder), "holder grants changed");
       stage = "apply exact destination grant";
       const response = await fetch(target + "/api/function", {
         method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
-        headers: { Authorization: "Convex " + deployKey, "Content-Type": "application/json", "Convex-Client": "npm-1.48.0" },
+        headers: { Authorization: "Convex " + token, "Content-Type": "application/json", "Convex-Client": "npm-1.48.0" },
         body: JSON.stringify({
           path: "connection:allow", componentPath: mount, format: "convex_encoded_json",
           args: convexToJson({ connection: id, organization: org, holder, grants: [proof] }),
@@ -97,7 +95,7 @@ try {
       destination: target, organization: org, repositoryId: repo, holder, grant: proof,
       previousGrantCount: previous.length, verifiedGrantCount: verified.length,
       bindingCount: bindings.length, reservationCount: reservations.length, claimCount: claims.length,
-      write: previous.length === 0 ? "created" : "none", otherGrantsUnchanged: true,
+      write: previous.length === 0 ? "created" : "none", otherGrantsUnchanged: true, authorization: "hosted-team-admin",
     }));
   });
 } catch {
