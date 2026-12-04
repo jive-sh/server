@@ -23,7 +23,7 @@ jobs:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
           CONVEX_TEAM_ACCESS_TOKEN: ${{ secrets.CONVEX_TEAM_ACCESS_TOKEN }}
         run: bun .github/inventory-socket.ts
-      - name: Copy and read back verified destination connections
+      - name: Prepare the account sealing alias and inspect cutover references
         env:
           CONVEX_TEAM_ACCESS_TOKEN: ${{ secrets.CONVEX_TEAM_ACCESS_TOKEN }}
-        run: bun .github/copy-connections.ts
+        run: bun .github/prepare-account-sealing.ts
