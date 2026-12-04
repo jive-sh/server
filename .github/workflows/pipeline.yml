@@ -23,3 +23,11 @@ jobs:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
           CONVEX_TEAM_ACCESS_TOKEN: ${{ secrets.CONVEX_TEAM_ACCESS_TOKEN }}
         run: bun .github/inventory-socket.ts
+      - name: Verify exact copies and cached resource references
+        env:
+          CONVEX_TEAM_ACCESS_TOKEN: ${{ secrets.CONVEX_TEAM_ACCESS_TOKEN }}
+        run: bun .github/cutover-audit.ts
+      - name: Verify cleanup state with production deletion disabled
+        env:
+          CONVEX_TEAM_ACCESS_TOKEN: ${{ secrets.CONVEX_TEAM_ACCESS_TOKEN }}
+        run: bun .github/physical-connector-cleanup.ts --verify
