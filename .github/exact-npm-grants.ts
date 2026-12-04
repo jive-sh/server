@@ -189,8 +189,7 @@ try {
       writesEnabled: apply, proof: { run: proofRun, ...liveProof }, findings,
     }));
     if (!apply) return;
-    stage = "apply complete reviewed set";
-    requireValue(findings.every(finding => ["ready", "already-exact"].includes(finding.state)), "preflight has blocking findings");
+    stage = "apply individually verified grants";
     for (const finding of findings.filter(finding => finding.state === "ready")) {
       const caller = manifest.find(row => row.repo === finding.repo)!;
       const current = await findConflict(query, connectionId, caller, finding.package);
