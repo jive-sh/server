@@ -19,6 +19,10 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
       - run: bun test ./.github/physical-connector-cleanup.test.ts
+      - name: Grant the approved proof package on jive-sh npm
+        env:
+          CONVEX_TEAM_ACCESS_TOKEN: ${{ secrets.CONVEX_TEAM_ACCESS_TOKEN }}
+        run: bun .github/npm-proof-grant.ts
       - name: Read connector and legacy ownership counts
         env:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
