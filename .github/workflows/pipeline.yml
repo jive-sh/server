@@ -23,7 +23,3 @@ jobs:
           CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
           CONVEX_TEAM_ACCESS_TOKEN: ${{ secrets.CONVEX_TEAM_ACCESS_TOKEN }}
         run: bun .github/inventory-socket.ts
-      - name: Prepare the account sealing alias and inspect cutover references
-        env:
-          CONVEX_TEAM_ACCESS_TOKEN: ${{ secrets.CONVEX_TEAM_ACCESS_TOKEN }}
-        run: bun .github/prepare-account-sealing.ts

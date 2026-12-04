@@ -11,7 +11,10 @@ function record(value: unknown): value is Row {
 export async function census(query: Query) {
   const components = await query("_system/frontend/components:list", {});
   if (!Array.isArray(components) || components.length === 0) throw new Error("component discovery");
-  const mounts = components.flatMap(row => typeof row?.path === "string" && row.path ? [row.path] : []).sort();
+  const componentStates = components.flatMap(row => typeof row?.path === "string" && row.path
+    ? [{ path: row.path as string, state: row.state === "active" ? "active" : row.state === "unmounted" ? "unmounted" : "unknown" }]
+    : []).sort((left, right) => left.path.localeCompare(right.path));
+  const mounts = componentStates.map(row => row.path);
   if (mounts.length === 0) throw new Error("component discovery");
 
   async function pages(path: string, args: Row, scope: string, visit: (row: Row) => void) {
@@ -85,7 +88,11 @@ export async function census(query: Query) {
       results.push({ scope: scope || "root", table, total, owners, ...(table === "grants" ? { legacyHolderCandidates } : {}) });
     }
   }
-  return { sampledAt: new Date().toISOString(), source, organizations: [...new Set(organizations.values())], mounts, results, gaps };
+  const variables = await query("_system/frontend/listEnvironmentVariables", {});
+  const environmentVariableNames = Array.isArray(variables)
+    ? variables.flatMap(row => typeof row?.name === "string" && /^[A-Z0-9_]+$/.test(row.name) ? [row.name] : []).sort()
+    : null;
+  return { sampledAt: new Date().toISOString(), source, organizations: [...new Set(organizations.values())], mounts, componentStates, environmentVariableNames, results, gaps };
 }
 
 export async function withAdminRead<T>(url: string, key: string, read: (query: Query) => Promise<T>) {
