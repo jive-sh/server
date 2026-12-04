@@ -1,14 +1,14 @@
 import { BaseConvexClient } from "convex/browser";
 
-const source = "https://adventurous-viper-740.convex.cloud";
-type Row = Record<string, unknown>;
-type Query = (path: string, args: Record<string, any>, component?: string) => Promise<unknown>;
+export const source = "https://adventurous-viper-740.convex.cloud";
+export type Row = Record<string, unknown>;
+export type Query = (path: string, args: Record<string, any>, component?: string) => Promise<unknown>;
 
 function record(value: unknown): value is Row {
   return typeof value === "object" && value !== null;
 }
 
-async function census(query: Query) {
+export async function census(query: Query) {
   const components = await query("_system/frontend/components:list", {});
   if (!Array.isArray(components) || components.length === 0) throw new Error("component discovery");
   const mounts = components.flatMap(row => typeof row?.path === "string" && row.path ? [row.path] : []).sort();
@@ -88,9 +88,9 @@ async function census(query: Query) {
   return { sampledAt: new Date().toISOString(), source, organizations: [...new Set(organizations.values())], mounts, results, gaps };
 }
 
-async function attempt(key: string) {
+export async function withAdminRead<T>(url: string, key: string, read: (query: Query) => Promise<T>) {
   const pending = new Map<string, (value: unknown) => void>();
-  const client = new BaseConvexClient(source, tokens => {
+  const client = new BaseConvexClient(url, tokens => {
     for (const token of tokens) {
       const finish = pending.get(token);
       if (finish === undefined) continue;
@@ -110,21 +110,23 @@ async function attempt(key: string) {
     const timer = setTimeout(() => finish(undefined), 4_500);
     pending.set(queryToken, finish);
   });
-  try { return await census(query); }
+  try { return await read(query); }
   finally { await client.close(); }
 }
 
-let complete = false;
-for (const variable of ["CONVEX_DEPLOY_KEY", "CONVEX_TEAM_ACCESS_TOKEN"]) {
-  const key = process.env[variable]?.trim();
-  if (!key) continue;
-  try {
-    const receipt = await attempt(key);
-    console.log("CONNECTOR_CENSUS=" + JSON.stringify(receipt));
-    complete = receipt.gaps.length === 0;
-    break;
-  } catch {
-    console.error("The source read could not start with " + variable);
+if (import.meta.main) {
+  let complete = false;
+  for (const variable of ["CONVEX_DEPLOY_KEY", "CONVEX_TEAM_ACCESS_TOKEN"]) {
+    const key = process.env[variable]?.trim();
+    if (!key) continue;
+    try {
+      const receipt = await withAdminRead(source, key, census);
+      console.log("CONNECTOR_CENSUS=" + JSON.stringify(receipt));
+      complete = receipt.gaps.length === 0;
+      break;
+    } catch {
+      console.error("The source read could not start with " + variable);
+    }
   }
+  if (!complete) process.exitCode = 1;
 }
-if (!complete) process.exitCode = 1;
