@@ -13,7 +13,7 @@ import { organizationConnector, organizationConnectorGroups, readConnectorGroups
 import { sameSnapshotTarget, utcMonth } from "./model/organizationSnapshot";
 import { organizationWorkflows, readWorkflows } from "./model/organizationWorkflows";
 import { accountOfSession, maySeedAdopt, NOT_THE_OWNER, organizationsOwnedBy } from "./model/organizationOwner";
-import { mayCreateOrganizations, platformAdmins } from "./model/platformRole";
+import { MANAGED_NEEDS_BILLING, mayCreateManagedOrganizations, platformAdmins } from "./model/platformRole";
 import { REGISTRATIONS } from "./model/registrations";
 import { NOT_SIGNED_IN, resolveSession } from "./model/sessions";
 import { initializeOwnerMembership, membershipOf, NOT_A_MEMBER, organizationsForMember } from "./model/organizationMembership";
@@ -155,9 +155,10 @@ export const list = query({
 });
 
 /**
- * Creates an organization with its Convex server, owned by the signed-in person, who must be the one account that may
- * create one (`model/organizationOwner.ts`). They choose the server: `managed`, where Jive creates the
- * server in its own Convex team, or `selfHosted`, the address and admin key of a Convex backend they run. Refuses a
+ * Creates an organization with its Convex server, owned by the signed-in person. They choose the server: `managed`,
+ * where Jive creates the server in its own Convex team and pays for it, so only a platform admin may until billing
+ * details exist (`model/platformRole.ts`), or `selfHosted`, the address and admin key of a Convex backend they run,
+ * which any signed-in account may choose. Refuses a
  * name already taken. Managed allocation is fenced by `organizationCreations` before any external create;
  * retries recover only its recorded project. The new organization is bound to no GitHub account, so no repository joins it yet.
  */
@@ -165,10 +166,10 @@ export const create = action({
   args: { sessionToken: v.string(), name: v.string(), convexServer: convexServerChoice },
   returns: v.object({ name: v.string(), convexServer: publicConvexServer }),
   handler: async (ctx, { sessionToken, name, convexServer: choice }) => {
-    // Managed and self-hosted alike, and before anything is created: a self-hosted row names its creator's server and key.
+    // Before anything is created: a self-hosted row names its creator's server and key, and a managed one costs Jive.
     const caller = await ctx.runQuery(internal.organizations.creator, { sessionToken });
     if (caller.status === "notSignedIn") throw new ConvexError(NOT_SIGNED_IN);
-    if (caller.status === "mayNotCreate") throw new ConvexError("This account may not create an organization.");
+    if (choice.hosting === "managed" && !caller.mayCreateManaged) throw new ConvexError(MANAGED_NEEDS_BILLING);
     if (!ORGANIZATION_NAME.test(name)) throw new ConvexError("An organization name is 3 to 64 lowercase letters, digits and inner hyphens.");
     if (REGISTRATIONS.some(registration => registration.organizationName === name)) throw new ConvexError(`An organization named ${name} already exists.`);
     if (choice.hosting === "selfHosted" && !/^https?:\/\/[^/\s]+/.test(choice.url)) {
@@ -254,18 +255,17 @@ export const bindConvexServerToRegistered = internalMutation({
   },
 });
 
-/** Whether the session's account may create an organization, and which account it is. */
+/** Which account the session is, and whether it may create a managed organization; any signed-in account may create a self-hosted one. */
 export const creator = internalQuery({
   args: { sessionToken: v.string() },
   returns: v.union(
-    v.object({ status: v.literal("mayCreate"), accountId: v.id("accounts") }),
-    v.object({ status: v.literal("mayNotCreate") }),
+    v.object({ status: v.literal("signedIn"), accountId: v.id("accounts"), mayCreateManaged: v.boolean() }),
     v.object({ status: v.literal("notSignedIn") }),
   ),
   handler: async (ctx, { sessionToken }) => {
     const account = await accountOfSession(ctx.db, sessionToken);
     if (account === null) return { status: "notSignedIn" as const };
-    return mayCreateOrganizations(account) ? { status: "mayCreate" as const, accountId: account._id } : { status: "mayNotCreate" as const };
+    return { status: "signedIn" as const, accountId: account._id, mayCreateManaged: mayCreateManagedOrganizations(account) };
   },
 });
 
@@ -326,7 +326,8 @@ export const insert = internalMutation({
   handler: async (ctx, { name, convexServer, createdByAccountId, sessionToken }) => {
     if (sessionToken !== undefined) {
       const account = await accountOfSession(ctx.db, sessionToken);
-      if (account === null || account._id !== createdByAccountId || !mayCreateOrganizations(account)) throw new ConvexError(NOT_SIGNED_IN);
+      if (account === null || account._id !== createdByAccountId) throw new ConvexError(NOT_SIGNED_IN);
+      if (convexServer.hosting === "managed" && !mayCreateManagedOrganizations(account)) throw new ConvexError(MANAGED_NEEDS_BILLING);
     }
     const reservation = await ctx.db.query("organizationCreations").withIndex("by_name", q => q.eq("name", name)).unique();
     if (reservation !== null && (convexServer.hosting !== "managed" || reservation.accountId !== createdByAccountId || sessionToken === undefined)) {

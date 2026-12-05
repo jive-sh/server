@@ -699,18 +699,19 @@ describe("organizations and their Convex servers", () => {
 
   const organizationIdOf = async (name: string) => JSON.parse(await convex(["run", "--inline-query", `return (await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "${name}")).first())._id`])) as string;
 
-  test("another account may create no organization, managed or self-hosted, and nothing is created in Convex or here", async () => {
+  test("an account without the admin platform role creates a self-hosted organization it owns, and is refused a managed one until billing exists; nothing is created in Convex", async () => {
     const projects = convexCloud.projects.length;
-    for (const { name, convexServer } of [
-      { name: `others-managed-${run}`, convexServer: { hosting: "managed" } },
-      { name: `others-selfhosted-${run}`, convexServer: { hosting: "selfHosted", url: "https://attacker.example", adminKey: "attacker-key" } },
-    ]) {
-      const { body } = await createOrganization(other.sessionToken, name, convexServer);
-      // First, so what is created is checked whatever the answer was.
-      expect(convexCloud.projects.length).toBe(projects);
-      expect(body).toMatchObject({ status: "error", errorData: "This account may not create an organization." });
-      expect(await new ConvexHttpClient(convexUrl).query(api.organizations.list, { sessionToken: person.sessionToken }).then((all) => all.some((listed) => listed.name === name))).toBe(false);
-    }
+    const managed = await createOrganization(other.sessionToken, `others-managed-${run}`, { hosting: "managed" });
+    // First, so what is created is checked whatever the answer was.
+    expect(convexCloud.projects.length).toBe(projects);
+    expect(managed.body).toMatchObject({ status: "error", errorData: "Managed organizations need billing details, which are coming soon. Create a self-hosted organization meanwhile." });
+    const selfHostedName = `others-selfhosted-${run}`;
+    const selfHosted = await createOrganization(other.sessionToken, selfHostedName, { hosting: "selfHosted", url: "https://others.example", adminKey: "others-key" });
+    expect(selfHosted.body).toMatchObject({ status: "success", value: { name: selfHostedName, convexServer: { hosting: "selfHosted", url: "https://others.example" } } });
+    const list = (sessionToken: string) => new ConvexHttpClient(convexUrl).query(api.organizations.list, { sessionToken }).then((all) => all.map((listed) => listed.name));
+    expect(await list(other.sessionToken)).toContain(selfHostedName);
+    expect(await list(other.sessionToken)).not.toContain(`others-managed-${run}`);
+    expect(await list(person.sessionToken)).not.toContain(selfHostedName);
     expect(convexCloud.projects.length).toBe(projects);
   }, TIMEOUT);
 
@@ -1422,11 +1423,11 @@ describe("organizations and their Convex servers", () => {
       }
     }, TIMEOUT);
 
-    test("an organization a person creates names them its owner, and an account's own ownership lets it create none", async () => {
+    test("an organization a person creates names them its owner, and an account's own ownership lets it create no managed one", async () => {
       const { name } = await ownedOrganization("record");
       expect((await rowOf(name)).ownerAccountId).toBe(ownerId);
-      // `other` owns an organization by now, which doesn't make it an account that may create one.
-      expect((await createOrganization(other.sessionToken, `others-second-${run}`, { hosting: "managed" })).body).toMatchObject({ status: "error", errorData: "This account may not create an organization." });
+      // `other` owns an organization by now, which doesn't make it an account that may create a managed one.
+      expect((await createOrganization(other.sessionToken, `others-second-${run}`, { hosting: "managed" })).body).toMatchObject({ status: "error", errorData: "Managed organizations need billing details, which are coming soon. Create a self-hosted organization meanwhile." });
     }, TIMEOUT);
 
     test("a deploy records the platform admin as the owner of the registered organizations and of no other, and never over a recorded owner or on a row a person made", async () => {

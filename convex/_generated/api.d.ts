@@ -1282,10 +1282,6 @@ export declare const internal: {
       {
         checkedProvisioningRows: number;
         invalidProvisioningRows: number;
-        platformAdmin:
-          | { status: "alreadyGranted" }
-          | { status: "granted" }
-          | { recordedAccounts: number; status: "notGranted" };
         signingPasskeyCreatorsRecorded: number;
       }
     >;
@@ -1946,8 +1942,11 @@ export declare const internal: {
       "query",
       "internal",
       { sessionToken: string },
-      | { accountId: Id<"accounts">; status: "mayCreate" }
-      | { status: "mayNotCreate" }
+      | {
+          accountId: Id<"accounts">;
+          mayCreateManaged: boolean;
+          status: "signedIn";
+        }
       | { status: "notSignedIn" }
     >;
     deployTarget: FunctionReference<
@@ -2235,14 +2234,6 @@ export declare const internal: {
     >;
   };
   platformRoles: {
-    grantAdminToRecordedCreator: FunctionReference<
-      "mutation",
-      "internal",
-      {},
-      | { status: "alreadyGranted" }
-      | { status: "granted" }
-      | { recordedAccounts: number; status: "notGranted" }
-    >;
     recordSigningPasskeyCreators: FunctionReference<
       "mutation",
       "internal",

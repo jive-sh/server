@@ -499,12 +499,12 @@ doesn't. A removed user's next call is refused, and adding them again gives only
 membership once. `membershipsInitialized` prevents a later deploy from restoring revoked membership, even while
 `ownerAccountId` remains on the legacy organization record. New organizations initialize their owner's membership in
 the insertion transaction. `organizationMemberships:set`, internal, is a deployment admin's. Usage and person provisioning recheck authorization after external calls before returning data.
-- `organizations:create` records the creating account. Only an account holding the `admin` platform role may create one
-  (`model/platformRole.ts`), so owning an organization is no right to create another. The role is a field on the account
-  record, never a name: changing a username, or having any particular sign-up name, grants nothing. The deploy gave it
-  once (0.61.0, `platformRoles:grantAdminToRecordedCreator`) to the one account the creator records name: before 0.61.0
-  only that account, picked by its sign-up name, could write an organization's `createdByAccountId`, `ownerAccountId` or
-  an `organizationCreations` reservation. It does nothing once an account holds the role.
+- `organizations:create` records the creating account as the owner. Any signed-in account may create a **self-hosted**
+  organization, which costs Jive nothing (0.62.0). A **managed** one gets a Convex deployment in Jive's team, which Jive
+  pays for, so only an account holding the `admin` platform role may create one (`model/platformRole.ts`) until billing
+  details exist; any other account is refused with "Managed organizations need billing details, which are coming soon. Create a self-hosted organization meanwhile." before anything is reserved or created. The role is a
+  field on the account record, never a name: changing a username, or having any particular sign-up name, grants nothing.
+  0.61.0's deploy gave production's admin the role once; only a deployment admin writes it.
 - A deploy records the platform admin on each organization in `REGISTRATIONS` that has no owner
   (`organizations:recordRegisteredOwner`): `jive-sh` and `open-empires`. It writes no other organization, never replaces
   an owner, and refuses a row a person created.
@@ -672,7 +672,7 @@ one (`ssh:afterDeploy`), turns each recorded owner into an owner membership (`or
 records the owner of each registered organization that has none, and prints how many organizations have no owner
 membership, which no account sees, and how many registered ones have one (`organizations:membershipCounts`).
 
-The deploy manifest runs `afterDeploy:run` instead: it gives the `admin` platform role and records the admin on
+The deploy manifest runs `afterDeploy:run` instead: it records the admin on
 unrecorded signing passkeys (`platformRoles.ts`), then audits the provisioning rows (`provisioningAudit:afterDeploy`).
 
 Until `codeRepositories.provision` and a CLI call that creates a connection exist, a deployment admin registers
@@ -743,9 +743,9 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   created the signing passkey ensures or signs with it, and a second account gets the same `ConvexError` shape as
   other refusals; a passkey with no recorded creator is refused to every account, its organization's owner included,
   until the deploy records one.
-- `test/platform-role.test.ts`: the deploy gives the `admin` platform role to the one account the creator records name,
-  once, and to no one when they name none or several; only that account may create organizations; renaming an account,
-  or giving a second account the admin's sign-up name, grants nothing; a deploy records the admin as a registered
+- `test/platform-role.test.ts`: any signed-in account creates a self-hosted organization it owns; only an admin may
+  start a managed one, and every other account gets the billing message at each step; renaming an account, or giving a
+  second account the admin's sign-up name, grants nothing; a deploy records the admin as a registered
   organization's owner and refuses with several admins; unrecorded signing passkeys get the admin as their creator.
 - `test/provision.test.ts`, on an anonymous local Convex backend (no Convex account):
   - **Setup:** the npm connection is made by running `connect-npm` with the token piped in.
