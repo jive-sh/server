@@ -1283,6 +1283,7 @@ export declare const internal: {
         checkedProvisioningRows: number;
         invalidProvisioningRows: number;
         signingPasskeyCreatorsRecorded: number;
+        sshKeyCommentsRewritten: number;
       }
     >;
   };
@@ -2451,7 +2452,7 @@ export declare const internal: {
     ensureKey: FunctionReference<
       "action",
       "internal",
-      { accountId: Id<"accounts">; username: string },
+      { accountId: Id<"accounts"> },
       null
     >;
     sealedKey: FunctionReference<

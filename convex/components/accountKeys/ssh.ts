@@ -3,7 +3,7 @@ import { Effect, pipe } from "effect";
 import { internal } from "./_generated/api";
 import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { openWithDeploymentKey, sealWithDeploymentKey } from "../../model/sealing";
-import { generateSshKey, signWithSshKey } from "./sshKeys";
+import { generateSshKey, signWithSshKey, withKeyComment } from "./sshKeys";
 
 /**
  * The account's SSH key. The installing app checks the session, then calls these with the account id. One key per
@@ -18,12 +18,12 @@ const arrayBuffer = (bytes: Uint8Array): ArrayBuffer => bytes.slice().buffer;
 
 /** The account's public key, creating the key on the first call. Idempotent: one key per account. */
 export const createKey = action({
-  args: { accountId: v.string(), username: v.string() },
+  args: { accountId: v.string() },
   returns: v.object({ publicKey: v.string() }),
-  handler: async (ctx, { accountId, username }) => {
+  handler: async (ctx, { accountId }) => {
     const existing = await ctx.runQuery(internal.ssh.publicKeyForAccount, { accountId });
     if (existing !== null) return { publicKey: existing };
-    const generated = await generateSshKey(`${username}@jive.sh`);
+    const generated = await generateSshKey();
     const { sealed, keyVersion } = await Effect.runPromise(pipe(sealWithDeploymentKey(generated.privateKeyPkcs8), Effect.mapError(sealedFailure)));
     const publicKey = await ctx.runMutation(internal.ssh.storeKey, {
       accountId,
@@ -32,6 +32,25 @@ export const createKey = action({
       keyVersion,
     });
     return { publicKey };
+  },
+});
+
+/**
+ * Gives every stored public key line the comment `jive.sh` (`withKeyComment`), replacing the `<username>@jive.sh` keys
+ * made before 0.63.0 had. Only the comment changes. Answers how many lines it rewrote; run again, it rewrites none.
+ */
+export const setKeyComments = mutation({
+  args: {},
+  returns: v.number(),
+  handler: async (ctx) => {
+    let rewritten = 0;
+    for (const key of await ctx.db.query("sshKeys").collect()) {
+      const publicKey = withKeyComment(key.publicKey);
+      if (publicKey === null || publicKey === key.publicKey) continue;
+      await ctx.db.patch(key._id, { publicKey });
+      rewritten += 1;
+    }
+    return rewritten;
   },
 });
 

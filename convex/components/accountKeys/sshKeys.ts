@@ -34,10 +34,22 @@ export function fromBase64(value: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(atob(value), (character) => character.charCodeAt(0));
 }
 
-/** `ssh-ed25519 <base64 key blob> <comment>`, the key blob being `string "ssh-ed25519" || string <32 bytes>`. */
-function openSshPublicKey(rawPublicKey: Uint8Array, comment: string): string {
+/** The comment on every account key's public key line. It names no account (Alex, 2026-12-05: "remove the username from the ssh key comment"). */
+export const SSH_KEY_COMMENT = "jive.sh";
+
+/** `ssh-ed25519 <base64 key blob> jive.sh`, the key blob being `string "ssh-ed25519" || string <32 bytes>`. */
+function openSshPublicKey(rawPublicKey: Uint8Array): string {
   const blob = concat(sshString(new TextEncoder().encode(ALGORITHM)), sshString(rawPublicKey));
-  return `${ALGORITHM} ${toBase64(blob)} ${comment}`;
+  return `${ALGORITHM} ${toBase64(blob)} ${SSH_KEY_COMMENT}`;
+}
+
+/**
+ * The same public key line with the comment `SSH_KEY_COMMENT`: the algorithm and key blob are kept as they are, so the
+ * key, and every signature made with it, stays valid. Null for a line that isn't `<algorithm> <blob> [comment]`.
+ */
+export function withKeyComment(publicKey: string): string | null {
+  const [algorithm, blob] = publicKey.trim().split(/\s+/);
+  return algorithm === undefined || blob === undefined ? null : `${algorithm} ${blob} ${SSH_KEY_COMMENT}`;
 }
 
 export interface GeneratedSshKey {
@@ -47,12 +59,12 @@ export interface GeneratedSshKey {
   readonly privateKeyPkcs8: string;
 }
 
-export async function generateSshKey(comment: string): Promise<GeneratedSshKey> {
+export async function generateSshKey(): Promise<GeneratedSshKey> {
   const generated = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
   if (!("privateKey" in generated)) throw new Error("Ed25519 key generation did not return a key pair");
   const rawPublicKey = new Uint8Array(await crypto.subtle.exportKey("raw", generated.publicKey));
   const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", generated.privateKey));
-  return { publicKey: openSshPublicKey(rawPublicKey, comment), privateKeyPkcs8: toBase64(pkcs8) };
+  return { publicKey: openSshPublicKey(rawPublicKey), privateKeyPkcs8: toBase64(pkcs8) };
 }
 
 /**

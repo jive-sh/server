@@ -14,7 +14,7 @@ import { NOT_SIGNED_IN, resolveAndExtendSession, resolveSession } from "./model/
  */
 
 
-/** The account's OpenSSH public key (`ssh-ed25519 … <handle>@jive.sh`). */
+/** The account's OpenSSH public key (`ssh-ed25519 … jive.sh`). */
 export const publicKey = query({
   args: { sessionToken: v.string() },
   returns: v.object({ publicKey: v.string() }),
@@ -58,13 +58,13 @@ export const caller = internalMutation({
  * Makes sure the account has its SSH key, creating it when it has none: the component's `createKey` is idempotent.
  * Called by `auth:register` before it returns, so a new account has its key from its first session.
  */
-export async function ensureAccountKey(ctx: ActionCtx, account: { readonly accountId: Id<"accounts">; readonly username: string }): Promise<void> {
-  await ctx.runAction(components.accountKeys.ssh.createKey, { accountId: account.accountId, username: account.username });
+export async function ensureAccountKey(ctx: ActionCtx, account: { readonly accountId: Id<"accounts"> }): Promise<void> {
+  await ctx.runAction(components.accountKeys.ssh.createKey, { accountId: account.accountId });
 }
 
 /** `ensureAccountKey` for a mutation that creates an account (`seed:accountWithPasskey`), which schedules it. */
 export const ensureKey = internalAction({
-  args: { accountId: v.id("accounts"), username: v.string() },
+  args: { accountId: v.id("accounts") },
   returns: v.null(),
   handler: async (ctx, account) => {
     await ensureAccountKey(ctx, account);

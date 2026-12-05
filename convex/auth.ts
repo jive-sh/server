@@ -90,7 +90,7 @@ export const register = action({
       trustedMachineName,
     });
     // Every account has its SSH key from sign-up; nobody creates one later (Alex, 2026-11-01).
-    await ensureAccountKey(ctx, { accountId, username: spent.registration.username });
+    await ensureAccountKey(ctx, { accountId });
     return { sessionToken, expiresAt, username: spent.registration.username };
   },
 });

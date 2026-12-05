@@ -312,11 +312,13 @@ create keys. You can fetch the public key or sign". Each account has exactly one
 - **Sign-up:** `auth:register` creates the key before it returns, so an account has it from its first session.
   `seed:accountWithPasskey` schedules the same.
 - **Deploy:** `ssh:afterDeploy`, run by the deploy's after-deploy step `deploys:afterDeploy`, gives any account without a key one.
+- **Comment:** every key line ends with the comment `jive.sh`, naming no account. Keys made before 0.63.0 ended with
+  `<username>@jive.sh`; `afterDeploy:run` rewrites those lines (`accountKeys` `ssh:setKeyComments`), keeping the key itself.
 - **Calls:** `convex/ssh.ts` checks the session and calls the component. These two are the whole public API:
 
 | Call | Kind | What it does |
 | --- | --- | --- |
-| `ssh:publicKey({ sessionToken })` | query | The account's OpenSSH public key, `{ publicKey: "ssh-ed25519 … <handle>@jive.sh" }` |
+| `ssh:publicKey({ sessionToken })` | query | The account's OpenSSH public key, `{ publicKey: "ssh-ed25519 … jive.sh" }`; the comment names no account (0.63.0) |
 | `ssh:sign({ sessionToken, data })` | action | Signs `data` (bytes) and returns `signature` (bytes) in SSH's encoding, `string "ssh-ed25519" \|\| string <64-byte signature>` |
 
 `sign` returns exactly what an SSH agent puts in `SSH_AGENT_SIGN_RESPONSE`, and never reads `data`, so a local agent

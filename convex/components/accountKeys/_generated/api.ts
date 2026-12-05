@@ -129,7 +129,7 @@ export const api: {
     createKey: FunctionReference<
       "action",
       "public",
-      { accountId: string; username: string },
+      { accountId: string },
       { publicKey: string }
     >;
     importExisting: FunctionReference<
@@ -156,6 +156,7 @@ export const api: {
       { accountId: string },
       null | { keyVersion: number; sealedPrivateKey: string }
     >;
+    setKeyComments: FunctionReference<"mutation", "public", {}, number>;
     sign: FunctionReference<
       "action",
       "public",

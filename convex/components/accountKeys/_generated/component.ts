@@ -143,7 +143,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       createKey: FunctionReference<
         "action",
         "internal",
-        { accountId: string; username: string },
+        { accountId: string },
         { publicKey: string },
         Name
       >;
@@ -172,6 +172,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         { accountId: string },
         null | { keyVersion: number; sealedPrivateKey: string },
+        Name
+      >;
+      setKeyComments: FunctionReference<
+        "mutation",
+        "internal",
+        {},
+        number,
         Name
       >;
       sign: FunctionReference<
