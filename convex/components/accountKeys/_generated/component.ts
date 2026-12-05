@@ -73,6 +73,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null | { credential: string },
         Name
       >;
+      remove: FunctionReference<
+        "mutation",
+        "internal",
+        { organizationId: string },
+        null,
+        Name
+      >;
       save: FunctionReference<
         "action",
         "internal",

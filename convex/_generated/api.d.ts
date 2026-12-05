@@ -962,6 +962,12 @@ export declare const api: {
         name: string;
       }>
     >;
+    remove: FunctionReference<
+      "mutation",
+      "public",
+      { name: string; sessionToken: string },
+      null
+    >;
     usage: FunctionReference<
       "action",
       "public",

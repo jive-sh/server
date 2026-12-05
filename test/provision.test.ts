@@ -715,6 +715,45 @@ describe("organizations and their Convex servers", () => {
     expect(convexCloud.projects.length).toBe(projects);
   }, TIMEOUT);
 
+  test("an owner removes a self-hosted organization with no repository or connection, and frees its name; nobody else can, nor remove a managed one or one with a repository", async () => {
+    const client = new ConvexHttpClient(convexUrl);
+    const refusal = (promise: Promise<unknown>) => promise.then(() => "no refusal", (error: { data?: unknown; message: string }) => typeof error.data === "string" ? error.data : error.message);
+    const remove = (sessionToken: string, name: string) => client.mutation(api.organizations.remove, { sessionToken, name });
+    const list = (sessionToken: string) => client.query(api.organizations.list, { sessionToken }).then((all) => all.map((listed) => listed.name));
+    const name = `removable-${run}`;
+    const selfHosted = { hosting: "selfHosted", url: "https://removable.example", adminKey: "removable-key" };
+    expect((await createOrganization(other.sessionToken, name, selfHosted)).body.status).toBe("success");
+
+    expect(await refusal(remove(person.sessionToken, name))).toBe("This organization is unavailable to this account.");
+    expect(await refusal(remove("jive_not-a-token", name))).toContain("no live session");
+    expect(await list(other.sessionToken)).toContain(name);
+
+    const organizationId = JSON.parse(await convex(["run", "--inline-query", `return (await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "${name}")).unique())._id`])) as string;
+    await remove(other.sessionToken, name);
+    expect(await list(other.sessionToken)).not.toContain(name);
+    // Nothing Jive kept for it is left.
+    const leftOver = JSON.parse(await convex(["run", "--inline-query", `return { organization: await ctx.db.get("${organizationId}"), memberships: (await ctx.db.query("organizationMemberships").collect()).filter((row) => row.organizationId === "${organizationId}").length, implementations: (await ctx.db.query("resourceImplementations").collect()).filter((row) => row.organizationId === "${organizationId}").length }`]));
+    expect(leftOver).toEqual({ organization: null, memberships: 0, implementations: 0 });
+    const credential = await convex(["run", "--component", "accountKeys", "--inline-query", `return (await ctx.db.query("convexServerCredentials").collect()).filter((row) => row.organizationId === "${organizationId}").length`]);
+    expect(JSON.parse(credential)).toBe(0);
+    // The name is free again.
+    expect((await createOrganization(other.sessionToken, name, selfHosted)).body.status).toBe("success");
+    await remove(other.sessionToken, name);
+
+    // A managed organization the person owns: refused, and kept.
+    const managed = `removable-managed-${run}`;
+    expect((await createOrganization(person.sessionToken, managed, { hosting: "managed" })).body.status).toBe("success");
+    expect(await refusal(remove(person.sessionToken, managed))).toBe("Only a self-hosted organization can be removed.");
+    expect(await list(person.sessionToken)).toContain(managed);
+
+    // One with a registered repository: refused, and kept.
+    const withRepository = `removable-repository-${run}`;
+    expect((await createOrganization(other.sessionToken, withRepository, selfHosted)).body.status).toBe("success");
+    await registerRepository(withRepository, { repositoryId: `${run}-removable`, repositoryOwnerId: `${run}-removable-owner`, owner: withRepository, name: "kept" });
+    expect(await refusal(remove(other.sessionToken, withRepository))).toBe("Remove the organization's repositories and connections first.");
+    expect(await list(other.sessionToken)).toContain(withRepository);
+  }, TIMEOUT);
+
   test("a registration never adopts an organization a person created, by either seed", async () => {
     const name = `created-${run}`;
     await createOrganization(person.sessionToken, name, { hosting: "selfHosted", url: "https://attacker.example", adminKey: "attacker-key" });

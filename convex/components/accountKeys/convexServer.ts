@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { Effect, pipe } from "effect";
 import { internal } from "./_generated/api";
-import { action, internalMutation, internalQuery } from "./_generated/server";
+import { action, mutation, internalMutation, internalQuery } from "./_generated/server";
 import { openWithDeploymentKey, sealWithDeploymentKey } from "../../model/sealing";
 
 /**
@@ -55,6 +55,17 @@ export const store = internalMutation({
     const existing = await ctx.db.query("convexServerCredentials").withIndex("by_organization", (q) => q.eq("organizationId", args.organizationId)).unique();
     if (existing === null) await ctx.db.insert("convexServerCredentials", args);
     else await ctx.db.patch(existing._id, { sealedCredential: args.sealedCredential, keyVersion: args.keyVersion });
+    return null;
+  },
+});
+
+/** Deletes the organization's stored admin key, when it has one (`organizations:remove`). */
+export const remove = mutation({
+  args: { organizationId: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { organizationId }) => {
+    const stored = await ctx.db.query("convexServerCredentials").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).unique();
+    if (stored !== null) await ctx.db.delete(stored._id);
     return null;
   },
 });

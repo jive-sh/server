@@ -3,13 +3,13 @@ import { Effect, Option } from "effect";
 import { makeFunctionReference } from "convex/server";
 import { components, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { action, internalMutation, internalQuery, query, type DatabaseReader } from "./_generated/server";
+import { action, internalMutation, internalQuery, mutation, query, type DatabaseReader } from "./_generated/server";
 import { CONVEX_DEPLOYMENT_IMPLEMENTATION, convexServer, convexServerChoice, ORGANIZATION_NAME, publicConvexServer, publicConvexServerOf, type ConvexServer } from "./model/convexServers";
 import { currentMonthUsage, readCurrentMonthUsage, usageReader } from "./model/convexDeploymentUsage";
 import { deployTargetOf } from "./model/deployTarget";
 import { memberOf } from "./model/memberOrganization";
 import { billingOf, measuredBilling } from "./model/organizationBilling";
-import { organizationConnector, organizationConnectorGroups, readConnectorGroups, readConnectors, readWorkflowResourceConnections } from "./model/organizationConnectors";
+import { organizationConnector, organizationConnectorGroups, readConnectorGroups, readConnectors, readWorkflowConnections, readWorkflowResourceConnections } from "./model/organizationConnectors";
 import { sameSnapshotTarget, utcMonth } from "./model/organizationSnapshot";
 import { organizationWorkflows, readWorkflows } from "./model/organizationWorkflows";
 import { accountOfSession, maySeedAdopt, NOT_THE_OWNER, organizationsOwnedBy } from "./model/organizationOwner";
@@ -310,6 +310,36 @@ export const recordRegisteredOwner = internalMutation({
     await ctx.db.patch(organization._id, { ownerAccountId: account._id });
     await initializeOwnerMembership(ctx.db, (await ctx.db.get(organization._id))!);
     return true;
+  },
+});
+
+/**
+ * Removes a self-hosted organization its owner no longer wants, with what Jive keeps for it: its memberships, its
+ * provisioning setting, its snapshots, its pending connection requests and its server's admin key. Only an owner, only a
+ * self-hosted organization (a managed one has a deployment in Jive's team to remove too), and only once it has no code
+ * repository and no connection, so nothing another record or component refers to is left pointing at it. The name is
+ * free again afterwards.
+ */
+export const remove = mutation({
+  args: { sessionToken: v.string(), name: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { sessionToken, name }) => {
+    const { organization, role } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, sessionToken), name });
+    if (role !== "owner") throw new ConvexError(NOT_THE_OWNER);
+    if (organization.convexServer?.hosting !== "selfHosted") throw new ConvexError("Only a self-hosted organization can be removed.");
+    const repositories = await ctx.db.query("codeRepositories").withIndex("by_organization", (q) => q.eq("organizationId", organization._id)).first();
+    const { hasToken } = await ctx.runQuery(components.accountKeys.npmConnection.status, { organizationId: organization._id });
+    if (repositories !== null || hasToken || (await readWorkflowConnections(ctx, organization._id)).length > 0) {
+      throw new ConvexError("Remove the organization's repositories and connections first.");
+    }
+    const memberships = await ctx.db.query("organizationMemberships").withIndex("by_organization_and_account", (q) => q.eq("organizationId", organization._id)).collect();
+    const implementations = await ctx.db.query("resourceImplementations").withIndex("by_organization_and_kind", (q) => q.eq("organizationId", organization._id)).collect();
+    const snapshots = await ctx.db.query("organizationSnapshots").withIndex("by_organization", (q) => q.eq("organizationId", organization._id)).collect();
+    const requests = (await ctx.db.query("connectionRequests").collect()).filter((request) => request.organizationId === organization._id);
+    for (const row of [...memberships, ...implementations, ...snapshots, ...requests]) await ctx.db.delete(row._id);
+    await ctx.runMutation(components.accountKeys.convexServer.remove, { organizationId: organization._id });
+    await ctx.db.delete(organization._id);
+    return null;
   },
 });
 

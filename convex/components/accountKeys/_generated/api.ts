@@ -68,6 +68,12 @@ export const api: {
       { organizationId: string },
       null | { credential: string }
     >;
+    remove: FunctionReference<
+      "mutation",
+      "public",
+      { organizationId: string },
+      null
+    >;
     save: FunctionReference<
       "action",
       "public",

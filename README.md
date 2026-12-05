@@ -507,6 +507,10 @@ the insertion transaction. `organizationMemberships:set`, internal, is a deploym
   details exist; any other account is refused with "Managed organizations need billing details, which are coming soon. Create a self-hosted organization meanwhile." before anything is reserved or created. The role is a
   field on the account record, never a name: changing a username, or having any particular sign-up name, grants nothing.
   0.61.0's deploy gave production's admin the role once; only a deployment admin writes it.
+- `organizations:remove` lets an owner remove a self-hosted organization that has no code repository and no connection
+  (0.64.0): it deletes the organization, its memberships, its provisioning setting, its snapshots, its pending connection
+  requests and its server's stored admin key, and the name is free again. A managed organization, which also has a
+  deployment in Jive's team, is refused.
 - A deploy records the platform admin on each organization in `REGISTRATIONS` that has no owner
   (`organizations:recordRegisteredOwner`): `jive-sh` and `open-empires`. It writes no other organization, never replaces
   an owner, and refuses a row a person created.
