@@ -7,6 +7,7 @@ import { v } from "convex/values";
 import { convexServer } from "./model/convexServers";
 import { packageKind } from "./packageIndex";
 import { publishedWorkflowMetadata } from "./model/workflowCatalog";
+import { platformRole } from "./model/platformRole";
 
 /** Roughly where an address is (`model/ipLocation.ts`'s `CoarseLocation`). */
 export const coarseLocation = v.object({
@@ -100,7 +101,8 @@ export default defineSchema({
   /**
    * A person. `webAuthnUserId` is the WebAuthn user handle their passkeys were registered with (random, drawn
    * before the account exists), and `username`, the name given at sign-up, is derived from it and never changes.
-   * `chosenUsername` is what the person set to be shown as instead (`model/usernames.ts`).
+   * `chosenUsername` is what the person set to be shown as instead (`model/usernames.ts`). `platformRole` is what the
+   * account may do on Jive itself (`model/platformRole.ts`); neither name grants anything.
    */
   accounts: defineTable({
     username: v.string(),
@@ -110,7 +112,8 @@ export default defineSchema({
     preferences: v.optional(accountPreferences),
     webAuthnUserId: v.string(),
     createdAt: v.number(),
-  }).index("by_username", ["username"]),
+    platformRole: v.optional(platformRole),
+  }).index("by_username", ["username"]).index("by_platform_role", ["platformRole"]),
 
   /** Every username an account set, lower case. A row is never deleted, so a given-up name is nobody else's. */
   usernames: defineTable({

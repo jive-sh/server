@@ -103,11 +103,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { createdByAccountId: null | string; exists: boolean },
         Name
       >;
-      recordPasskeyCreator: FunctionReference<
+      recordCreatorOfUnrecordedPasskeys: FunctionReference<
         "mutation",
         "internal",
-        { accountId: string; organizationId: string },
-        null,
+        { accountId: string },
+        number,
         Name
       >;
       save: FunctionReference<

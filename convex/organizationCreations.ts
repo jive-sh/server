@@ -1,7 +1,8 @@
 import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction, internalMutation } from "./_generated/server";
-import { accountOfSession, mayCreateOrganizations, organizationsOwnedBy } from "./model/organizationOwner";
+import { accountOfSession, organizationsOwnedBy } from "./model/organizationOwner";
+import { mayCreateOrganizations } from "./model/platformRole";
 import { NOT_SIGNED_IN } from "./model/sessions";
 import { jiveTeam, jiveTeamApi, JIVE_SERVER_PROJECT, publicConvexServer, publicConvexServerOf } from "./model/convexServers";
 import { createProject, createProductionDeployment, findProductionDeployment, findProject, teamOfToken } from "./model/convexManagementApi";

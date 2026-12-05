@@ -152,10 +152,12 @@ describe("every account has its key", () => {
 const fromBase64 = (value: string) => Uint8Array.from(atob(value), (character) => character.charCodeAt(0));
 
 describe("the organization's npm connection", () => {
+  /** The handle of the account that owns `seed`'s organizations; a fixture name, which grants nothing. */
+  const ORGANIZATION_OWNER = "organization-owner";
   const seed = async (name: string) => {
     const unique = `${name}-${crypto.randomUUID()}`;
     const repository = { repositoryId: `repo-${unique}`, repositoryOwnerId: `owner-${unique}`, owner: "jive-sh", name: unique };
-    const { organizationId } = await organizationOwnedBy("fir-brick-lens", { organizationName: unique, repository });
+    const { organizationId } = await organizationOwnedBy(ORGANIZATION_OWNER, { organizationName: unique, repository });
     return { organizationId, repositoryOwner: repository.owner, repositoryName: repository.name };
   };
 
@@ -164,7 +166,7 @@ describe("the organization's npm connection", () => {
     convex(["run", "npmConnection:save", JSON.stringify({ organizationId, token: "npm-token-value" }), "--component", "accountKeys"]);
 
   /** The account `seed`'s organizations name as their owner. */
-  const ownerSession = () => sessionOfAccountNamed("fir-brick-lens");
+  const ownerSession = () => sessionOfAccountNamed(ORGANIZATION_OWNER);
   const NOT_THE_OWNER = "This account doesn't own this organization.";
   const passkeysOf = async (organizationId: string) => JSON.parse(await convex(["run", "--component", "accountKeys", "--inline-query",
     `return (await ctx.db.query("signingPasskeys").collect()).filter((key) => key.organizationId === "${organizationId}")`])) as Array<unknown>;
@@ -318,25 +320,11 @@ describe("the organization's npm connection", () => {
     expect(JSON.parse(stored)).toEqual([accounts.find((account) => account.username === creatorName)!.accountId]);
   }, TIMEOUT);
 
-  test("a passkey created before its creator was recorded belongs to fir-brick-lens, recorded on that account's first use; any other account is refused", async () => {
+  test("a passkey with no recorded creator is refused to every account, its organization's owner included, until the deploy records one; then only that account uses it", async () => {
     const seeded = await seed("account-keys-passkey-unrecorded");
-    // The account fir-brick-lens, with a live session, as on production.
-    // `convex run` prints nothing when the query returns null.
-    const findOwner = async () => {
-      const printed = (await convex(["run", "--inline-query",
-        `return (await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", "fir-brick-lens")).first())?._id ?? null`])).trim();
-      return printed === "" || printed === "null" ? null : JSON.parse(printed) as string;
-    };
-    if (await findOwner() === null) {
-      const accountRows = resolve(SCRATCH_DIR, "owner-account.jsonl");
-      writeFileSync(accountRows, `${JSON.stringify({ username: "fir-brick-lens", webAuthnUserId: "fir-brick-lens-test", createdAt: Date.now() })}\n`);
-      await convex(["import", "--table", "accounts", "--append", "--yes", accountRows]);
-    }
-    const ownerId = (await findOwner())!;
-    const owner = `jive_owner-${crypto.randomUUID()}`;
-    const sessionRows = resolve(SCRATCH_DIR, "owner-session.jsonl");
-    writeFileSync(sessionRows, `${JSON.stringify({ accountId: ownerId, tokenHash: await sha256Hex(owner), origin: "browser", createdAt: Date.now(), expiresAt: Date.now() + 60 * 60 * 1000 })}\n`);
-    await convex(["import", "--table", "sessions", "--append", "--yes", sessionRows]);
+    const owner = await ownerSession();
+    const ownerId = JSON.parse(await convex(["run", "--inline-query",
+      `return (await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", "${ORGANIZATION_OWNER}")).first())._id`])) as string;
     // A passkey as 0.18.0 and earlier stored it: no creator.
     const passkeyRows = resolve(SCRATCH_DIR, "unrecorded-passkey.jsonl");
     writeFileSync(passkeyRows, `${JSON.stringify({
@@ -348,6 +336,9 @@ describe("the organization's npm connection", () => {
     const argsOf = (sessionToken: string) => ({ sessionToken, repositoryOwner: seeded.repositoryOwner, repositoryName: seeded.repositoryName });
     const other = await signedIn();
     expect(await refusal(client.action(api.signingPasskey.ensure, argsOf(other)))).toBe(NOT_THE_OWNER);
+    expect(await refusal(client.action(api.signingPasskey.ensure, argsOf(owner)))).toBe("This organization's signing passkey belongs to another account.");
+    // What the deploy does with the platform admin's id (`platformRoles:recordSigningPasskeyCreators`).
+    await convex(["run", "npmConnection:recordCreatorOfUnrecordedPasskeys", JSON.stringify({ accountId: ownerId }), "--component", "accountKeys"]);
     expect(await client.action(api.signingPasskey.ensure, argsOf(owner))).toEqual({ credentialId: "unrecorded-credential", publicKeySpki: "unrecorded-public-key" });
     expect(await refusal(client.action(api.signingPasskey.ensure, argsOf(other)))).toBe(NOT_THE_OWNER);
     const stored = await convex(["run", "--component", "accountKeys", "--inline-query",

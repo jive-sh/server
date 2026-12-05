@@ -1274,6 +1274,22 @@ export declare const api: {
  * ```
  */
 export declare const internal: {
+  afterDeploy: {
+    run: FunctionReference<
+      "action",
+      "internal",
+      { environment: string; sourceCommitSha: string },
+      {
+        checkedProvisioningRows: number;
+        invalidProvisioningRows: number;
+        platformAdmin:
+          | { status: "alreadyGranted" }
+          | { status: "granted" }
+          | { recordedAccounts: number; status: "notGranted" };
+        signingPasskeyCreatorsRecorded: number;
+      }
+    >;
+  };
   approvalDevices: {
     forgetUnregistered: FunctionReference<
       "mutation",
@@ -2218,6 +2234,22 @@ export declare const internal: {
       }
     >;
   };
+  platformRoles: {
+    grantAdminToRecordedCreator: FunctionReference<
+      "mutation",
+      "internal",
+      {},
+      | { status: "alreadyGranted" }
+      | { status: "granted" }
+      | { recordedAccounts: number; status: "notGranted" }
+    >;
+    recordSigningPasskeyCreators: FunctionReference<
+      "mutation",
+      "internal",
+      {},
+      number
+    >;
+  };
   provision: {
     configuredImplementation: FunctionReference<
       "query",
@@ -2304,14 +2336,6 @@ export declare const internal: {
       "internal",
       { implementation: string; kind: string; organizationName: string },
       null
-    >;
-  };
-  signingPasskey: {
-    accountNamed: FunctionReference<
-      "query",
-      "internal",
-      { username: string },
-      null | string
     >;
   };
   signInRequests: {

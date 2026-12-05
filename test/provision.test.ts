@@ -5,7 +5,7 @@ import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
 import { sha256Hex } from "../convex/model/tokens";
-import { registerAccount, sessionOfAccountNamed } from "./support/accounts";
+import { PLATFORM_ADMIN_FIXTURE, registerAccount, sessionOfPlatformAdmin } from "./support/accounts";
 import { createSoftwarePasskey } from "./support/softwareAuthenticator";
 import { LOCAL_ENV, SERVER_DIR, TEST_CONNECTION_KEY, TIMEOUT, convex, generateGithubActionsJwks, run, initLocalDeployment, startDevServer, type DevServer } from "./support/localBackend";
 
@@ -693,7 +693,7 @@ describe("organizations and their Convex servers", () => {
   let other: { sessionToken: string };
 
   beforeAll(async () => {
-    person = { sessionToken: await sessionOfAccountNamed("fir-brick-lens") };
+    person = { sessionToken: await sessionOfPlatformAdmin() };
     other = await registerAccount(new ConvexHttpClient(convexUrl), await createSoftwarePasskey("jive.sh"));
   }, TIMEOUT);
 
@@ -1041,7 +1041,7 @@ describe("organizations and their Convex servers", () => {
 
   test("Jive's team token is never sent to a deployment recorded in another team, and a deployment's failure is reported without its text", async () => {
     const address = (name: string) => `http://127.0.0.1:${managementApi.port}/deployment/${name}`;
-    const ownerId = JSON.parse(await convex(["run", "--inline-query", `return (await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", "fir-brick-lens")).first())._id`]));
+    const ownerId = JSON.parse(await convex(["run", "--inline-query", `return (await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", "${PLATFORM_ADMIN_FIXTURE}")).first())._id`]));
     mkdirSync(resolve(SERVER_DIR, ".test-home"), { recursive: true });
     const rows = resolve(SERVER_DIR, ".test-home", `usage-${run}.jsonl`);
     writeFileSync(rows, [
@@ -1229,7 +1229,7 @@ describe("organizations and their Convex servers", () => {
 
     test("a signed-out session, an expired one and a made-up token are refused", async () => {
       const { name, repository } = await ownedOrganization("dead");
-      const signedOut = await sessionOfAccountNamed("fir-brick-lens");
+      const signedOut = await sessionOfPlatformAdmin();
       await new ConvexHttpClient(convexUrl).mutation(api.sessions.signOut, { sessionToken: signedOut });
       const expired = `jive_expired-${crypto.randomUUID()}`;
       await importRows("sessions", [{ accountId: ownerId, tokenHash: await sha256Hex(expired), origin: "browser", createdAt: Date.now() - 2000, expiresAt: Date.now() - 1000 }]);
@@ -1429,7 +1429,7 @@ describe("organizations and their Convex servers", () => {
       expect((await createOrganization(other.sessionToken, `others-second-${run}`, { hosting: "managed" })).body).toMatchObject({ status: "error", errorData: "This account may not create an organization." });
     }, TIMEOUT);
 
-    test("a deploy records fir-brick-lens as the owner of the registered organizations and of no other, and never over a recorded owner or on a row a person made", async () => {
+    test("a deploy records the platform admin as the owner of the registered organizations and of no other, and never over a recorded owner or on a row a person made", async () => {
       for (const name of ["jive-sh", "open-empires"]) expect((await rowOf(name)).ownerAccountId).toBe(ownerId);
       const unregistered = await run_(["bunx", "convex", "run", "organizations:recordRegisteredOwner", JSON.stringify({ organizationName: `ownerless-seeded-${run}` })]);
       expect(unregistered.exitCode).not.toBe(0);

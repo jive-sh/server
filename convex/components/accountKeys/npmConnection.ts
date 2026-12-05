@@ -141,17 +141,17 @@ export const passkeyCreator = query({
   },
 });
 
-/** Records the account a passkey created before 0.18.1 belongs to; a recorded account is never replaced. */
-export const recordPasskeyCreator = mutation({
-  args: { organizationId: v.string(), accountId: v.string() },
-  returns: v.null(),
-  handler: async (ctx, { organizationId, accountId }) => {
-    const key = await ctx.db
-      .query("signingPasskeys")
-      .withIndex("by_organization_and_connector", (q) => q.eq("organizationId", organizationId).eq("connector", CONNECTOR))
-      .unique();
-    if (key !== null && key.createdByAccountId === undefined) await ctx.db.patch(key._id, { createdByAccountId: accountId });
-    return null;
+/**
+ * Records `accountId` as the creator of every passkey that has none (each created before 0.18.1), and answers how many.
+ * A recorded creator is never replaced.
+ */
+export const recordCreatorOfUnrecordedPasskeys = mutation({
+  args: { accountId: v.string() },
+  returns: v.number(),
+  handler: async (ctx, { accountId }) => {
+    const unrecorded = (await ctx.db.query("signingPasskeys").collect()).filter((key) => key.createdByAccountId === undefined);
+    for (const key of unrecorded) await ctx.db.patch(key._id, { createdByAccountId: accountId });
+    return unrecorded.length;
   },
 });
 

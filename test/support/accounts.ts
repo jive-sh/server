@@ -58,8 +58,14 @@ export async function organizationOwnedBy(username: string, input: {
   }
 }
 
+/** The handle of the account `sessionOfPlatformAdmin` imports; a fixture name, which grants nothing. */
+export const PLATFORM_ADMIN_FIXTURE = "platform-admin";
+
+/** A live session of the account holding the `admin` platform role on the local deployment (`model/platformRole.ts`). */
+export const sessionOfPlatformAdmin = (): Promise<string> => sessionOfAccountNamed(PLATFORM_ADMIN_FIXTURE, { platformRole: "admin" });
+
 /** A live session of the account with this handle on the local deployment, imported there (with the account, when it has none). */
-export async function sessionOfAccountNamed(username: string): Promise<string> {
+export async function sessionOfAccountNamed(username: string, role: { readonly platformRole?: "admin" } = {}): Promise<string> {
   const directory = resolve(SERVER_DIR, ".test-home", `session-${crypto.randomUUID()}`);
   mkdirSync(directory, { recursive: true });
   const importRow = async (table: string, row: unknown) => {
@@ -72,7 +78,7 @@ export async function sessionOfAccountNamed(username: string): Promise<string> {
     return printed === "" || printed === "null" ? undefined : JSON.parse(printed) as string;
   };
   try {
-    if (await find() === undefined) await importRow("accounts", { username, webAuthnUserId: `${username}-test`, createdAt: Date.now() });
+    if (await find() === undefined) await importRow("accounts", { username, webAuthnUserId: `${username}-test`, createdAt: Date.now(), ...role });
     const sessionToken = `jive_${username}-${crypto.randomUUID()}`;
     await importRow("sessions", { accountId: await find(), tokenHash: await sha256Hex(sessionToken), origin: "browser", createdAt: Date.now(), expiresAt: Date.now() + 60 * 60 * 1000 });
     return sessionToken;

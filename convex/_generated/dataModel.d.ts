@@ -33,6 +33,7 @@ export type DataModel = {
       createdAt: number;
       gitEmail?: string;
       gitUsername?: string;
+      platformRole?: "admin";
       preferences?: {
         appearance?: "system" | "light" | "dark";
         tabStyle?: "flat" | "boxed";
@@ -50,6 +51,7 @@ export type DataModel = {
       | "createdAt"
       | "gitEmail"
       | "gitUsername"
+      | "platformRole"
       | "preferences"
       | "preferences.appearance"
       | "preferences.tabStyle"
@@ -59,6 +61,7 @@ export type DataModel = {
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
+      by_platform_role: ["platformRole", "_creationTime"];
       by_username: ["username", "_creationTime"];
     };
     searchIndexes: {};

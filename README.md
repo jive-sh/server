@@ -337,7 +337,8 @@ which also holds the P-256 signing passkey registered on that npm account.
 `signingPasskey:ensure` and `signingPasskey:sign` act only on a passkey the caller's own account created: `ensure`
 records the creating account, and any other account is refused with "This organization's signing passkey belongs to
 another account.", a `ConvexError` like every other refusal here. A passkey created before 0.18.1 recorded no
-creator, so it belongs to `fir-brick-lens`, recorded as its creator on that account's first use. Both act only for an
+creator; since 0.61.0 the deploy records the platform admin as its creator (`platformRoles:recordSigningPasskeyCreators`),
+and a passkey with no recorded creator is refused to every account. Both act only for an
 organization whose record names the caller's account as its owner (Who may act for an organization, below). Until 0.18.1 any signed-in Jive account could sign with any organization's npm passkey.
 No
 person's session reads or replaces the token: `npmSessions:token` and `npmSessions:save`, which let any Jive account
@@ -498,9 +499,13 @@ doesn't. A removed user's next call is refused, and adding them again gives only
 membership once. `membershipsInitialized` prevents a later deploy from restoring revoked membership, even while
 `ownerAccountId` remains on the legacy organization record. New organizations initialize their owner's membership in
 the insertion transaction. `organizationMemberships:set`, internal, is a deployment admin's. Usage and person provisioning recheck authorization after external calls before returning data.
-- `organizations:create` records the creating account. It stays limited to `fir-brick-lens` until Alex says who else may
-  create one, so owning an organization is no right to create another.
-- A deploy records `fir-brick-lens` on each organization in `REGISTRATIONS` that has no owner
+- `organizations:create` records the creating account. Only an account holding the `admin` platform role may create one
+  (`model/platformRole.ts`), so owning an organization is no right to create another. The role is a field on the account
+  record, never a name: changing a username, or having any particular sign-up name, grants nothing. The deploy gave it
+  once (0.61.0, `platformRoles:grantAdminToRecordedCreator`) to the one account the creator records name: before 0.61.0
+  only that account, picked by its sign-up name, could write an organization's `createdByAccountId`, `ownerAccountId` or
+  an `organizationCreations` reservation. It does nothing once an account holds the role.
+- A deploy records the platform admin on each organization in `REGISTRATIONS` that has no owner
   (`organizations:recordRegisteredOwner`): `jive-sh` and `open-empires`. It writes no other organization, never replaces
   an owner, and refuses a row a person created.
 
@@ -667,6 +672,9 @@ one (`ssh:afterDeploy`), turns each recorded owner into an owner membership (`or
 records the owner of each registered organization that has none, and prints how many organizations have no owner
 membership, which no account sees, and how many registered ones have one (`organizations:membershipCounts`).
 
+The deploy manifest runs `afterDeploy:run` instead: it gives the `admin` platform role and records the admin on
+unrecorded signing passkeys (`platformRoles.ts`), then audits the provisioning rows (`provisioningAudit:afterDeploy`).
+
 Until `codeRepositories.provision` and a CLI call that creates a connection exist, a deployment admin registers
 repositories and connections by hand.
 
@@ -733,7 +741,12 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   signature verifies against the public key; a made-up or revoked session, and an account with no key, are refused.
   For the organization's npm connection: no person's session reads or replaces the token; only the account that
   created the signing passkey ensures or signs with it, and a second account gets the same `ConvexError` shape as
-  other refusals; a passkey with no recorded creator belongs to `fir-brick-lens`, recorded on its first use.
+  other refusals; a passkey with no recorded creator is refused to every account, its organization's owner included,
+  until the deploy records one.
+- `test/platform-role.test.ts`: the deploy gives the `admin` platform role to the one account the creator records name,
+  once, and to no one when they name none or several; only that account may create organizations; renaming an account,
+  or giving a second account the admin's sign-up name, grants nothing; a deploy records the admin as a registered
+  organization's owner and refuses with several admins; unrecorded signing passkeys get the admin as their creator.
 - `test/provision.test.ts`, on an anonymous local Convex backend (no Convex account):
   - **Setup:** the npm connection is made by running `connect-npm` with the token piped in.
   - **`pipelineSessions:signIn`**, called over HTTP with RS256 tokens shaped like GitHub's and signed by a key the

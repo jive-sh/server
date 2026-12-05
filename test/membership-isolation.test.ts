@@ -7,7 +7,6 @@ import { sha256Hex } from "../convex/model/tokens";
 import { set } from "../convex/organizationMemberships";
 import { RESOURCE_KINDS } from "../convex/model/resourceKinds";
 import { SHARED_PIPELINE_WORKFLOW_REF } from "../convex/model/connectorPermissions";
-import { REGISTERED_OWNER_USERNAME } from "../convex/model/organizationOwner";
 
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
@@ -65,7 +64,7 @@ test("production's shape migrates: the owner recorded on jive-sh and open-empire
   const token = "registered-owner-session";
   const otherToken = "new-account-session";
   const ids = await t.run(async ctx => {
-    const owner = await ctx.db.insert("accounts", { username: REGISTERED_OWNER_USERNAME, webAuthnUserId: "owner", createdAt: Date.now() });
+    const owner = await ctx.db.insert("accounts", { username: "registered-owner", webAuthnUserId: "owner", createdAt: Date.now(), platformRole: "admin" });
     const other = await ctx.db.insert("accounts", { username: "new-account", webAuthnUserId: "new", createdAt: Date.now() });
     for (const pair of [{ accountId: owner, tokenHash: await sha256Hex(token) }, { accountId: other, tokenHash: await sha256Hex(otherToken) }]) {
       await ctx.db.insert("sessions", { ...pair, origin: "browser", createdAt: Date.now(), expiresAt: Date.now() + 60_000 });
@@ -91,7 +90,7 @@ test("a registered organization with no recorded owner gets its owner, and the m
   const t = convexTest(schema, modules);
   const token = "registered-owner-session";
   const ids = await t.run(async ctx => {
-    const owner = await ctx.db.insert("accounts", { username: REGISTERED_OWNER_USERNAME, webAuthnUserId: "owner", createdAt: Date.now() });
+    const owner = await ctx.db.insert("accounts", { username: "registered-owner", webAuthnUserId: "owner", createdAt: Date.now(), platformRole: "admin" });
     await ctx.db.insert("sessions", { accountId: owner, tokenHash: await sha256Hex(token), origin: "browser", createdAt: Date.now(), expiresAt: Date.now() + 60_000 });
     for (const name of ["jive-sh", "not-registered"]) await ctx.db.insert("organizations", { name, seeded: true });
     return { owner };

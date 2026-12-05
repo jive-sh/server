@@ -94,11 +94,11 @@ export const api: {
       { organizationId: string },
       { createdByAccountId: null | string; exists: boolean }
     >;
-    recordPasskeyCreator: FunctionReference<
+    recordCreatorOfUnrecordedPasskeys: FunctionReference<
       "mutation",
       "public",
-      { accountId: string; organizationId: string },
-      null
+      { accountId: string },
+      number
     >;
     save: FunctionReference<
       "action",

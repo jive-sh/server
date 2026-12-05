@@ -4,9 +4,9 @@ import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
 
 /**
  * What an account is shown as, which its owner sets (Alex, 2026-11-30: "there needs to be a separate username concept with
- * uniqueness across the platform"). The name an account was given at sign-up (`accounts.username`) never changes, because
- * the server's own rules name an account by it (`model/organizationOwner.ts`), and is what it is shown as until it sets
- * one. A name once set stays its account's, so a name people know is never somebody else's.
+ * uniqueness across the platform"). The name an account was given at sign-up (`accounts.username`) never changes, and is
+ * what it is shown as until it sets one; no rule decides access from either name (`model/platformRole.ts`). A name once
+ * set stays its account's, so a name people know is never somebody else's.
  */
 
 const USERNAME = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;

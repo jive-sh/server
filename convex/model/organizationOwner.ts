@@ -6,15 +6,9 @@ import { organizationsForMember } from "./organizationMembership";
 /**
  * Who may act for an organization: an account with an explicit owner membership, decided
  * from the account of a live session, never from a handle or an id the caller passes. `organizations:create` records
- * the creating account; a deploy records `REGISTERED_OWNER_USERNAME` on the registered organizations
+ * the creating account; a deploy records the platform admin (`model/platformRole.ts`) on the registered organizations
  * (`organizations:recordRegisteredOwner`). An organization whose record names no owner belongs to no one.
  */
-
-/**
- * The one account that may create an organization until Alex says who else may, and the owner a deploy records on the
- * registered organizations, which no one created. Handles are unique, so no later account can take it.
- */
-export const REGISTERED_OWNER_USERNAME = "fir-brick-lens";
 
 /** What an account is refused with that owns no organization, or not the one it acts for. */
 export const NOT_THE_OWNER = "This account doesn't own this organization.";
@@ -24,9 +18,6 @@ export async function accountOfSession(db: DatabaseReader, sessionToken: string)
   const session = await resolveSession(db, sessionToken);
   return session === null ? null : await db.get(session.accountId);
 }
-
-/** Whether this account may create an organization. */
-export const mayCreateOrganizations = (account: Doc<"accounts">): boolean => account.username === REGISTERED_OWNER_USERNAME;
 
 /** Every organization where this account currently holds an owner membership. */
 export const organizationsOwnedBy = (db: DatabaseReader, accountId: Id<"accounts">): Promise<ReadonlyArray<Doc<"organizations">>> =>

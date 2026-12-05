@@ -77,7 +77,7 @@ export default defineSchema({
     createdAt: v.number(),
     /**
      * The account whose session created the passkey: the only account that may use it (`signingPasskey.ts` in the
-     * app). Absent on a passkey created before 0.18.1 until its first allowed use records the account.
+     * app). Absent on a passkey created before 0.18.1 until the deploy records it (`platformRoles.ts` in the app).
      */
     createdByAccountId: v.optional(v.string()),
   }).index("by_organization_and_connector", ["organizationId", "connector"]),

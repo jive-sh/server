@@ -12,7 +12,8 @@ import { billingOf, measuredBilling } from "./model/organizationBilling";
 import { organizationConnector, organizationConnectorGroups, readConnectorGroups, readConnectors, readWorkflowResourceConnections } from "./model/organizationConnectors";
 import { sameSnapshotTarget, utcMonth } from "./model/organizationSnapshot";
 import { organizationWorkflows, readWorkflows } from "./model/organizationWorkflows";
-import { accountOfSession, mayCreateOrganizations, maySeedAdopt, NOT_THE_OWNER, organizationsOwnedBy, REGISTERED_OWNER_USERNAME } from "./model/organizationOwner";
+import { accountOfSession, maySeedAdopt, NOT_THE_OWNER, organizationsOwnedBy } from "./model/organizationOwner";
+import { mayCreateOrganizations, platformAdmins } from "./model/platformRole";
 import { REGISTRATIONS } from "./model/registrations";
 import { NOT_SIGNED_IN, resolveSession } from "./model/sessions";
 import { initializeOwnerMembership, membershipOf, NOT_A_MEMBER, organizationsForMember } from "./model/organizationMembership";
@@ -287,9 +288,10 @@ export const ownedManagedServers = internalQuery({
 });
 
 /**
- * Records `REGISTERED_OWNER_USERNAME` as the owner of a registered organization that has none: registrations make rows
- * no account created. Only a name in `REGISTRATIONS`, on a row a registration may take over, and never over a recorded
- * owner. Answers whether it recorded one; a deployment without that account records none.
+ * Records the account holding the `admin` platform role (`model/platformRole.ts`) as the owner of a registered
+ * organization that has none: registrations make rows no account created. Only a name in `REGISTRATIONS`, on a row a
+ * registration may take over, and never over a recorded owner. Answers whether it recorded one; a deployment with no
+ * admin records none, and one with several refuses, since it can't tell which of them owns the organization.
  */
 export const recordRegisteredOwner = internalMutation({
   args: { organizationName: v.string() },
@@ -301,8 +303,10 @@ export const recordRegisteredOwner = internalMutation({
     const organization = await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", organizationName)).unique();
     if (organization === null || organization.ownerAccountId !== undefined) return false;
     if (!maySeedAdopt(organization)) throw new Error(`the organization ${organizationName} was created by a person, so a deploy records no owner on it`);
-    const account = await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", REGISTERED_OWNER_USERNAME)).unique();
-    if (account === null) return false;
+    const admins = await platformAdmins(ctx.db);
+    if (admins.length > 1) throw new Error(`${admins.length} accounts hold the admin platform role, so a deploy can't tell which owns ${organizationName}`);
+    const account = admins[0];
+    if (account === undefined) return false;
     await ctx.db.patch(organization._id, { ownerAccountId: account._id });
     await initializeOwnerMembership(ctx.db, (await ctx.db.get(organization._id))!);
     return true;
