@@ -47,7 +47,7 @@ test("sign-up makes the SSH key; a program signed in by a passkey fetches it and
   const passkey = await createSoftwarePasskey("jive.sh");
   const browser = await registerAccount(client, passkey);
   const { publicKey } = await client.query(api.ssh.publicKey, { sessionToken: browser.sessionToken });
-  expect(publicKey).toMatch(new RegExp(`^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI\\S+ ${browser.username}@jive\\.sh$`));
+  expect(publicKey).toMatch(new RegExp(`^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI\\S+ jive\\.sh$`));
 
   // A program (jive login) opens a sign-in request; the person approves it with the passkey; the program claims it.
   const request = await client.action(api.signInRequests.open, {});

@@ -55,7 +55,7 @@ describe("the account's SSH key", () => {
   test("exists as soon as sign-up returns, as an ed25519 OpenSSH public key that ssh-keygen reads", async () => {
     const sessionToken = await signedIn();
     const { publicKey } = await client.query(api.ssh.publicKey, { sessionToken });
-    expect(publicKey).toMatch(/^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]+=* [a-z]+-[a-z]+-[a-z]+@jive\.sh$/);
+    expect(publicKey).toMatch(/^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]+=* jive\.sh$/);
     expect(await client.query(api.ssh.publicKey, { sessionToken })).toEqual({ publicKey });
     writeFileSync(resolve(SCRATCH_DIR, "key.pub"), `${publicKey}\n`);
     const fingerprint = await run(["ssh-keygen", "-l", "-f", "key.pub"]);
@@ -137,7 +137,7 @@ describe("every account has its key", () => {
       key = JSON.parse(await convex(["run", "--component", "accountKeys", "ssh:publicKey", JSON.stringify({ accountId: seededAccount.accountId })]));
       if (key === null) await Bun.sleep(500);
     }
-    expect(key).toMatchObject({ publicKey: expect.stringMatching(new RegExp(`^ssh-ed25519 \\S+ ${seeded.username}@jive\\.sh$`)) });
+    expect(key).toMatchObject({ publicKey: expect.stringMatching(new RegExp(`^ssh-ed25519 \\S+ jive\\.sh$`)) });
   }, TIMEOUT);
 
   test("the deploy's after-deploy step finds every account with a key, and creates none twice", async () => {
