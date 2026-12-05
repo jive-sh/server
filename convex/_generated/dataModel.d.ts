@@ -29,6 +29,10 @@ import type { GenericId } from "convex/values";
 export type DataModel = {
   accounts: {
     document: {
+      billing?: {
+        changedAt: number;
+        status: "cardOnFile" | "paymentFailed" | "none";
+      };
       chosenUsername?: string;
       createdAt: number;
       gitEmail?: string;
@@ -47,6 +51,9 @@ export type DataModel = {
     fieldPaths:
       | "_creationTime"
       | "_id"
+      | "billing"
+      | "billing.changedAt"
+      | "billing.status"
       | "chosenUsername"
       | "createdAt"
       | "gitEmail"
@@ -549,6 +556,7 @@ export type DataModel = {
       membershipsInitialized?: boolean;
       name: string;
       ownerAccountId?: Id<"accounts">;
+      paidByAccountId?: Id<"accounts">;
       seeded?: boolean;
       _id: Id<"organizations">;
       _creationTime: number;
@@ -568,6 +576,7 @@ export type DataModel = {
       | "membershipsInitialized"
       | "name"
       | "ownerAccountId"
+      | "paidByAccountId"
       | "seeded";
     indexes: {
       by_id: ["_id"];
@@ -735,6 +744,20 @@ export type DataModel = {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
       by_token_hash: ["tokenHash", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
+  platformSettings: {
+    document: {
+      managedOrganizationsNeedBilling?: boolean;
+      _id: Id<"platformSettings">;
+      _creationTime: number;
+    };
+    fieldPaths: "_creationTime" | "_id" | "managedOrganizationsNeedBilling";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
     };
     searchIndexes: {};
     vectorIndexes: {};

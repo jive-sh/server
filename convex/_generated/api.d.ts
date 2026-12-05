@@ -145,6 +145,37 @@ export declare const api: {
     >;
     signInOptions: FunctionReference<"action", "public", {}, { options: any }>;
   };
+  billing: {
+    accessToken: FunctionReference<
+      "action",
+      "public",
+      { sessionToken: string },
+      { expiresAt: number; server: string; token: string }
+    >;
+    mine: FunctionReference<
+      "query",
+      "public",
+      { sessionToken: string },
+      {
+        managed:
+          | { status: "allowed" }
+          | { status: "comingSoon" }
+          | { status: "needsBilling" }
+          | { status: "paymentFailed" };
+        required: boolean;
+        server?: string;
+        status?: "cardOnFile" | "paymentFailed" | "none";
+      }
+    >;
+    payer: FunctionReference<
+      "query",
+      "public",
+      { name: string; sessionToken: string },
+      | { kind: "none" }
+      | { kind: "jive" }
+      | { kind: "account"; username: string; you: boolean }
+    >;
+  };
   computeWorkers: {
     allow: FunctionReference<
       "action",
@@ -1446,6 +1477,42 @@ export declare const internal: {
       boolean
     >;
   };
+  billing: {
+    accessTokenAuthority: FunctionReference<
+      "query",
+      "internal",
+      { sessionToken: string },
+      { account: Id<"accounts">; required: boolean; sessionExpiresAt: number }
+    >;
+    billingServer: FunctionReference<
+      "query",
+      "internal",
+      {},
+      null | { siteUrl: string; url: string }
+    >;
+    receiveStatus: FunctionReference<
+      "action",
+      "internal",
+      { token: string },
+      "recorded" | "stale" | "refused"
+    >;
+    recordStatus: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        account: string;
+        changedAt: number;
+        status: "cardOnFile" | "paymentFailed" | "none";
+      },
+      "recorded" | "stale" | "refused"
+    >;
+    setManagedOrganizationsNeedBilling: FunctionReference<
+      "mutation",
+      "internal",
+      { required: boolean },
+      null
+    >;
+  };
   computeWorkers: {
     callerOf: FunctionReference<
       "query",
@@ -1948,10 +2015,10 @@ export declare const internal: {
     creator: FunctionReference<
       "query",
       "internal",
-      { sessionToken: string },
+      { name: string; sessionToken: string },
       | {
           accountId: Id<"accounts">;
-          mayCreateManaged: boolean;
+          managedRefusal: null | string;
           status: "signedIn";
         }
       | { status: "notSignedIn" }

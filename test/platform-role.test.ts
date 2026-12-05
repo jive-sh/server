@@ -54,8 +54,8 @@ type Account = Fixture["accounts"][number];
 const makeAdmin = (t: Fixture["t"], accountId: Id<"accounts">) => t.run((ctx) => ctx.db.patch(accountId, { platformRole: "admin" }));
 
 const mayCreateManaged = async (t: Fixture["t"], account: Account) => {
-  const creator = await t.query(internal.organizations.creator, { sessionToken: account.sessionToken });
-  return creator.status === "signedIn" && creator.mayCreateManaged;
+  const creator = await t.query(internal.organizations.creator, { sessionToken: account.sessionToken, name: "any-managed" });
+  return creator.status === "signedIn" && creator.managedRefusal === null;
 };
 
 const insertSelfHosted = (t: Fixture["t"], account: Account, name: string) =>

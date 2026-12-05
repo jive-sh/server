@@ -503,14 +503,46 @@ membership once. `membershipsInitialized` prevents a later deploy from restoring
 the insertion transaction. `organizationMemberships:set`, internal, is a deployment admin's. Usage and person provisioning recheck authorization after external calls before returning data.
 - `organizations:create` records the creating account as the owner. Any signed-in account may create a **self-hosted**
   organization, which costs Jive nothing (0.62.0). A **managed** one gets a Convex deployment in Jive's team, which Jive
-  pays for, so only an account holding the `admin` platform role may create one (`model/platformRole.ts`) until billing
-  details exist; any other account is refused with "Managed organizations need billing details, which are coming soon. Create a self-hosted organization meanwhile." before anything is reserved or created. The role is a
+  pays for, so only an account holding the `admin` platform role, or, once billing details are required, an account
+  with billing details on file, may create one (`model/billing.ts`). Every other account is refused before anything is
+  reserved or created, at each step that could create one. While billing details aren't required (the default), it is
+  told "Managed organizations need billing details, which are coming soon. Create a self-hosted organization meanwhile."
+  Once they are, it is told "Add billing details to create a managed organization.", or, after a failed payment, "Your
+  last payment failed. Update your billing details to create a managed organization." The gate decides when Jive starts
+  paying, at the project claim: once an account's reservation has claimed its project, that account finishes the
+  creation whatever its billing status or the setting become, so no server is left in Jive's team without an
+  organization. The role is a
   field on the account record, never a name: changing a username, or having any particular sign-up name, grants nothing.
   0.61.0's deploy gave production's admin the role once; only a deployment admin writes it.
 - `organizations:remove` lets an owner remove a self-hosted organization that has no code repository and no connection
   (0.64.0): it deletes the organization, its memberships, its provisioning setting, its snapshots, its pending connection
   requests and its server's stored admin key, and the name is free again. A managed organization, which also has a
   deployment in Jive's team, is refused.
+- **Billing details before a managed organization** (0.65.0). The card, the payment provider's customer and the
+  provider's credential live with Jive's billing organization, `jive-sh`, on its own Convex server, never here. This
+  server keeps three things:
+  - `platformSettings.managedOrganizationsNeedBilling`, off unless a deployment admin runs
+    `billing:setManagedOrganizationsNeedBilling '{"required": true}'`;
+  - each account's `billing`: `{ status, changedAt }`, where `status` is `cardOnFile`, `paymentFailed` or `none` and
+    `changedAt` is when the provider recorded the change, so a late report never overwrites a newer one. No card
+    number, brand, provider id or credential is stored here;
+  - each managed organization's `paidByAccountId`: its creator, when an account other than a platform admin created it
+    with billing details on file. Absent, Jive pays.
+
+  `billing:mine({ sessionToken })` answers whether billing details are required, whether the account may create a
+  managed organization now, its status and, while billing details are required, the billing organization's server
+  address. `billing:payer({ sessionToken, name })` answers a member who pays for the organization's server: `none`
+  (not managed), `jive`, or the paying account's username and whether it is theirs. `billing:accessToken({ sessionToken })` gives any signed-in account a
+  ten-minute token for the billing organization's server, with that server's address, refused while billing details
+  aren't required (`model/billingAccessToken.ts`: audience `jive-billing:jive-sh`, type `jive-billing-access+jwt`,
+  signed with the access token key, naming only the account). `POST /billing-status` takes `{"token": "…"}` from the
+  billing organization's server and records the status it names once the token checks against the key that server
+  publishes at `/.well-known/organization-worker-jwks.json` on its site, for audience `jive-billing-status`, type
+  `jive-billing-status+jwt` and a lifetime of at most five minutes (`model/billingStatusToken.ts`): 204 when recorded
+  or older than the recorded status, 403 otherwise. A token whose issuer, type or lifetime can't pass is refused before
+  any key is fetched, and a different status recorded at the same moment as the recorded one is refused as stale. Whoever
+  can read jive-sh's server's `WORKER_SIGNING_KEY` can set any account's status, which is why only jive-sh's own server,
+  where the payment provider's credential already lives, is trusted.
 - A deploy records the platform admin on each organization in `REGISTRATIONS` that has no owner
   (`organizations:recordRegisteredOwner`): `jive-sh` and `open-empires`. It writes no other organization, never replaces
   an owner, and refuses a row a person created.
@@ -753,6 +785,14 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   start a managed one, and every other account gets the billing message at each step; renaming an account, or giving a
   second account the admin's sign-up name, grants nothing; a deploy records the admin as a registered
   organization's owner and refuses with several admins; unrecorded signing passkeys get the admin as their creator.
+- `test/billing.test.ts`, in Convex's in-memory test runtime: with the setting off, only an admin starts a managed
+  organization, whatever the account's billing status, and no billing access token is given; with it on, an account
+  without billing details, after a failed payment, or after removing its card is refused at create, reserve and insert,
+  and one with a card on file reserves; a creation that claimed its project finishes after the card fails; the account
+  that creates a managed organization with billing details pays
+  for it, and Jive for one an admin creates; an earlier status never overwrites a later one; a status report passes only when
+  signed by the billing organization's published key, for its issuer, audience, type and lifetime; a billing access
+  token names only the account, for the billing audience, and ends with the session.
 - `test/provision.test.ts`, on an anonymous local Convex backend (no Convex account):
   - **Setup:** the npm connection is made by running `connect-npm` with the token piped in.
   - **`pipelineSessions:signIn`**, called over HTTP with RS256 tokens shaped like GitHub's and signed by a key the

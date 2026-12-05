@@ -2,7 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction, internalMutation } from "./_generated/server";
 import { accountOfSession, organizationsOwnedBy } from "./model/organizationOwner";
-import { MANAGED_NEEDS_BILLING, mayCreateManagedOrganizations } from "./model/platformRole";
+import { managedCreationOf, managedRefusalFor } from "./model/billing";
 import { NOT_SIGNED_IN } from "./model/sessions";
 import { jiveTeam, jiveTeamApi, JIVE_SERVER_PROJECT, publicConvexServer, publicConvexServerOf } from "./model/convexServers";
 import { createProject, createProductionDeployment, findProductionDeployment, findProject, teamOfToken } from "./model/convexManagementApi";
@@ -20,7 +20,8 @@ export const reserve = internalMutation({
   handler: async (ctx, { sessionToken, name }) => {
     const account = await accountOfSession(ctx.db, sessionToken);
     if (account === null) throw new ConvexError(NOT_SIGNED_IN);
-    if (!mayCreateManagedOrganizations(account)) throw new ConvexError(MANAGED_NEEDS_BILLING);
+    const refusal = await managedRefusalFor(ctx.db, { account, name });
+    if (refusal !== null) throw new ConvexError(refusal);
     const reservation = await ctx.db.query("organizationCreations").withIndex("by_name", q => q.eq("name", name)).unique();
     const organization = await ctx.db.query("organizations").withIndex("by_name", q => q.eq("name", name)).unique();
     if (reservation !== null && reservation.accountId !== account._id) throw new ConvexError("This account may not create this organization.");
@@ -49,7 +50,9 @@ export const claim = internalMutation({
   handler: async (ctx, { id, sessionToken, step }) => {
     const reservation = await ctx.db.get(id);
     const account = await accountOfSession(ctx.db, sessionToken);
-    if (account === null || reservation === null || reservation.accountId !== account._id || !mayCreateManagedOrganizations(account)) {
+    // The project claim is where Jive starts paying, so the gate decides there; the deployment finishes what it started.
+    const mayGoOn = step === "deployment" && reservation?.projectRequested === true ? true : account !== null && (await managedCreationOf(ctx.db, account)).status === "allowed";
+    if (account === null || reservation === null || reservation.accountId !== account._id || !mayGoOn) {
       throw new ConvexError(NOT_SIGNED_IN);
     }
     if (await ctx.db.query("organizations").withIndex("by_name", q => q.eq("name", reservation.name)).unique() !== null) return false;

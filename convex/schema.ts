@@ -8,6 +8,7 @@ import { convexServer } from "./model/convexServers";
 import { packageKind } from "./packageIndex";
 import { publishedWorkflowMetadata } from "./model/workflowCatalog";
 import { platformRole } from "./model/platformRole";
+import { accountBilling } from "./model/billing";
 
 /** Roughly where an address is (`model/ipLocation.ts`'s `CoarseLocation`). */
 export const coarseLocation = v.object({
@@ -102,7 +103,8 @@ export default defineSchema({
    * A person. `webAuthnUserId` is the WebAuthn user handle their passkeys were registered with (random, drawn
    * before the account exists), and `username`, the name given at sign-up, is derived from it and never changes.
    * `chosenUsername` is what the person set to be shown as instead (`model/usernames.ts`). `platformRole` is what the
-   * account may do on Jive itself (`model/platformRole.ts`); neither name grants anything.
+   * account may do on Jive itself (`model/platformRole.ts`); neither name grants anything. `billing` is the account's
+   * billing status as Jive's billing organization last reported it (`model/billing.ts`); absent until it reports one.
    */
   accounts: defineTable({
     username: v.string(),
@@ -113,7 +115,13 @@ export default defineSchema({
     webAuthnUserId: v.string(),
     createdAt: v.number(),
     platformRole: v.optional(platformRole),
+    billing: v.optional(accountBilling),
   }).index("by_username", ["username"]).index("by_platform_role", ["platformRole"]),
+
+  /** Settings for Jive itself, at most one row, written only by a deployment admin. An absent row or field is off. */
+  platformSettings: defineTable({
+    managedOrganizationsNeedBilling: v.optional(v.boolean()),
+  }),
 
   /** Every username an account set, lower case. A row is never deleted, so a given-up name is nobody else's. */
   usernames: defineTable({
@@ -367,6 +375,11 @@ export default defineSchema({
      * organization the account a deploy recorded. Absent, no one's session acts for it.
      */
     ownerAccountId: v.optional(v.id("accounts")),
+    /**
+     * The account that pays for a managed organization's server (`model/billing.ts`): its creator, when that account
+     * created it with billing details on file. Absent, Jive pays: a server created by a platform admin, or before 0.65.0.
+     */
+    paidByAccountId: v.optional(v.id("accounts")),
     /** Made by a deploy's registration (`seed.ts`), since 0.22.3: the only rows a later registration adopts. */
     seeded: v.optional(v.boolean()),
   }).index("by_name", ["name"]).index("by_github_owner_id", ["githubOwner.id"]).index("by_owner_account", ["ownerAccountId"]),

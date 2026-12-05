@@ -24,6 +24,29 @@ export interface AccessTokenSigningKey {
   readonly sealed: string;
 }
 
+/**
+ * Signs `claims` with Jive's access token key, opened under `sealingKey`: the key behind every token a person's app
+ * presents to an organization's server, this one and the billing organization's (`model/billingAccessToken.ts`).
+ */
+export const signWithAccessTokenKey = (input: {
+  readonly signingKey: AccessTokenSigningKey;
+  readonly sealingKey: ConnectionKey;
+  readonly typ: string;
+  readonly claims: Readonly<Record<string, unknown>>;
+}) => Effect.gen(function* () {
+  const { signingKey, sealingKey } = input;
+  if (signingKey.keyVersion !== sealingKey.version) return yield* Effect.fail(new Error('The access token key is sealed under another CONNECTION_KEY'));
+  const payload = yield* open(sealingKey, signingKey.sealed);
+  return yield* Effect.tryPromise({
+    try: async () => {
+      const stored = JSON.parse(payload);
+      if (stored.keyId !== signingKey.keyId) throw new Error('The access token key does not match its record');
+      return await signEs256Jwt({ privateKey: stored.privateKey, keyId: signingKey.keyId, typ: input.typ, claims: input.claims });
+    },
+    catch: () => new Error('Access token could not be signed'),
+  });
+});
+
 export const signOrganizationAccessToken = (input: {
   readonly signingKey: AccessTokenSigningKey;
   readonly sealingKey: ConnectionKey;
@@ -33,20 +56,11 @@ export const signOrganizationAccessToken = (input: {
   readonly now: number;
   readonly sessionExpiresAt: number;
 }) => Effect.gen(function* () {
-  const { signingKey, sealingKey, organization, role } = input;
-  if (signingKey.keyVersion !== sealingKey.version) return yield* Effect.fail(new Error('The access token key is sealed under another CONNECTION_KEY'));
-  const payload = yield* open(sealingKey, signingKey.sealed);
+  const { organization, role } = input;
   const iat = Math.floor(input.now / 1000);
   const exp = Math.min(iat + ORGANIZATION_ACCESS_TOKEN_SECONDS, Math.floor(input.sessionExpiresAt / 1000));
   if (exp <= iat) return yield* Effect.fail(new Error('Session expired'));
   const claims = { iss: JIVE_TOKEN_ISSUER, aud: organizationAccessAudience(organization), sub: input.account, iat, exp, organization, role };
-  return yield* Effect.tryPromise({
-    try: async () => {
-      const stored = JSON.parse(payload);
-      if (stored.keyId !== signingKey.keyId) throw new Error('The access token key does not match its record');
-      const token = await signEs256Jwt({ privateKey: stored.privateKey, keyId: signingKey.keyId, typ: ORGANIZATION_ACCESS_TOKEN_TYPE, claims });
-      return { token, expiresAt: exp * 1000 };
-    },
-    catch: () => new Error('Access token could not be signed'),
-  });
+  const token = yield* signWithAccessTokenKey({ signingKey: input.signingKey, sealingKey: input.sealingKey, typ: ORGANIZATION_ACCESS_TOKEN_TYPE, claims });
+  return { token, expiresAt: exp * 1000 };
 });

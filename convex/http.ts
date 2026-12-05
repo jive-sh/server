@@ -90,6 +90,24 @@ http.route({
   }),
 });
 
+/**
+ * `POST /billing-status`: Jive's billing organization's server reports that an account's billing status changed, as
+ * `{"token": "<billing status token>"}` (`model/billingStatusToken.ts`). 204 when recorded or older than the recorded
+ * one, 403 when the token doesn't check.
+ */
+const BillingStatusBody = Schema.Struct({ token: Schema.String.check(Schema.isMaxLength(4096)) });
+const decodeBillingStatus = Schema.decodeUnknownOption(BillingStatusBody);
+http.route({
+  path: "/billing-status",
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const body = decodeBillingStatus(await request.json().catch(() => null));
+    if (body._tag === "None") return new Response(null, { status: 400 });
+    const outcome = await ctx.runAction(internal.billing.receiveStatus, body.value);
+    return new Response(null, { status: outcome === "refused" ? 403 : 204 });
+  }),
+});
+
 http.route({
   path: CALLBACK_PATH,
   method: "GET",
