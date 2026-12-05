@@ -1035,9 +1035,10 @@ describe("organizations and their Convex servers", () => {
   }, TIMEOUT);
 
   test("an account that owns no organization reads no organization's usage, and no deployment is asked", async () => {
-    usageRequests.length = 0;
     // A new account: `other` owns the self-hosted organization it created above.
     const ownsNone = await registerAccount(new ConvexHttpClient(convexUrl), await createSoftwarePasskey("jive.sh"));
+    // After registering, which takes long enough for the billing refresh to ask deployments in the background.
+    usageRequests.length = 0;
     await expect(new ConvexHttpClient(convexUrl).action(api.organizations.usage, { sessionToken: ownsNone.sessionToken })).rejects.toThrow("This account doesn't own this organization.");
     expect(usageRequests).toEqual([]);
   }, TIMEOUT);
