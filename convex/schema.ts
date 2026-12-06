@@ -19,6 +19,21 @@ export const coarseLocation = v.object({
   longitude: v.number(),
 });
 
+/**
+ * The code a phone's app or a browser's page runs: @jive-sh/app's release and, in the app, the APK's runtime version, the
+ * EAS Update channel it listens on, and the update it launched (absent when it runs the APK's own code).
+ */
+export const runningVersion = v.object({
+  release: v.string(),
+  app: v.optional(v.object({
+    runtime: v.string(),
+    channel: v.optional(v.string()),
+    update: v.optional(v.object({ id: v.string(), publishedAt: v.number() })),
+    /** What its last finished update check ended in: `upToDate` only when the update server had nothing newer for it. */
+    updateCheck: v.optional(v.string()),
+  })),
+});
+
 /** What a WebAuthn challenge was issued for (`webAuthnChallenges`); it is spent on nothing else. */
 export const challengePurpose = v.union(
   v.literal("registration"),
@@ -218,6 +233,8 @@ export default defineSchema({
     lastCheckInAt: v.optional(v.number()),
     lastIpAddress: v.optional(v.string()),
     lastLocation: v.optional(coarseLocation),
+    /** What code a phone's app or a browser's page ran at its last check-in that said (`runningVersion` in @jive-sh/app). */
+    running: v.optional(runningVersion),
   }).index("by_account", ["accountId"])
     .index("by_account_and_public_key", ["accountId", "publicKey"])
     .index("by_account_and_secret_hash", ["accountId", "secretHash"]),

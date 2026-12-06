@@ -1,4 +1,4 @@
-import { ConvexError, v } from "convex/values";
+import { ConvexError, v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
@@ -13,7 +13,7 @@ import { nicknameOf } from "./model/machines";
 import { machineKeyNameOf } from "./model/naming";
 import { NOT_SIGNED_IN, extendLiveSession, resolveAndExtendSession, resolveSession } from "./model/sessions";
 import { sha256Hex } from "./model/tokens";
-import { coarseLocation, deviceEventKind, deviceEventOutcome, deviceKind } from "./schema";
+import { coarseLocation, deviceEventKind, deviceEventOutcome, deviceKind, runningVersion } from "./schema";
 
 /**
  * The devices signed in to the account (Alex, 2026-11-30: "there can be some indicator as to what the active devices are
@@ -300,7 +300,7 @@ export const untrust = mutation({
 /** What a check-in says the device is: a computer by its key, whose proof the action checked, or a phone or browser by its secret. */
 const identity = v.union(
   v.object({ kind: v.literal("computer"), publicKey: v.string(), keyStorage: v.string(), osName: v.string() }),
-  v.object({ kind: v.union(v.literal("phone"), v.literal("browser")), secretHash: v.string(), osName: v.string(), expoPushToken: v.optional(v.string()) }),
+  v.object({ kind: v.union(v.literal("phone"), v.literal("browser")), secretHash: v.string(), osName: v.string(), expoPushToken: v.optional(v.string()), running: v.optional(runningVersion) }),
 );
 const outcome = v.union(v.object({ status: v.literal("recorded") }), v.object({ status: v.literal("refused"), reason: v.string() }));
 type Outcome = { readonly status: "recorded" } | { readonly status: "refused"; readonly reason: string };
@@ -312,6 +312,19 @@ const ANOTHER_DEVICE = { status: "refused", reason: "that session belongs to ano
 const DEVICE_SECRET = /^[A-Za-z0-9_-]{43,128}$/;
 const trimmedName = (name: string) => name.trim().slice(0, 80);
 
+/** What a device says it runs, each name cut to the length `trimmedName` allows. */
+const boundedRunning = ({ release, app }: Infer<typeof runningVersion>): Infer<typeof runningVersion> => ({
+  release: trimmedName(release),
+  ...(app === undefined ? {} : {
+    app: {
+      runtime: trimmedName(app.runtime),
+      ...(app.channel === undefined ? {} : { channel: trimmedName(app.channel) }),
+      ...(app.update === undefined ? {} : { update: { id: trimmedName(app.update.id), publishedAt: app.update.publishedAt } }),
+      ...(app.updateCheck === undefined ? {} : { updateCheck: trimmedName(app.updateCheck) }),
+    },
+  }),
+});
+
 /** A phone's app or a browser reports itself; `http.ts` calls it with the address the report came from. */
 export const checkInWithSecret = internalAction({
   args: {
@@ -320,12 +333,17 @@ export const checkInWithSecret = internalAction({
     kind: v.union(v.literal("phone"), v.literal("browser")),
     osName: v.string(),
     expoPushToken: v.optional(v.string()),
+    running: v.optional(runningVersion),
     ipAddress: v.optional(v.string()),
   },
   returns: outcome,
-  handler: async (ctx, { sessionToken, deviceSecret, kind, osName, expoPushToken, ipAddress }): Promise<Outcome> => {
+  handler: async (ctx, { sessionToken, deviceSecret, kind, osName, expoPushToken, running, ipAddress }): Promise<Outcome> => {
     if (!DEVICE_SECRET.test(deviceSecret)) return { status: "refused", reason: "deviceSecret must be at least 32 random bytes, base64url" };
-    const device = { kind, secretHash: await sha256Hex(deviceSecret), osName: trimmedName(osName), ...(expoPushToken === undefined ? {} : { expoPushToken }) };
+    const device = {
+      kind, secretHash: await sha256Hex(deviceSecret), osName: trimmedName(osName),
+      ...(expoPushToken === undefined ? {} : { expoPushToken }),
+      ...(running === undefined ? {} : { running: boundedRunning(running) }),
+    };
     const where = await placeOf(ctx, { sessionToken, ipAddress });
     if (where === null) return NO_LIVE_SESSION;
     return await ctx.runMutation(internal.linkedDevices.checkIn, { sessionToken, device, ...where });
@@ -424,6 +442,7 @@ export const checkIn = internalMutation({
       kind: device.kind,
       ...(device.osName === "" ? {} : { osName: device.osName }),
       ...(device.kind === "computer" ? { keyStorage: device.keyStorage } : {}),
+      ...(device.kind !== "computer" && device.running !== undefined ? { running: device.running } : {}),
       lastCheckInAt: now,
       lastIpAddress: ipAddress,
       lastLocation: location,
@@ -541,13 +560,34 @@ export const migrateSessionAdminsOnDeploy = internalAction({
   handler: (ctx): Promise<null> => ctx.runMutation(internal.linkedDevices.migrateSessionAdmins, {}),
 });
 
-/** For the deploy's log: how many phones checked in and when the last one did, which shows that a released app does. */
+export const phoneCheckInsSummary = v.object({
+  phones: v.number(),
+  lastAt: v.optional(v.number()),
+  /** Each version phones said they run, with how many run it and when the last of them checked in, the latest first; never which phone. */
+  running: v.array(v.object({ running: runningVersion, phones: v.number(), lastAt: v.number() })),
+});
+
+/**
+ * For checking that a release reached the phones, printed in a public repository's logs (`phone-check-ins.yml`): how
+ * many phones checked in, when the last one did, and how many run each version, with nothing that names a phone.
+ */
 export const phoneCheckIns = internalQuery({
   args: {},
-  returns: v.object({ phones: v.number(), lastAt: v.optional(v.number()) }),
+  returns: phoneCheckInsSummary,
   handler: async (ctx) => {
-    const times = (await ctx.db.query("linkedDevices").collect()).filter(({ kind }) => kind === "phone").map(({ lastCheckInAt }) => lastCheckInAt).filter((at) => at !== undefined);
-    return { phones: times.length, ...(times.length === 0 ? {} : { lastAt: Math.max(...times) }) };
+    const phones = (await ctx.db.query("linkedDevices").collect()).filter(({ kind, lastCheckInAt }) => kind === "phone" && lastCheckInAt !== undefined);
+    const times = phones.map(({ lastCheckInAt }) => lastCheckInAt!);
+    const byVersion = new Map<string, { running: Infer<typeof runningVersion>; phones: number; lastAt: number }>();
+    for (const { running, lastCheckInAt } of phones) {
+      if (running === undefined) continue;
+      const key = JSON.stringify([running.release, running.app?.runtime, running.app?.channel, running.app?.update?.id, running.app?.update?.publishedAt, running.app?.updateCheck]);
+      const seen = byVersion.get(key);
+      byVersion.set(key, seen === undefined
+        ? { running, phones: 1, lastAt: lastCheckInAt! }
+        : { running, phones: seen.phones + 1, lastAt: Math.max(seen.lastAt, lastCheckInAt!) });
+    }
+    const running = [...byVersion.values()].sort((a, b) => b.lastAt - a.lastAt);
+    return { phones: times.length, ...(times.length === 0 ? {} : { lastAt: Math.max(...times) }), running };
   },
 });
 

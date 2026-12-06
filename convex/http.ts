@@ -37,6 +37,15 @@ const CheckInBody = Schema.Struct({
   kind: Schema.Literals(["phone", "browser"]),
   osName: Schema.String,
   expoPushToken: Schema.optionalKey(Schema.String),
+  running: Schema.optionalKey(Schema.Struct({
+    release: Schema.String,
+    app: Schema.optionalKey(Schema.Struct({
+      runtime: Schema.String,
+      channel: Schema.optionalKey(Schema.String),
+      update: Schema.optionalKey(Schema.Struct({ id: Schema.String, publishedAt: Schema.Number })),
+      updateCheck: Schema.optionalKey(Schema.String),
+    })),
+  })),
 });
 const decodeCheckIn = Schema.decodeUnknownOption(CheckInBody);
 

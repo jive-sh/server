@@ -146,7 +146,14 @@ each however many sessions it opens. A device is recognised again by what it pro
 machine key, a phone's app or a browser profile by a secret only it holds (stored as its SHA-256). It says what it is with
 a check-in, over HTTP so the server sees its address:
 
-- `POST <site>/device-check-in` `{ sessionToken, deviceSecret, kind: "phone" | "browser", osName, expoPushToken? }`;
+- `POST <site>/device-check-in` `{ sessionToken, deviceSecret, kind: "phone" | "browser", osName, expoPushToken?, running? }`,
+  where `running` is `{ release, app?: { runtime, channel?, update?: { id, publishedAt }, updateCheck? } }`: the
+  @jive-sh/app release the device runs and, in the app, the APK's runtime version and EAS Update channel, the update it
+  launched (absent for the APK's own code) and what its last finished update check ended in (`upToDate` only when the
+  update server had nothing newer). The row keeps the latest one sent, each name cut to 80 characters.
+  `linkedDevices:phoneCheckIns` lists it for each phone, and the Phone check-ins workflow
+  (`.github/workflows/phone-check-ins.yml`, run by hand) prints that from production, so whether a release reached
+  the phones is read there;
 - `POST <site>/computer-check-in` `{ sessionToken, machine: { publicKey, osName, keyStorage }, signedAt, signature }`, where
   the machine key signs
   `jive-device-check-in\n<publicKey>\n<signedAt>\n<SHA-256 of sessionToken, hex>\n<keyStorage>\n<osName>`.

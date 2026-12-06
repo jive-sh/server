@@ -398,6 +398,15 @@ export type DataModel = {
       osName?: string;
       phoneLinkedAt?: number;
       publicKey?: string;
+      running?: {
+        app?: {
+          channel?: string;
+          runtime: string;
+          update?: { id: string; publishedAt: number };
+          updateCheck?: string;
+        };
+        release: string;
+      };
       secretHash?: string;
       sessionAdmin?: boolean;
       signedOutAt?: number;
@@ -425,6 +434,15 @@ export type DataModel = {
       | "osName"
       | "phoneLinkedAt"
       | "publicKey"
+      | "running"
+      | "running.app"
+      | "running.app.channel"
+      | "running.app.runtime"
+      | "running.app.update"
+      | "running.app.update.id"
+      | "running.app.update.publishedAt"
+      | "running.app.updateCheck"
+      | "running.release"
       | "secretHash"
       | "sessionAdmin"
       | "signedOutAt"

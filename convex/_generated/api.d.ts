@@ -1677,7 +1677,23 @@ export declare const internal: {
         };
         npmConnections: number;
         ownersRecorded: number;
-        phoneCheckIns: { lastAt?: number; phones: number };
+        phoneCheckIns: {
+          lastAt?: number;
+          phones: number;
+          running: Array<{
+            lastAt: number;
+            phones: number;
+            running: {
+              app?: {
+                channel?: string;
+                runtime: string;
+                update?: { id: string; publishedAt: number };
+                updateCheck?: string;
+              };
+              release: string;
+            };
+          }>;
+        };
         repositories: number;
       }
     >;
@@ -1785,6 +1801,15 @@ export declare const internal: {
               expoPushToken?: string;
               kind: "phone" | "browser";
               osName: string;
+              running?: {
+                app?: {
+                  channel?: string;
+                  runtime: string;
+                  update?: { id: string; publishedAt: number };
+                  updateCheck?: string;
+                };
+                release: string;
+              };
               secretHash: string;
             };
         ipAddress?: string;
@@ -1820,6 +1845,15 @@ export declare const internal: {
         ipAddress?: string;
         kind: "phone" | "browser";
         osName: string;
+        running?: {
+          app?: {
+            channel?: string;
+            runtime: string;
+            update?: { id: string; publishedAt: number };
+            updateCheck?: string;
+          };
+          release: string;
+        };
         sessionToken: string;
       },
       { status: "recorded" } | { reason: string; status: "refused" }
@@ -1861,7 +1895,23 @@ export declare const internal: {
       "query",
       "internal",
       {},
-      { lastAt?: number; phones: number }
+      {
+        lastAt?: number;
+        phones: number;
+        running: Array<{
+          lastAt: number;
+          phones: number;
+          running: {
+            app?: {
+              channel?: string;
+              runtime: string;
+              update?: { id: string; publishedAt: number };
+              updateCheck?: string;
+            };
+            release: string;
+          };
+        }>;
+      }
     >;
     prune: FunctionReference<
       "mutation",

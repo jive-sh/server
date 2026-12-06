@@ -87,6 +87,7 @@ interface CheckIn {
   readonly kind: "phone" | "browser";
   readonly osName: string;
   readonly expoPushToken?: string;
+  readonly running?: unknown;
 }
 
 async function post(input: { readonly path: string; readonly body: unknown; readonly ipAddress?: string }) {
@@ -215,6 +216,39 @@ describe("a device signed in with a passkey", () => {
     expect(await historyOf(account.sessionToken, known.deviceId)).toEqual([
       { at: unknown.signedInAt!, event: "signIn", outcome: "signedIn", ipAddress: "203.0.113.7", location: TORONTO },
     ]);
+  }, TIMEOUT);
+
+  test("a phone's check-in records what it runs and what its last update check ended in, counted per version with no phone named", async () => {
+    const account = await newAccount();
+    const secret = randomSecret();
+    const release = `0.42.0-${crypto.randomUUID()}`;
+    const running = {
+      release,
+      app: { runtime: "0.5.0", channel: "production", update: { id: "01a24d5e-7aff-71dc-af93-aae47b24a76a", publishedAt: 1796594367231 }, updateCheck: "upToDate" },
+    };
+    const before = Date.now();
+    expect(await phone(account.sessionToken, secret, { running })).toEqual({ status: "recorded" });
+    type Summary = { phones: number; lastAt?: number; running: Array<{ running: { release: string; app?: unknown }; phones: number; lastAt: number }> };
+    const read = async () => JSON.parse(await convex(["run", "linkedDevices:phoneCheckIns", "{}"])) as Summary;
+    const versionsOf = (summary: Summary, prefix: string) => summary.running.filter((one) => one.running.release.startsWith(prefix));
+    const first = versionsOf(await read(), release);
+    expect(first).toEqual([{ running, phones: 1, lastAt: expect.any(Number) as unknown as number }]);
+    expect(first[0]!.lastAt).toBeGreaterThanOrEqual(before);
+    expect(JSON.stringify(await read())).not.toContain(account.sessionToken);
+
+    // A check-in that says nothing of it, as an app from before does, leaves it; a later one replaces it, each name cut short.
+    expect(await phone(account.sessionToken, secret)).toEqual({ status: "recorded" });
+    expect(versionsOf(await read(), release).map(({ running }) => running)).toEqual([running]);
+    const next = { release: `${release}${"x".repeat(200)}`, app: { runtime: "0.5.0", updateCheck: "failedHereBefore" } };
+    expect(await phone(account.sessionToken, secret, { running: next })).toEqual({ status: "recorded" });
+    expect(versionsOf(await read(), release).map(({ running }) => running)).toEqual([{ release: next.release.slice(0, 80), app: { runtime: "0.5.0", updateCheck: "failedHereBefore" } }]);
+
+    // A second phone on the same version is counted with it.
+    const other = await newAccount();
+    expect(await phone(other.sessionToken, randomSecret(), { running: next })).toEqual({ status: "recorded" });
+    expect(versionsOf(await read(), release).map(({ phones }) => phones)).toEqual([2]);
+
+    expect((await post({ path: "/device-check-in", body: { sessionToken: account.sessionToken, deviceSecret: secret, kind: "phone", osName: "Pixel 10 Pro", running: { app: {} } } })).status).toBe(400);
   }, TIMEOUT);
 
   test("is one row however many sessions it opens, while a browser and another phone are rows of their own", async () => {

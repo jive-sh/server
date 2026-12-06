@@ -1,0 +1,22 @@
+name: Phone check-ins
+
+# Prints what each phone last said it runs (`linkedDevices:phoneCheckIns`): the @jive-sh/app release, runtime,
+# channel and update it launched, and what its last update check ended in. Reads production; changes nothing.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Read phone check-ins from production
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+        run: bunx convex run linkedDevices:phoneCheckIns '{}'
