@@ -4,6 +4,8 @@ import { api, components, internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
 import { CALLBACK_PATH, callbackParameters } from "./model/connectorOAuth";
 import { relyingParty } from "./model/ceremony";
+import { ORG_PASSKEY_NPM_PATH, readOrgPasskeyNpmRequest } from "./model/orgPasskeyNpm";
+import { toBase64Url } from "./model/tokens";
 import { packageKindNamed } from "./packageIndex";
 
 /**
@@ -191,6 +193,33 @@ http.route({
     const ipAddress = clientAddressOf(request.headers);
     const outcome = await ctx.runAction(internal.linkedDevices.checkInWithKey, { ...maybeBody.value, ...(ipAddress === undefined ? {} : { ipAddress }) });
     return Response.json(outcome, { status: outcome.status === "recorded" ? 200 : 403 });
+  }),
+});
+
+/**
+ * `POST /org-passkey/npm`: the npm connector asks this deployment to sign a WebAuthn ceremony with the organization's
+ * passkey. The body is sealed under `CONNECTION_KEY`. The response is the credential id and the raw ECDSA signature.
+ * A challenge page is not handled here; the connector posts npm's form itself.
+ */
+http.route({
+  path: ORG_PASSKEY_NPM_PATH,
+  method: "POST",
+  handler: httpAction(async (ctx, request) => {
+    const text = await request.text();
+    if (new TextEncoder().encode(text).length > 16_000) return new Response(null, { status: 413 });
+    const json: unknown = (() => { try { return JSON.parse(text); } catch { return null; } })();
+    const parsed = await readOrgPasskeyNpmRequest(json, process.env.CONNECTION_KEY, Date.now());
+    if (parsed === null) return new Response(null, { status: 403 });
+    const key = await ctx.runQuery(components.accountKeys.orgKeychain.lookup, {
+      organizationId: parsed.organizationId, rpId: "www.npmjs.com",
+    });
+    if (key === null) return new Response(null, { status: 404 });
+    const signed = await ctx.runAction(components.accountKeys.orgKeychain.sign, {
+      organizationId: parsed.organizationId,
+      passkeyId: key.passkeyId,
+      challenge: parsed.challenge.buffer,
+    });
+    return Response.json({ credentialId: key.credentialId, signature: toBase64Url(new Uint8Array(signed.signature)) });
   }),
 });
 

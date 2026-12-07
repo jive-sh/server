@@ -142,7 +142,30 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "action",
         "internal",
         { organizationId: string },
-        null | { token: string },
+        null | { passkeyId?: string; token: string },
+        Name
+      >;
+    };
+    orgKeychain: {
+      ensure: FunctionReference<
+        "action",
+        "internal",
+        { organizationId: string; rpId: string },
+        { credentialId: string; passkeyId: string; publicKeySpki: string },
+        Name
+      >;
+      lookup: FunctionReference<
+        "query",
+        "internal",
+        { organizationId: string; rpId: string },
+        null | { credentialId: string; passkeyId: string; publicKeySpki: string },
+        Name
+      >;
+      sign: FunctionReference<
+        "action",
+        "internal",
+        { challenge: ArrayBuffer; organizationId: string; passkeyId: string },
+        { signature: ArrayBuffer },
         Name
       >;
     };

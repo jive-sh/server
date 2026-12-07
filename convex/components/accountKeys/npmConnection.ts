@@ -6,17 +6,19 @@ import { openWithDeploymentKey, sealWithDeploymentKey } from "../../model/sealin
 import { generateSigningPasskey, signWithPasskey } from "./signingPasskey";
 
 /**
- * The organization's npm connection (connector `npm`) and the signing passkey registered on that npm account.
+ * The organization's npm connection (connector `npm`).
  *
- * `token` and `sign` are what `provision` calls once it has the organization. It passes the token to the npm
- * connector's `resource.ensureInstance`, and calls `sign` when npm asks for a second factor. They do not check a
- * session: the installing app does that before it calls them, and passes the organization id. `sign` returns the
- * raw ECDSA signature, not a WebAuthn assertion. `save`, `status`, `markRegistered` and `ensurePasskey` are how
- * the app's session-checked wrappers write the connection; they are not that contract.
+ * `token` is what `provision` calls once it has the organization. It passes the token, and the keychain's passkey
+ * reference when there is one, to the npm connector. It does not check a session: the installing app does that before
+ * it calls, and passes the organization id. `sign` signs with the organization keychain's npm passkey and returns the
+ * raw ECDSA signature, not a WebAuthn assertion and not an npm one-time password. `save`, `status`, `markRegistered`
+ * and `ensurePasskey` are how the app's session-checked wrappers write the connection; they are not that contract.
+ * `ensurePasskey` still records an account id on the older table. The organization keychain is `orgKeychain`.
  */
 
 const NO_PASSKEY = "This organization has no signing passkey yet.";
 const CONNECTOR = "npm" as const;
+const NPM_RP_ID = "www.npmjs.com";
 
 const tokenFailure = (e: { readonly message: string }) => new Error(`the organization's npm connection: ${e.message}`);
 const passkeyFailure = (e: { readonly message: string }) => new Error(`the organization's signing passkey: ${e.message}`);
@@ -28,34 +30,38 @@ const arrayBuffer = (bytes: Uint8Array): ArrayBuffer => bytes.slice().buffer;
  */
 export const token = action({
   args: { organizationId: v.string() },
-  returns: v.union(v.null(), v.object({ token: v.string() })),
+  returns: v.union(v.null(), v.object({ token: v.string(), passkeyId: v.optional(v.string()) })),
   handler: async (ctx, { organizationId }) => {
     const stored = await ctx.runQuery(internal.npmConnection.sealedToken, { organizationId });
     if (stored === null) return null;
-    const token = await Effect.runPromise(pipe(
+    const opened = await Effect.runPromise(pipe(
       openWithDeploymentKey({ sealed: stored.sealedToken, keyVersion: stored.keyVersion }),
       Effect.mapError(tokenFailure),
     ));
-    return { token };
+    const passkey = await ctx.runQuery(internal.orgKeychain.publicFor, { organizationId, rpId: NPM_RP_ID });
+    return passkey === null ? { token: opened } : { token: opened, passkeyId: passkey.passkeyId };
   },
 });
 
 /**
  * Signs `challenge` with the organization's npm passkey. `signature` is raw ECDSA P-256 SHA-256 `r‖s`.
- * Throws when the organization has no passkey yet.
+ * Throws when the organization has no passkey yet. A passkey that exists only on the older table is adopted first.
  */
 export const sign = action({
   args: { organizationId: v.string(), challenge: v.bytes() },
   returns: v.object({ credentialId: v.string(), signature: v.bytes() }),
   handler: async (ctx, { organizationId, challenge }) => {
-    const key = await ctx.runQuery(internal.npmConnection.sealedPasskey, { organizationId });
+    const existing = await ctx.runQuery(internal.orgKeychain.publicFor, { organizationId, rpId: NPM_RP_ID });
+    const key = existing ?? await ctx.runMutation(internal.orgKeychain.adoptLegacy, { organizationId, passkeyId: crypto.randomUUID() });
     if (key === null) throw new ConvexError(NO_PASSKEY);
+    const sealed = await ctx.runQuery(internal.orgKeychain.sealed, { organizationId, passkeyId: key.passkeyId });
+    if (sealed === null) throw new ConvexError(NO_PASSKEY);
     const privateKeyPkcs8 = await Effect.runPromise(pipe(
-      openWithDeploymentKey({ sealed: key.sealedPrivateKey, keyVersion: key.keyVersion }),
+      openWithDeploymentKey({ sealed: sealed.sealedPrivateKey, keyVersion: sealed.keyVersion }),
       Effect.mapError(passkeyFailure),
     ));
     const signature = await signWithPasskey(privateKeyPkcs8, new Uint8Array(challenge));
-    return { credentialId: key.credentialId, signature: arrayBuffer(signature) };
+    return { credentialId: sealed.credentialId, signature: arrayBuffer(signature) };
   },
 });
 

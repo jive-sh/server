@@ -225,7 +225,7 @@ describe("the organization's npm connection", () => {
     expect(await refusal(client.query(api.npmSessions.status, argsOf(await ownerSession(), { repositoryOwner: "jive-sh", repositoryName: ownerless })))).toBe(NOT_OWNED);
   }, TIMEOUT);
 
-  test("the owner is refused a passkey recorded as another account's", async () => {
+  test("the owner uses a passkey recorded under another account: the keychain belongs to the organization", async () => {
     const seeded = await seed(`others-passkey-${crypto.randomUUID().slice(0, 8)}`);
     const rows = resolve(SCRATCH_DIR, "others-passkey.jsonl");
     writeFileSync(rows, `${JSON.stringify({
@@ -234,7 +234,10 @@ describe("the organization's npm connection", () => {
     })}\n`);
     await convex(["import", "--component", "accountKeys", "--table", "signingPasskeys", "--append", "--yes", rows]);
     const args = { sessionToken: await ownerSession(), repositoryOwner: seeded.repositoryOwner, repositoryName: seeded.repositoryName };
-    expect(await refusal(client.action(api.signingPasskey.ensure, args))).toBe("This organization's signing passkey belongs to another account.");
+    expect(await client.action(api.signingPasskey.ensure, args)).toEqual({ credentialId: "others", publicKeySpki: "others" });
+    const stored = JSON.parse(await convex(["run", "--component", "accountKeys", "--inline-query",
+      `return (await ctx.db.query("orgPasskeys").collect()).filter((key) => key.organizationId === "${seeded.organizationId}").map((key) => ({ rpId: key.rpId, credentialId: key.credentialId }))`]));
+    expect(stored).toEqual([{ rpId: "www.npmjs.com", credentialId: "others" }]);
   }, TIMEOUT);
 
   test("the component stores the token on the organization and returns it, and a person's session sees only whether there is one", async () => {
@@ -300,7 +303,7 @@ describe("the organization's npm connection", () => {
     expect(await refusal(client.action(api.signingPasskey.sign, { ...args, challenge }))).toContain("no live session");
   }, TIMEOUT);
 
-  test("only the account that created the organization's passkey ensures or signs with it; another account is refused as other refusals are", async () => {
+  test("the organization's passkey is the organization's, and another account is refused as other refusals are", async () => {
     const seeded = await seed("account-keys-passkey-owner");
     const creator = await ownerSession();
     const other = await signedIn();
@@ -313,18 +316,14 @@ describe("the organization's npm connection", () => {
     expect(await refusal(client.action(api.signingPasskey.ensure, argsOf(other)))).toBe(NOT_THE_OWNER);
     expect(await refusal(client.action(api.signingPasskey.sign, { ...argsOf(other), challenge }))).toBe(NOT_THE_OWNER);
 
-    const stored = await convex(["run", "--component", "accountKeys", "--inline-query",
-      `return (await ctx.db.query("signingPasskeys").collect()).filter((key) => key.organizationId === "${seeded.organizationId}").map((key) => key.createdByAccountId)`]);
-    const creatorName = (await client.query(api.accounts.me, { sessionToken: creator }))!.username;
-    const accounts = JSON.parse(await convex(["run", "ssh:accounts", "{}"])) as Array<{ accountId: string; username: string }>;
-    expect(JSON.parse(stored)).toEqual([accounts.find((account) => account.username === creatorName)!.accountId]);
+    const stored = JSON.parse(await convex(["run", "--component", "accountKeys", "--inline-query",
+      `return (await ctx.db.query("orgPasskeys").collect()).filter((key) => key.organizationId === "${seeded.organizationId}").map((key) => ({ rpId: key.rpId, hasAccount: Object.hasOwn(key, "createdByAccountId") }))`]));
+    expect(stored).toEqual([{ rpId: "www.npmjs.com", hasAccount: false }]);
   }, TIMEOUT);
 
-  test("a passkey with no recorded creator is refused to every account, its organization's owner included, until the deploy records one; then only that account uses it", async () => {
+  test("the owner uses a passkey stored before a creator was recorded, and another account is still refused", async () => {
     const seeded = await seed("account-keys-passkey-unrecorded");
     const owner = await ownerSession();
-    const ownerId = JSON.parse(await convex(["run", "--inline-query",
-      `return (await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", "${ORGANIZATION_OWNER}")).first())._id`])) as string;
     // A passkey as 0.18.0 and earlier stored it: no creator.
     const passkeyRows = resolve(SCRATCH_DIR, "unrecorded-passkey.jsonl");
     writeFileSync(passkeyRows, `${JSON.stringify({
@@ -336,14 +335,11 @@ describe("the organization's npm connection", () => {
     const argsOf = (sessionToken: string) => ({ sessionToken, repositoryOwner: seeded.repositoryOwner, repositoryName: seeded.repositoryName });
     const other = await signedIn();
     expect(await refusal(client.action(api.signingPasskey.ensure, argsOf(other)))).toBe(NOT_THE_OWNER);
-    expect(await refusal(client.action(api.signingPasskey.ensure, argsOf(owner)))).toBe("This organization's signing passkey belongs to another account.");
-    // What the deploy does with the platform admin's id (`platformRoles:recordSigningPasskeyCreators`).
-    await convex(["run", "npmConnection:recordCreatorOfUnrecordedPasskeys", JSON.stringify({ accountId: ownerId }), "--component", "accountKeys"]);
     expect(await client.action(api.signingPasskey.ensure, argsOf(owner))).toEqual({ credentialId: "unrecorded-credential", publicKeySpki: "unrecorded-public-key" });
     expect(await refusal(client.action(api.signingPasskey.ensure, argsOf(other)))).toBe(NOT_THE_OWNER);
-    const stored = await convex(["run", "--component", "accountKeys", "--inline-query",
-      `return (await ctx.db.query("signingPasskeys").collect()).filter((key) => key.organizationId === "${seeded.organizationId}").map((key) => key.createdByAccountId)`]);
-    expect(JSON.parse(stored)).toEqual([ownerId]);
+    const stored = JSON.parse(await convex(["run", "--component", "accountKeys", "--inline-query",
+      `return (await ctx.db.query("orgPasskeys").collect()).filter((key) => key.organizationId === "${seeded.organizationId}").map((key) => key.rpId)`]));
+    expect(stored).toEqual(["www.npmjs.com"]);
   }, TIMEOUT);
 
   test("an unregistered repository is not a dead session", async () => {

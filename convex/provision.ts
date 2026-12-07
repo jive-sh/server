@@ -18,6 +18,7 @@ export const provisionResult = v.union(
   v.object({ status: v.literal("ready"), instanceId: v.string(), instance: v.any(), outputs: v.optional(v.record(v.string(), v.string())) }),
   v.object({ status: v.literal("inProgress"), retryAfterSeconds: v.number() }),
   v.object({ status: v.literal("personNeeded"), reason: v.string(), url: v.string() }),
+  v.object({ status: v.literal("passkeyApproval"), reason: v.string(), url: v.string(), rpId: v.string(), passkeyId: v.optional(v.string()) }),
   v.object({ status: v.literal("refused"), reason: v.string() }),
 );
 

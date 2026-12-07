@@ -19,6 +19,7 @@ export type ProvisionResult =
   | { readonly status: "ready"; readonly instanceId: string; readonly instance: unknown; readonly outputs?: Readonly<Record<string, string>> }| { readonly status: "ready"; readonly instanceId: string; readonly instance: unknown }
   | { readonly status: "inProgress"; readonly retryAfterSeconds: number }
   | { readonly status: "personNeeded"; readonly reason: string; readonly url: string }
+  | { readonly status: "passkeyApproval"; readonly reason: string; readonly url: string; readonly rpId: string; readonly passkeyId?: string }
   | { readonly status: "refused"; readonly reason: string };
 
 /** A provisioning `provision` hands an implementation once the session, organization and kind are resolved. */

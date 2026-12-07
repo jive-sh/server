@@ -59,13 +59,31 @@ export default defineSchema({
     sealedToken: v.string(),
     keyVersion: v.number(),
     passkeyRegistered: v.boolean(),
+    /** The organization keychain's reference for www.npmjs.com, when that passkey exists. */
+    passkeyId: v.optional(v.string()),
     createdAt: v.number(),
   }).index("by_organization_and_connector", ["organizationId", "connector"]),
 
   /**
-   * The P-256 passkey registered on that npm account, one per organization. `publicKeySpki` is the SPKI, base64.
-   * `sealedPrivateKey` is the PKCS#8, sealed like the token. The signature is raw ECDSA `r‖s`, not a WebAuthn
-   * assertion.
+   * The organization's keychain. One P-256 passkey per website (`rpId`), owned by the organization. `passkeyId` is
+   * the reference a connector may hold. `publicKeySpki` is the SPKI, base64. `sealedPrivateKey` is the PKCS#8, sealed
+   * like the token. The signature is raw ECDSA `r‖s`, not a WebAuthn assertion.
+   */
+  orgPasskeys: defineTable({
+    organizationId: v.string(),
+    rpId: v.string(),
+    passkeyId: v.string(),
+    credentialId: v.string(),
+    publicKeySpki: v.string(),
+    sealedPrivateKey: v.string(),
+    keyVersion: v.number(),
+    createdAt: v.number(),
+  }).index("by_organization_and_rp", ["organizationId", "rpId"]).index("by_passkey", ["passkeyId"]),
+
+  /**
+   * The P-256 passkey registered on that npm account before the organization keychain. New passkeys are stored in
+   * `orgPasskeys`. A row here is adopted into that table, and `createdByAccountId` is not copied: it does not decide
+   * who may use the key.
    */
   signingPasskeys: defineTable({
     organizationId: v.string(),
@@ -75,10 +93,7 @@ export default defineSchema({
     sealedPrivateKey: v.string(),
     keyVersion: v.number(),
     createdAt: v.number(),
-    /**
-     * The account whose session created the passkey: the only account that may use it (`signingPasskey.ts` in the
-     * app). Absent on a passkey created before 0.18.1 until the deploy records it (`platformRoles.ts` in the app).
-     */
+    /** Historical. The account whose session created the passkey. Not an authority over the organization keychain. */
     createdByAccountId: v.optional(v.string()),
   }).index("by_organization_and_connector", ["organizationId", "connector"]),
 });

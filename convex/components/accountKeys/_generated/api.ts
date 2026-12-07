@@ -128,7 +128,27 @@ export const api: {
       "action",
       "public",
       { organizationId: string },
-      null | { token: string }
+      null | { passkeyId?: string; token: string }
+    >;
+  };
+  orgKeychain: {
+    ensure: FunctionReference<
+      "action",
+      "public",
+      { organizationId: string; rpId: string },
+      { credentialId: string; passkeyId: string; publicKeySpki: string }
+    >;
+    lookup: FunctionReference<
+      "query",
+      "public",
+      { organizationId: string; rpId: string },
+      null | { credentialId: string; passkeyId: string; publicKeySpki: string }
+    >;
+    sign: FunctionReference<
+      "action",
+      "public",
+      { challenge: ArrayBuffer; organizationId: string; passkeyId: string },
+      { signature: ArrayBuffer }
     >;
   };
   ssh: {
@@ -278,6 +298,40 @@ export const internal: {
         sealedPrivateKey: string;
       },
       { credentialId: string; publicKeySpki: string }
+    >;
+  };
+  orgKeychain: {
+    adoptLegacy: FunctionReference<
+      "mutation",
+      "internal",
+      { organizationId: string; passkeyId: string },
+      null | { credentialId: string; passkeyId: string; publicKeySpki: string }
+    >;
+    publicFor: FunctionReference<
+      "query",
+      "internal",
+      { organizationId: string; rpId: string },
+      null | { credentialId: string; passkeyId: string; publicKeySpki: string }
+    >;
+    sealed: FunctionReference<
+      "query",
+      "internal",
+      { organizationId: string; passkeyId: string },
+      null | { credentialId: string; keyVersion: number; sealedPrivateKey: string }
+    >;
+    store: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        credentialId: string;
+        keyVersion: number;
+        organizationId: string;
+        passkeyId: string;
+        publicKeySpki: string;
+        rpId: string;
+        sealedPrivateKey: string;
+      },
+      { credentialId: string; passkeyId: string; publicKeySpki: string }
     >;
   };
   ssh: {

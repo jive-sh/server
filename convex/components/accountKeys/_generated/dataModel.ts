@@ -95,6 +95,7 @@ export type DataModel = {
       createdAt: number;
       keyVersion: number;
       organizationId: string;
+      passkeyId?: string;
       passkeyRegistered: boolean;
       sealedToken: string;
       _id: Id<"npmConnections">;
@@ -107,6 +108,7 @@ export type DataModel = {
       | "createdAt"
       | "keyVersion"
       | "organizationId"
+      | "passkeyId"
       | "passkeyRegistered"
       | "sealedToken";
     indexes: {
@@ -117,6 +119,39 @@ export type DataModel = {
         "connector",
         "_creationTime",
       ];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
+  orgPasskeys: {
+    document: {
+      createdAt: number;
+      credentialId: string;
+      keyVersion: number;
+      organizationId: string;
+      passkeyId: string;
+      publicKeySpki: string;
+      rpId: string;
+      sealedPrivateKey: string;
+      _id: Id<"orgPasskeys">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "createdAt"
+      | "credentialId"
+      | "keyVersion"
+      | "organizationId"
+      | "passkeyId"
+      | "publicKeySpki"
+      | "rpId"
+      | "sealedPrivateKey";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_organization_and_rp: ["organizationId", "rpId", "_creationTime"];
+      by_passkey: ["passkeyId", "_creationTime"];
     };
     searchIndexes: {};
     vectorIndexes: {};

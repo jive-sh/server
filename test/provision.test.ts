@@ -380,11 +380,12 @@ describe("signing a pipeline in", () => {
 });
 
 describe("provisioning", () => {
-  test("a new package answers personNeeded with only npm's second-factor page, publishing nothing", async () => {
+  test("a new package answers passkeyApproval with only npm's second-factor page, publishing nothing", async () => {
     expect(await provision(await signedIn({}))).toEqual({ httpStatus: 200, body: expect.objectContaining({ status: "success", value: {
-      status: "personNeeded",
+      status: "passkeyApproval",
       reason: `npm asks for its security key to publish ${PACKAGE}'s placeholder`,
       url: SECOND_FACTOR_PAGE,
+      rpId: "www.npmjs.com",
     } }) });
     expect(npm.publishes).toEqual([]);
     expect(npm.oneTimePasswords).toEqual([]);
@@ -1454,7 +1455,7 @@ describe("organizations and their Convex servers", () => {
         expect(ready.body.value).toEqual({ status: "ready", instanceId: expect.any(String), instance: { packageName } });
         expect(JSON.stringify(ready.body)).not.toContain(NPM_TOKEN);
         // Another environment isn't the publisher npm has, so it has to be written, which npm asks a person for.
-        expect((await ask(person.sessionToken, "latest")).body.value).toMatchObject({ status: "personNeeded", url: SECOND_FACTOR_PAGE });
+        expect((await ask(person.sessionToken, "latest")).body.value).toMatchObject({ status: "passkeyApproval", url: SECOND_FACTOR_PAGE, rpId: "www.npmjs.com" });
         const sibling = await registered(name, "npm-sibling");
         expect((await provisionFor(person.sessionToken, { kind: KIND, instance: { packageName }, repository: sibling, environment: "release" })).body.value)
           .toEqual({ status: "refused", reason: `${packageName} is provisioned for another code repository` });
