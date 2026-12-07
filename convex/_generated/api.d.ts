@@ -1159,7 +1159,13 @@ export declare const api: {
         }
       | { retryAfterSeconds: number; status: "inProgress" }
       | { reason: string; status: "personNeeded"; url: string }
-      | { passkeyId?: string; reason: string; rpId: string; status: "passkeyApproval"; url: string }
+      | {
+          passkeyId?: string;
+          reason: string;
+          rpId: string;
+          status: "passkeyApproval";
+          url: string;
+        }
       | { reason: string; status: "refused" }
     >;
   };
