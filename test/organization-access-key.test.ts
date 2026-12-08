@@ -57,7 +57,7 @@ test("the first access tokens make one key, apart from worker keys, and worker g
       await ctx.db.insert("sessions", { accountId, deviceId, tokenHash, origin: "signInRequest", createdAt: now, expiresAt: now + 180_000 });
       const organizationId = await ctx.db.insert("organizations", { name: "jive-sh", convexServer: { hosting: "managed", team: 1, url: "https://fixture.convex.cloud" } });
       await ctx.db.insert("organizationMemberships", { organizationId, accountId, role: "owner" });
-      return { organizationId };
+      return { organizationId, deviceId };
     });
     const counts = () => t.run((ctx) => ctx.runQuery(fixture("counts") as FunctionReference<"query", "internal">, {})) as Promise<{ workerSigningKeys: number; accessTokenSigningKeys: number }>;
     const jwks = async () => (await (await t.fetch("/.well-known/jwks.json")).json()) as { keys: Array<{ kid: string }> };
@@ -76,6 +76,15 @@ test("the first access tokens make one key, apart from worker keys, and worker g
     expect(await counts()).toEqual({ workerSigningKeys: 0, accessTokenSigningKeys: 1 });
     const accessKid = [...kids][0]!;
     expect((await jwks()).keys.map(({ kid }) => kid)).toEqual([accessKid]);
+    const claims = (token: string) => JSON.parse(new TextDecoder().decode(fromBase64Url(token.split(".")[1]!)));
+    expect(claims(first[0]!.token)).not.toHaveProperty("devicePublicKey");
+    const deviceArgs = { sessionToken: "owner-session", organization: "jive-sh", deviceBound: true };
+    const bound = await t.action(accessToken, deviceArgs);
+    expect(bound.workerDeployment).toBe("https://fixture.convex.cloud");
+    expect(claims(bound.token)).toMatchObject({
+      device: setup.deviceId, deviceName: "fixture", devicePublicKey: machinePublicKey, deviceExpiresAt: bound.expiresAt,
+    });
+    expect(bound.expiresAt).toBeLessThanOrEqual(now + 180_000);
 
     // No worker key: worker grants are refused as before, and asking for access tokens made none.
     await expect(t.action(workerToken, await signedWorkerRequest())).rejects.toThrow("Worker grant is unavailable.");
@@ -88,6 +97,8 @@ test("the first access tokens make one key, apart from worker keys, and worker g
     expect(headerOf((await t.action(workerToken, await signedWorkerRequest())).token).kid).toBe(workerKey.keyId);
     expect(headerOf((await t.action(accessToken, { sessionToken: "owner-session", organization: "jive-sh" })).token).kid).toBe(accessKid);
     expect(await counts()).toEqual({ workerSigningKeys: 1, accessTokenSigningKeys: 1 });
+    await t.run(ctx => ctx.db.patch(setup.deviceId, { signedOutAt: Date.now() }));
+    await expect(t.action(accessToken, deviceArgs)).rejects.toThrow("no active linked computer key");
   } finally {
     if (previous === undefined) delete process.env["CONNECTION_KEY"];
     else process.env["CONNECTION_KEY"] = previous;

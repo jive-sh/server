@@ -80,21 +80,37 @@ export const workerToken = action({
   },
 });
 
-const accessTokenArgs = { sessionToken: v.string(), organization: v.string() };
+const accessTokenArgs = { sessionToken: v.string(), organization: v.string(), deviceBound: v.optional(v.literal(true)) };
 const accessTokenAuthorityAnswer = v.object({
   organizationId: v.id("organizations"), account: v.id("accounts"),
   role: v.union(v.literal("owner"), v.literal("member")), sessionExpiresAt: v.number(),
+  device: v.optional(v.object({ id: v.id("linkedDevices"), name: v.string(), publicKey: v.string() })),
+  workerDeployment: v.optional(v.string()),
 });
 
 /** The caller's live session and their membership in the organization now; refuses as `memberOf` does. */
 export const accessTokenAuthority = internalQuery({
   args: accessTokenArgs,
   returns: accessTokenAuthorityAnswer,
-  handler: async (ctx, { sessionToken, organization: name }) => {
+  handler: async (ctx, { sessionToken, organization: name, deviceBound }) => {
     const session = await resolveSession(ctx.db, sessionToken);
     if (session === null) throw new ConvexError(NOT_SIGNED_IN);
     const { account, organization, role } = await memberOf(ctx.db, { session, name });
-    return { organizationId: organization._id, account: account._id, role, sessionExpiresAt: session.expiresAt };
+    const membership = { organizationId: organization._id, account: account._id, role, sessionExpiresAt: session.expiresAt };
+    if (!deviceBound) return membership;
+    const device = session.deviceId === undefined ? null : await ctx.db.get(session.deviceId);
+    if (device === null || device.kind !== "computer" || device.accountId !== account._id || !device.publicKey ||
+      (device.signedOutAt !== undefined && device.signedOutAt >= session.createdAt)) {
+      throw new ConvexError("This session has no active linked computer key.");
+    }
+    const deployment = organization.convexServer;
+    if (deployment?.hosting !== "managed" || !/^https:\/\/[a-z0-9-]+\.convex\.cloud$/.test(deployment.url)) {
+      throw new ConvexError("This organization has no managed worker deployment.");
+    }
+    return {
+      ...membership, device: { id: device._id, name: device.nickname ?? device.osName ?? "Computer", publicKey: device.publicKey },
+      workerDeployment: deployment.url,
+    };
   },
 });
 
@@ -106,8 +122,8 @@ export const accessTokenAuthority = internalQuery({
  */
 export const accessToken = action({
   args: accessTokenArgs,
-  returns: v.object({ token: v.string(), expiresAt: v.number() }),
-  handler: async (ctx, input): Promise<{ token: string; expiresAt: number }> => {
+  returns: v.object({ token: v.string(), expiresAt: v.number(), workerDeployment: v.optional(v.string()) }),
+  handler: async (ctx, input): Promise<{ token: string; expiresAt: number; workerDeployment?: string }> => {
     const unavailable = () => new ConvexError("This organization's server can't be reached with Jive yet.");
     const authority: Infer<typeof accessTokenAuthorityAnswer> = await ctx.runQuery(internal.organizations.accessTokenAuthority, input);
     const signingKey = await ctx.runAction(components.accountKeys.accessTokenSigningKey.ensure, {}).catch(() => null);
@@ -121,8 +137,11 @@ export const accessToken = action({
     const latestKey = await ctx.runQuery(components.accountKeys.accessTokenSigningKey.active, {});
     if (latest.account !== authority.account || latest.organizationId !== authority.organizationId || latest.role !== authority.role
       || result.success.expiresAt > latest.sessionExpiresAt
+      || latest.device?.id !== authority.device?.id || latest.device?.name !== authority.device?.name
+      || latest.device?.publicKey !== authority.device?.publicKey
+      || latest.workerDeployment !== authority.workerDeployment
       || latestKey?.keyId !== signingKey.keyId || latestKey.sealed !== signingKey.sealed) throw unavailable();
-    return result.success;
+    return { ...result.success, ...(authority.workerDeployment === undefined ? {} : { workerDeployment: authority.workerDeployment }) };
   },
 });
 

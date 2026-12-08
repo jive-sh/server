@@ -828,8 +828,8 @@ export declare const api: {
     accessToken: FunctionReference<
       "action",
       "public",
-      { organization: string; sessionToken: string },
-      { expiresAt: number; token: string }
+      { deviceBound?: true; organization: string; sessionToken: string },
+      { expiresAt: number; token: string; workerDeployment?: string }
     >;
     billing: FunctionReference<
       "action",
@@ -2009,12 +2009,14 @@ export declare const internal: {
     accessTokenAuthority: FunctionReference<
       "query",
       "internal",
-      { organization: string; sessionToken: string },
+      { deviceBound?: true; organization: string; sessionToken: string },
       {
         account: Id<"accounts">;
+        device?: { id: Id<"linkedDevices">; name: string; publicKey: string };
         organizationId: Id<"organizations">;
         role: "owner" | "member";
         sessionExpiresAt: number;
+        workerDeployment?: string;
       }
     >;
     bindConvexServer: FunctionReference<

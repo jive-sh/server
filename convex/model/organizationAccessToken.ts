@@ -15,6 +15,7 @@ import { open, type ConnectionKey } from './sealing';
  */
 export const ORGANIZATION_ACCESS_TOKEN_TYPE = 'jive-organization-access+jwt';
 export const ORGANIZATION_ACCESS_TOKEN_SECONDS = 600;
+const DEVICE_ACCESS_TOKEN_SECONDS = 180;
 export const organizationAccessAudience = (organization: string) => 'jive-organization-access:' + organization;
 
 /** The access token key as `accountKeys.accessTokenSigningKey` keeps it. */
@@ -55,12 +56,18 @@ export const signOrganizationAccessToken = (input: {
   readonly role: 'owner' | 'member';
   readonly now: number;
   readonly sessionExpiresAt: number;
+  readonly device?: { readonly id: string; readonly name: string; readonly publicKey: string };
 }) => Effect.gen(function* () {
   const { organization, role } = input;
   const iat = Math.floor(input.now / 1000);
-  const exp = Math.min(iat + ORGANIZATION_ACCESS_TOKEN_SECONDS, Math.floor(input.sessionExpiresAt / 1000));
+  const exp = Math.min(iat + (input.device ? DEVICE_ACCESS_TOKEN_SECONDS : ORGANIZATION_ACCESS_TOKEN_SECONDS), Math.floor(input.sessionExpiresAt / 1000));
   if (exp <= iat) return yield* Effect.fail(new Error('Session expired'));
-  const claims = { iss: JIVE_TOKEN_ISSUER, aud: organizationAccessAudience(organization), sub: input.account, iat, exp, organization, role };
+  const claims = {
+    iss: JIVE_TOKEN_ISSUER, aud: organizationAccessAudience(organization), sub: input.account, iat, exp, organization, role,
+    ...(input.device === undefined ? {} : {
+      device: input.device.id, deviceName: input.device.name, devicePublicKey: input.device.publicKey, deviceExpiresAt: exp * 1000,
+    }),
+  };
   const token = yield* signWithAccessTokenKey({ signingKey: input.signingKey, sealingKey: input.sealingKey, typ: ORGANIZATION_ACCESS_TOKEN_TYPE, claims });
   return { token, expiresAt: exp * 1000 };
 });
