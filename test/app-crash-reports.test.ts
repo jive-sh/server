@@ -18,7 +18,7 @@ test("phone diagnostics require the device's live session and secret, and keep t
   const running = { release: "0.53.0", app: { runtime: "0.5.0" } };
   await t.run(async ({ db }) => {
     const accountId = await db.insert("accounts", { username: "original-name", chosenUsername: "phone-owner", webAuthnUserId: "owner", createdAt: now });
-    await db.insert("usernames", { name: "phone-owner", accountId, createdAt: now });
+    await db.insert("usernames", { name: "phone-owner", accountId });
     const deviceId = await db.insert("linkedDevices", {
       accountId, kind: "phone", secretHash: await sha256Hex(deviceSecret), trusted: false, firstSeenAt: now, lastCheckInAt: now, running,
     });
