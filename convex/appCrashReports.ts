@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { internalQuery, mutation } from "./_generated/server";
 import { resolveSession } from "./model/sessions";
 import { sha256Hex } from "./model/tokens";
+import { accountShownAs } from "./model/usernames";
 import { appCrashReport, runningVersion } from "./schema";
 
 const MAX_AGE_MS = 7 * 24 * 60 * 60_000;
@@ -46,7 +47,7 @@ export const forPhoneCheckIns = internalQuery({
     reports: v.array(appCrashReport),
   })),
   handler: async ({ db }, { username }) => {
-    const account = await db.query("accounts").withIndex("by_username", (q) => q.eq("username", username)).unique();
+    const account = await accountShownAs(db, username);
     if (account === null) return [];
     const devices = await db.query("linkedDevices").withIndex("by_account", (q) => q.eq("accountId", account._id)).collect();
     const cutoff = Date.now() - MAX_AGE_MS;
