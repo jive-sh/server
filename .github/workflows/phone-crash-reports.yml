@@ -1,0 +1,31 @@
+name: Encrypted phone diagnostics
+
+on:
+  workflow_dispatch:
+    inputs:
+      username:
+        description: Account handle whose check-ins to read
+        required: true
+        type: string
+      public_key:
+        description: Read operator's base64-encoded PEM RSA public key
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Encrypt phone check-ins and crash reports
+        env:
+          CONVEX_DEPLOY_KEY: ${{ secrets.CONVEX_DEPLOY_KEY }}
+          REPORT_USERNAME: ${{ inputs.username }}
+          REPORT_PUBLIC_KEY: ${{ inputs.public_key }}
+        run: bun scripts/read-phone-diagnostics.ts

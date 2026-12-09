@@ -34,6 +34,16 @@ export const runningVersion = v.object({
   })),
 });
 
+/** One recent exception per diagnostic source, tied to the installation that reported it. */
+export const appCrashReport = v.object({
+  kind: v.union(v.literal("workflow-render"), v.literal("uncaught-js"), v.literal("expo-recovery")),
+  at: v.number(),
+  release: v.optional(v.string()),
+  runtime: v.string(),
+  updateId: v.optional(v.string()),
+  stack: v.array(v.string()),
+});
+
 /** What a WebAuthn challenge was issued for (`webAuthnChallenges`); it is spent on nothing else. */
 export const challengePurpose = v.union(
   v.literal("registration"),
@@ -235,6 +245,7 @@ export default defineSchema({
     lastLocation: v.optional(coarseLocation),
     /** What code a phone's app or a browser's page ran at its last check-in that said (`runningVersion` in @jive-sh/app). */
     running: v.optional(runningVersion),
+    appCrashReports: v.optional(v.array(appCrashReport)),
   }).index("by_account", ["accountId"])
     .index("by_account_and_public_key", ["accountId", "publicKey"])
     .index("by_account_and_secret_hash", ["accountId", "secretHash"]),

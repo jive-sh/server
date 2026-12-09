@@ -381,6 +381,14 @@ export type DataModel = {
   linkedDevices: {
     document: {
       accountId: Id<"accounts">;
+      appCrashReports?: Array<{
+        at: number;
+        kind: "workflow-render" | "uncaught-js" | "expo-recovery";
+        release?: string;
+        runtime: string;
+        stack: Array<string>;
+        updateId?: string;
+      }>;
       firstSeenAt: number;
       keyStorage?: string;
       kind: "computer" | "phone" | "browser" | "unknown";
@@ -418,6 +426,7 @@ export type DataModel = {
       | "_creationTime"
       | "_id"
       | "accountId"
+      | "appCrashReports"
       | "firstSeenAt"
       | "keyStorage"
       | "kind"

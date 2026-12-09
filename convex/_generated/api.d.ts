@@ -80,6 +80,25 @@ export declare const api: {
       { username: string }
     >;
   };
+  appCrashReports: {
+    record: FunctionReference<
+      "mutation",
+      "public",
+      {
+        deviceSecret: string;
+        report: {
+          at: number;
+          kind: "workflow-render" | "uncaught-js" | "expo-recovery";
+          release?: string;
+          runtime: string;
+          stack: Array<string>;
+          updateId?: string;
+        };
+        sessionToken: string;
+      },
+      boolean
+    >;
+  };
   approvalDevices: {
     disable: FunctionReference<
       "mutation",
@@ -1329,6 +1348,33 @@ export declare const internal: {
         signingPasskeyCreatorsRecorded: number;
         sshKeyCommentsRewritten: number;
       }
+    >;
+  };
+  appCrashReports: {
+    forPhoneCheckIns: FunctionReference<
+      "query",
+      "internal",
+      { username: string },
+      Array<{
+        lastCheckInAt: number;
+        reports: Array<{
+          at: number;
+          kind: "workflow-render" | "uncaught-js" | "expo-recovery";
+          release?: string;
+          runtime: string;
+          stack: Array<string>;
+          updateId?: string;
+        }>;
+        running?: {
+          app?: {
+            channel?: string;
+            runtime: string;
+            update?: { id: string; publishedAt: number };
+            updateCheck?: string;
+          };
+          release: string;
+        };
+      }>
     >;
   };
   approvalDevices: {
