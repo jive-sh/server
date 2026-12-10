@@ -249,7 +249,7 @@ test("organization deployment keys add environment scopes only for the bound own
   const minted: { name: string; expiresAt: number; allowedActions: string[] }[] = [];
   const baseActions = [
     "deployment:deploy", "deployment:functions:runInternalQueries",
-    "deployment:functions:runInternalMutations", "deployment:functions:runInternalActions",
+    "deployment:functions:runInternalMutations", "deployment:functions:runInternalActions", "deployment:data:view",
   ];
   const management = Bun.serve({
     hostname: "127.0.0.1",

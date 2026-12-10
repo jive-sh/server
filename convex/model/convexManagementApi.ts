@@ -34,12 +34,18 @@ const DeployKey = Schema.Struct({ deployKey: Schema.String });
 export const DEPLOY_KEY_LIFETIME_MS = 60 * 60 * 1000;
 const TeamTokenDetails = Schema.Struct({ type: Schema.Literal("teamToken"), teamId: Schema.Number });
 
-/** What a minted deploy key may do: push code, and run functions after the push, internal ones included. */
+/**
+ * What a minted deploy key may do: push code, run functions after the push (internal ones included), and read the
+ * deployment's tables. An organization's deploy reads a replaced connector component's tables to move its connections
+ * into the connector replacing it. Reading adds nothing the key couldn't already do, since it can push a function that
+ * reads any table.
+ */
 const DEPLOY_KEY_ACTIONS = [
   "deployment:deploy",
   "deployment:functions:runInternalQueries",
   "deployment:functions:runInternalMutations",
   "deployment:functions:runInternalActions",
+  "deployment:data:view",
 ] as const;
 
 const formatIssue = SchemaIssue.makeFormatterDefault();

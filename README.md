@@ -555,7 +555,8 @@ the insertion transaction. `organizationMemberships:set`, internal, is a deploym
   an owner, and refuses a row a person created.
 
 **What an owner's session can do.** With it, anyone who holds the token gets a one-hour deploy key for each managed
-server of the organizations that account owns, and so can deploy code to it: today jive-sh's and open-empires'. What they
+server of the organizations that account owns, and so can deploy code to it and read its tables: today jive-sh's and
+open-empires'. Reading lets an organization's deploy move connections between connector components. What they
 deploy outlasts the key's hour, and no further approval is asked. The session ends a day after its last use, or at once
 with `sessions:signOut`. The mint refuses this server's own deployment.
 
