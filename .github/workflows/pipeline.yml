@@ -19,4 +19,11 @@ jobs:
   pipeline:
     name: Pipeline
     uses: jive-sh/jive/.github/workflows/reusable-pipeline.yml@main
-    secrets: inherit
+    # Only the credential for this event reaches the common pipeline. Its raw
+    # manifest secret list is shared across environments, hence the inactive marker.
+    secrets:
+      SECRETS: >-
+        ${{ format('{{"CONVEX_DEPLOY_KEY":{0},"JIVE_PREVIEW_TEAM_TOKEN":{1},"NPM_TOKEN":{2}}}',
+          toJSON(github.event_name == 'pull_request' && 'inactive' || secrets.CONVEX_DEPLOY_KEY),
+          toJSON(github.event_name != 'pull_request' && 'inactive' || secrets.CONVEX_TEAM_ACCESS_TOKEN),
+          toJSON(secrets.NPM_TOKEN)) }}
