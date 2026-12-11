@@ -1,0 +1,7 @@
+import { executableNamesOf } from "./src/modules/caller-chain/program-names";
+
+const empty = process.argv[2] === "empty";
+const names = executableNamesOf(empty ? 0 : process.pid);
+const root = names.lastIndexOf("systemd");
+if (!empty && root < 0) throw new Error("Synthetic process root missing");
+console.log(JSON.stringify(names.slice(empty ? 0 : root)));
