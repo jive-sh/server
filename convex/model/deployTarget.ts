@@ -43,6 +43,10 @@ export function deployTargetOf(input: {
   if (bound !== undefined && bound !== repository._id) {
     return refused(`the Convex server of ${organization.name} is deployed by ${boundRepository === null ? "another repository" : `${boundRepository.owner}/${boundRepository.name}`}, which it is bound to`);
   }
+  if (!registration && organization.convexServer.hosting === "selfHosted" && organization.selfHostedRepositoryProofRequired &&
+      (!input.chosenAsRequired || bound !== repository._id)) {
+    return refused("Confirm the infrastructure repository in organization setup before provisioning this server.");
+  }
   // A chosen repository verifies its owner only for an organization nothing else binds: a registration's ids or a bound GitHub account decide otherwise.
   const chosenAndUnbound = input.chosenAsRequired && registration === undefined && organization.githubOwner === undefined;
   const verifiedOwnerMatches = chosenAndUnbound || (organization.githubOwner !== undefined

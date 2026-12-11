@@ -1025,6 +1025,14 @@ export declare const api: {
         name: string;
       }>
     >;
+    pollSelfHostedRepositoryProof: FunctionReference<
+      "action",
+      "public",
+      { proofId: Id<"selfHostedRepositoryProofs">; sessionToken: string },
+      | { reason: string; status: "refused" }
+      | { intervalMs: number; status: "pending" }
+      | { repository: { name: string; owner: string }; status: "recorded" }
+    >;
     remove: FunctionReference<
       "mutation",
       "public",
@@ -1042,6 +1050,26 @@ export declare const api: {
         provider: string;
         type: string;
       }>
+    >;
+    startSelfHostedRepositoryProof: FunctionReference<
+      "action",
+      "public",
+      {
+        name: string;
+        owner: string;
+        repository: string;
+        resource: string;
+        sessionToken: string;
+      },
+      | { reason: string; status: "refused" }
+      | {
+          expiresAt: number;
+          intervalMs: number;
+          proofId: Id<"selfHostedRepositoryProofs">;
+          status: "started";
+          userCode: string;
+          verificationUrl: string;
+        }
     >;
     usage: FunctionReference<
       "action",
@@ -2130,6 +2158,18 @@ export declare const internal: {
         workerDeployment?: string;
       }
     >;
+    attachSetupDevice: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        device: { clientId: string; keyVersion: number; sealed: string };
+        expiresAt: number;
+        intervalMs: number;
+        proofId: Id<"selfHostedRepositoryProofs">;
+        sessionToken: string;
+      },
+      any
+    >;
     bindConvexServer: FunctionReference<
       "mutation",
       "internal",
@@ -2161,6 +2201,12 @@ export declare const internal: {
       "internal",
       { githubRepositoryId: string; organizationId: Id<"organizations"> },
       null
+    >;
+    claimSetupPoll: FunctionReference<
+      "mutation",
+      "internal",
+      { proofId: Id<"selfHostedRepositoryProofs">; sessionToken: string },
+      any
     >;
     convexServerOf: FunctionReference<
       "query",
@@ -2218,6 +2264,12 @@ export declare const internal: {
           status: "allowed";
         }
       | { reason: string; status: "refused" }
+    >;
+    finishSetupPoll: FunctionReference<
+      "mutation",
+      "internal",
+      { proofId: Id<"selfHostedRepositoryProofs">; retryInterval?: number },
+      any
     >;
     initializeMemberships: FunctionReference<"mutation", "internal", {}, null>;
     insert: FunctionReference<
@@ -2317,6 +2369,13 @@ export declare const internal: {
       "mutation",
       "internal",
       {
+        githubProof?: {
+          authenticatedUserId: string;
+          collaboratorUserId: string;
+          defaultBranch: string;
+          permission: string;
+          proofId: Id<"selfHostedRepositoryProofs">;
+        };
         name: string;
         repository: {
           id: string;
@@ -2359,6 +2418,18 @@ export declare const internal: {
           hosting: "selfHosted";
           url: string;
         }
+    >;
+    reserveSelfHostedRepositoryProof: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        name: string;
+        owner: string;
+        repository: string;
+        resource: string;
+        sessionToken: string;
+      },
+      any
     >;
     workerAuthority: FunctionReference<
       "query",

@@ -680,9 +680,12 @@ describe("organizations and their Convex servers", () => {
     await convex(["import", "--table", "codeRepositories", "--append", "--yes", rows]);
     rmSync(rows);
   };
+  // Numeric GitHub ids for the repository whose administrator proof the local fixture supplies.
+  const selfHostedRepositoryId = String(parseInt(run, 36));
+  const selfHostedOwnerId = "5025138";
   /** A deploy job of a repository registered to `organizationName`, its ids unique to the run. */
   const deployJobOf = async (organizationName: string, suffix: string) => {
-    const repository = { repositoryId: `${run}-${suffix}`, repositoryOwnerId: `${run}-owner-${suffix}`, owner: organizationName, name: `${organizationName}-organization` };
+    const repository = { repositoryId: suffix === "s" ? selfHostedRepositoryId : `${run}-${suffix}`, repositoryOwnerId: suffix === "s" ? selfHostedOwnerId : `${run}-owner-${suffix}`, owner: organizationName, name: `${organizationName}-organization` };
     await registerRepository(organizationName, repository);
     return await signedIn({
       repository_id: repository.repositoryId, repository_owner_id: repository.repositoryOwnerId, repository: `${repository.owner}/${repository.name}`,
@@ -799,7 +802,22 @@ describe("organizations and their Convex servers", () => {
     expect(await anyone.query(api.organizations.convexServerUrl, { name, sessionToken: person.sessionToken })).toBe("https://convex.acme.example");
     expect(await anyone.query(api.organizations.convexServerUrl, { name: `missing-${run}` })).toBeNull();
 
-    const { body } = await provisionServer(await deployJobOf(name, "s"), name);
+    const pipeline = await deployJobOf(name, "s");
+    const before = await provisionServer(pipeline, name);
+    expect(before.body.value).toMatchObject({ status: "refused", reason: expect.stringContaining("Confirm the infrastructure repository") });
+    expect(JSON.stringify(before.body)).not.toContain("acme-admin-key");
+    expect(await boundTo(name)).toBeUndefined();
+    const setup = { sessionToken: person.sessionToken, name, resource: "infrastructureRepository" };
+    const repository = { owner: name, name: `${name}-organization`, immutableId: selfHostedRepositoryId,
+      ownerImmutableId: selfHostedOwnerId, id: `${name}/${name}-organization` };
+    const { proofId } = JSON.parse(await convex(["run", "organizations:reserveSelfHostedRepositoryProof",
+      JSON.stringify({ ...setup, owner: name, repository: repository.name })]));
+    const recorded = JSON.parse(await convex(["run", "organizations:recordRequiredResource", JSON.stringify({
+      ...setup, repository, verifiedServer: { hosting: "selfHosted", url: "https://convex.acme.example" },
+      githubProof: { proofId, permission: "admin", defaultBranch: "main", authenticatedUserId: "45", collaboratorUserId: "45" },
+    })]));
+    expect(recorded.status).toBe("recorded");
+    const { body } = await provisionServer(pipeline, name);
     expect(body.value).toEqual({ status: "ready", instanceId: expect.any(String), instance: { name }, outputs: { hosting: "selfHosted", url: "https://convex.acme.example", adminKey: "acme-admin-key" } });
     expect(JSON.stringify(body.logLines)).not.toContain("acme-admin-key");
     const stored = await convex(["run", "--component", "accountKeys", "--inline-query", `return await ctx.db.query("convexServerCredentials").collect()`]);
@@ -897,7 +915,7 @@ describe("organizations and their Convex servers", () => {
   }, TIMEOUT);
 
   test("the first repository to provision is bound, and any other of the same organization is refused, with no key and the binding kept", async () => {
-    for (const { name, first } of [{ name: `managed-${run}`, first: `${run}-m` }, { name: `selfhosted-${run}`, first: `${run}-s` }]) {
+    for (const { name, first } of [{ name: `managed-${run}`, first: `${run}-m` }, { name: `selfhosted-${run}`, first: selfHostedRepositoryId }]) {
       expect(await boundTo(name)).toBe(first);
       const deployKeys = convexCloud.deployKeys.length;
       const { body } = await provisionServer(await jobOfRepository(name, `${run}-sibling-${name}`), name);
@@ -1415,7 +1433,7 @@ describe("organizations and their Convex servers", () => {
       expect(await boundTo(name)).toBeUndefined();
     }, TIMEOUT);
 
-    test("no person is handed a self-hosted organization's admin key, its owner included, and its deploy job still is", async () => {
+    test("an unconfirmed self-hosted organization hands its admin key to neither the owner nor a deploy job", async () => {
       const name = `person-selfhosted-${run}`;
       await createOrganization(person.sessionToken, name, { hosting: "selfHosted", url: "https://own.example", adminKey: "own-admin-key" });
       const repository = await registered(name, "selfhosted");
@@ -1423,14 +1441,14 @@ describe("organizations and their Convex servers", () => {
       expect(answer.body.value).toEqual(notOwned(repository));
       expect(JSON.stringify(answer.body)).not.toContain("own-admin-key");
       const owner = await provisionServerFor(person.sessionToken, name, repository);
-      expect(owner.body).toMatchObject({ status: "success", value: { status: "refused", reason: `the Convex server of ${name} is self-hosted: its owner supplied its admin key, so Jive hands it only to a deploy job` } });
+      expect(owner.body).toMatchObject({ status: "success", value: { status: "refused", reason: expect.stringContaining("Confirm the infrastructure repository") } });
       expect(JSON.stringify(owner.body)).not.toContain("own-admin-key");
       expect(await boundTo(name)).toBeUndefined();
       const { body } = await provisionServer(await signedIn({
         repository_id: `${run}-p-selfhosted`, repository_owner_id: `${run}-po-selfhosted`, repository: `${repository.owner}/${repository.name}`,
         workflow_ref: `${repository.owner}/${repository.name}/.github/workflows/pipeline.yml@refs/heads/main`,
       }), name);
-      expect(body.value).toMatchObject({ status: "ready", outputs: { hosting: "selfHosted", url: "https://own.example", adminKey: "own-admin-key" } });
+      expect(body.value).toMatchObject({ status: "refused", reason: expect.stringContaining("Confirm the infrastructure repository") });
       expect(JSON.stringify(body.logLines)).not.toContain("own-admin-key");
     }, TIMEOUT);
 

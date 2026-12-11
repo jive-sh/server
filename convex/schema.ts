@@ -399,6 +399,7 @@ export default defineSchema({
     name: v.string(),
     githubOwner: v.optional(v.object({ id: v.string(), login: v.string() })),
     convexServer: v.optional(convexServer),
+    selfHostedRepositoryProofRequired: v.optional(v.literal(true)),
     /** The one-time template bootstrap of an organization created through organizations:create. */
     templateBootstrap: v.optional(organizationBootstrap),
     /** The account that created it with `organizations:create`, since 0.22.3. */
@@ -455,6 +456,15 @@ export default defineSchema({
     type: v.string(),
     codeRepositoryId: v.id("codeRepositories"),
   }).index("by_organization_and_name", ["organizationId", "name"]),
+
+  /** At most one current setup attempt per organization. A replacement invalidates the previous id. */
+  selfHostedRepositoryProofs: defineTable({
+    organizationId: v.id("organizations"), accountId: v.id("accounts"), sessionId: v.id("sessions"),
+    url: v.string(), resource: v.string(), owner: v.string(), repository: v.string(), expiresAt: v.number(),
+    boundRepository: v.optional(v.id("codeRepositories")),
+    device: v.optional(v.object({ sealed: v.string(), keyVersion: v.number(), clientId: v.string() })),
+    intervalMs: v.optional(v.number()), nextPoll: v.optional(v.number()), polling: v.optional(v.boolean()),
+  }).index("by_organization", ["organizationId"]),
 
   /**
    * The one implementation an organization configured for a resource kind (Alex, 2026-11-01: "it should probably

@@ -60,3 +60,50 @@ export async function verifyRequiredRepository(input: {
     return refused("The organization server could not verify the repository.");
   }
 }
+
+const githubId = Schema.Int.check(Schema.isGreaterThan(0));
+const githubUser = Schema.Struct({ id: githubId, login: Schema.NonEmptyString });
+const githubRepository = Schema.Struct({
+  id: githubId, owner: githubUser, name: Schema.NonEmptyString, default_branch: Schema.NonEmptyString,
+  permissions: Schema.Struct({ admin: Schema.Boolean }),
+});
+const collaborator = Schema.Struct({ permission: Schema.String, user: githubUser });
+
+/** Called inside the core action that owns a proof credential. Never serialize the credential into a Convex call. */
+export async function verifyGitHubAdministrator(
+  token: string,
+  target: { owner: string; repository: string },
+  request: typeof fetch = fetch,
+) {
+  const refused = () => ({ status: "refused" as const, reason: "GitHub could not confirm repository administrator access." });
+  const signal = AbortSignal.timeout(15_000);
+  const read = async (path: string) => {
+    const response = await request(`https://api.github.com${path}`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" }, redirect: "error", signal,
+    });
+    if (!response.ok) throw new Error("GitHub request failed.");
+    return response.json();
+  };
+  try {
+    const user = Schema.decodeUnknownSync(githubUser)(await read("/user"));
+    const path = `/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repository)}`;
+    const repository = Schema.decodeUnknownSync(githubRepository)(await read(path));
+    if (!repository.permissions.admin ||
+        repository.owner.login.toLowerCase() !== target.owner.toLowerCase() || repository.name.toLowerCase() !== target.repository.toLowerCase()) return refused();
+    // Require admin in the response carrying the immutable ids as well as for the authenticated login.
+    const permission = Schema.decodeUnknownSync(collaborator)(await read(
+      `${path}/collaborators/${encodeURIComponent(user.login)}/permission`,
+    ));
+    if (permission.permission !== "admin" || permission.user.id !== user.id ||
+        permission.user.login.toLowerCase() !== user.login.toLowerCase()) return refused();
+    return {
+      status: "verified" as const,
+      repository: { id: `${repository.owner.login}/${repository.name}`, owner: repository.owner.login, name: repository.name,
+        immutableId: String(repository.id), ownerImmutableId: String(repository.owner.id) },
+      evidence: { defaultBranch: repository.default_branch, authenticatedUserId: String(user.id),
+        collaboratorUserId: String(permission.user.id), permission: permission.permission },
+    };
+  } catch {
+    return refused();
+  }
+}

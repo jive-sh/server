@@ -19,11 +19,13 @@ import { REGISTRATIONS } from "./model/registrations";
 import { NOT_SIGNED_IN, resolveSession } from "./model/sessions";
 import { initializeOwnerMembership, membershipOf, NOT_A_MEMBER, organizationsForMember } from "./model/organizationMembership";
 import { workerGrantAuthority } from "./model/workerGrants";
-import { parseConnectionKey } from "./model/sealing";
+import { DEFAULT_BRANCH_REF } from "./model/connectorPermissions";
+import { setupApp, startDevice, pollDevice, retireProofToken } from "./model/githubSetup";
+import { openWithDeploymentKey, sealWithDeploymentKey, parseConnectionKey } from "./model/sealing";
 import { signWorkerToken } from "./model/workerSigningKey";
 import { signOrganizationAccessToken } from "./model/organizationAccessToken";
 import { workflowCatalog as workflowCatalogAnswer } from "./model/workflowCatalog";
-import { ORGANIZATION_REQUIRED_RESOURCES, requiredResourceNamed, SERVER_DEPLOYING_RESOURCES, verifiedRepository, verifyRequiredRepository } from "./model/requiredResources";
+import { ORGANIZATION_REQUIRED_RESOURCES, requiredResourceNamed, SERVER_DEPLOYING_RESOURCES, verifiedRepository, verifyGitHubAdministrator, verifyRequiredRepository } from "./model/requiredResources";
 
 const workerGrantArgs = {
   organization: v.literal("jive-sh"), purpose: v.union(v.literal("work"), v.literal("intake")),
@@ -363,6 +365,8 @@ export const remove = mutation({
     const implementations = await ctx.db.query("resourceImplementations").withIndex("by_organization_and_kind", (q) => q.eq("organizationId", organization._id)).collect();
     const snapshots = await ctx.db.query("organizationSnapshots").withIndex("by_organization", (q) => q.eq("organizationId", organization._id)).collect();
     const requests = (await ctx.db.query("connectionRequests").collect()).filter((request) => request.organizationId === organization._id);
+    const proof = await ctx.db.query("selfHostedRepositoryProofs").withIndex("by_organization", q => q.eq("organizationId", organization._id)).unique();
+    if (proof) await ctx.db.delete(proof._id);
     for (const row of [...memberships, ...implementations, ...snapshots, ...requests]) await ctx.db.delete(row._id);
     await ctx.runMutation(components.accountKeys.convexServer.remove, { organizationId: organization._id });
     await ctx.db.delete(organization._id);
@@ -403,6 +407,7 @@ export const insert = internalMutation({
       ? { status: "queued" as const, url: convexServer.url }
       : undefined;
     const organizationId = await ctx.db.insert("organizations", {
+      selfHostedRepositoryProofRequired: convexServer.hosting === "selfHosted" ? true : undefined,
       name, convexServer, createdByAccountId, ownerAccountId: createdByAccountId, ...(paidByCreator ? { paidByAccountId: createdByAccountId } : {}),
       templateBootstrap,
     });
@@ -542,7 +547,7 @@ export const requiredResources = query({
   returns: v.array(requiredResourceAnswer),
   handler: async (ctx, named) => {
     const { organization } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, named.sessionToken), name: named.name });
-    if (organization.convexServer?.hosting !== "managed") return [];
+    if (!organization.convexServer || (organization.convexServer.hosting === "selfHosted" && !organization.selfHostedRepositoryProofRequired)) return [];
     if (REGISTRATIONS.some(({ organizationName }) => organizationName === organization.name)) return [];
     const recorded = await ctx.db.query("organizationRequiredResources").withIndex("by_organization_and_name", (q) => q.eq("organizationId", organization._id)).collect();
     return ORGANIZATION_REQUIRED_RESOURCES.map(({ name, provider, type, label }) =>
@@ -581,9 +586,161 @@ export const chooseRequiredResource = action({
   },
 });
 
+const selfHostedProofArgs = { ...namedOrganization, resource: v.string(), owner: v.string(), repository: v.string() };
+const proofProviderUnavailable = () => ({
+  status: "refused" as const, reason: "Repository confirmation needs a configured GitHub App with read-only repository metadata access.",
+});
+
+type StartProofAnswer = Infer<typeof choiceRefused> | { status: "started"; proofId: Id<"selfHostedRepositoryProofs">; verificationUrl: string; userCode: string; expiresAt: number; intervalMs: number };
+const setupRefused = () => ({ status: "refused" as const, reason: "Repository confirmation could not be completed. Start setup again." });
+
+/** Start a device approval with the dedicated metadata-only app after reserving the owner and target. */
+export const startSelfHostedRepositoryProof = action({
+  args: selfHostedProofArgs,
+  returns: v.union(choiceRefused, v.object({
+    status: v.literal("started"), proofId: v.id("selfHostedRepositoryProofs"), verificationUrl: v.string(),
+    userCode: v.string(), expiresAt: v.number(), intervalMs: v.number(),
+  })),
+  handler: async (ctx, args): Promise<StartProofAnswer> => {
+    const { sessionToken, name } = args;
+    const server = await ctx.runQuery(internal.organizations.requiredResourceOwner, { sessionToken, name });
+    if (server?.hosting !== "selfHosted") return { status: "refused", reason: "This organization has no self-hosted target." };
+    const app = setupApp();
+    if (!app) return proofProviderUnavailable();
+    const { proofId } = await ctx.runMutation(internal.organizations.reserveSelfHostedRepositoryProof, args);
+    try {
+      const { deviceCode, ...grant } = await startDevice(app.id);
+      const device = await Effect.runPromise(sealWithDeploymentKey(deviceCode));
+      const attached = await ctx.runMutation(internal.organizations.attachSetupDevice, {
+        sessionToken, proofId, device: { ...device, clientId: app.id }, expiresAt: grant.expiresAt, intervalMs: grant.intervalMs,
+      });
+      if (attached) return { status: "started", proofId, ...grant, expiresAt: attached };
+    } catch { /* provider and credential errors must never cross the action boundary */ }
+    return setupRefused();
+  },
+});
+
+const pollProofArgs = { sessionToken: v.string(), proofId: v.id("selfHostedRepositoryProofs") };
+
+/** Check the initiating owner, session and target before any provider exchange. */
+async function pendingProof(db: DatabaseReader, sessionToken: string, proofId: Id<"selfHostedRepositoryProofs">) {
+  const session = await resolveSession(db, sessionToken);
+  if (!session) throw new ConvexError(NOT_SIGNED_IN);
+  const proof = await db.get(proofId);
+  if (!proof || proof.sessionId !== session._id || proof.accountId !== session.accountId || proof.expiresAt <= Date.now()) return null;
+  const organization = await db.get(proof.organizationId);
+  if (!organization?.selfHostedRepositoryProofRequired || organization.convexServer?.hosting !== "selfHosted" || organization.convexServer.url !== proof.url ||
+      organization.convexServer.codeRepositoryId !== proof.boundRepository || REGISTRATIONS.some(r => r.organizationName === organization.name)) return null;
+  const { role } = await memberOf(db, { session, name: organization.name });
+  if (role !== "owner") throw new ConvexError(NOT_THE_OWNER);
+  return { proof, name: organization.name };
+}
+
+export const attachSetupDevice = internalMutation({
+  args: { ...pollProofArgs, expiresAt: v.number(), intervalMs: v.number(),
+    device: v.object({ sealed: v.string(), keyVersion: v.number(), clientId: v.string() }) },
+  handler: async ({ db }, { sessionToken, proofId, intervalMs, expiresAt, device }) => {
+    const current = await pendingProof(db, sessionToken, proofId);
+    if (!current || current.proof.device) return null;
+    expiresAt = Math.min(expiresAt, current.proof.expiresAt);
+    await db.patch(proofId, { device, expiresAt, intervalMs, nextPoll: Date.now() + intervalMs });
+    return expiresAt;
+  },
+});
+
+export const claimSetupPoll = internalMutation({
+  args: pollProofArgs,
+  handler: async ({ db }, { sessionToken, proofId }) => {
+    const current = await pendingProof(db, sessionToken, proofId);
+    if (!current?.proof.device || !current.proof.intervalMs) return { status: "refused" as const };
+    const { proof, name } = current;
+    const intervalMs = current.proof.intervalMs;
+    if (proof.polling || Date.now() < (proof.nextPoll ?? 0)) return { status: "pending" as const, intervalMs };
+    await db.patch(proofId, { polling: true });
+    return { status: "claimed" as const, intervalMs, device: current.proof.device, name, resource: proof.resource,
+      url: proof.url, owner: proof.owner, repository: proof.repository };
+  },
+});
+
+export const finishSetupPoll = internalMutation({
+  args: { proofId: v.id("selfHostedRepositoryProofs"), retryInterval: v.optional(v.number()) },
+  handler: async ({ db }, { proofId, retryInterval }) => {
+    const proof = await db.get(proofId);
+    if (!proof?.polling) return;
+    if (retryInterval === undefined) await db.delete(proofId);
+    else await db.patch(proofId, { polling: false, intervalMs: retryInterval, nextPoll: Date.now() + retryInterval });
+  },
+});
+
+export const pollSelfHostedRepositoryProof = action({
+  args: pollProofArgs,
+  returns: v.union(choiceRefused, v.object({ status: v.literal("pending"), intervalMs: v.number() }),
+    v.object({ status: v.literal("recorded"), repository: v.object({ owner: v.string(), name: v.string() }) })),
+  handler: async (ctx, args): Promise<ResourceChoice | { status: "pending"; intervalMs: number }> => {
+    const claim = await ctx.runMutation(internal.organizations.claimSetupPoll, args);
+    if (claim.status === "pending") return { status: "pending", intervalMs: claim.intervalMs };
+    if (claim.status !== "claimed") return setupRefused();
+    const app = setupApp();
+    try {
+      if (!app || app.id !== claim.device.clientId) throw new Error("Setup app changed.");
+      const code = await Effect.runPromise(openWithDeploymentKey(claim.device));
+      const result = await pollDevice(app.id, code);
+      if (result.status === "pending") {
+        const intervalMs = claim.intervalMs + (result.slow ? 5000 : 0);
+        await ctx.runMutation(internal.organizations.finishSetupPoll, { proofId: args.proofId, retryInterval: intervalMs });
+        return { status: "pending", intervalMs };
+      }
+      if (result.status === "approved") {
+        let answer;
+        try {
+          if (!result.expiring) throw new Error("An expiring proof token is required.");
+          answer = await verifyGitHubAdministrator(result.token, claim);
+        } finally {
+          if (!await retireProofToken(app, result.token)) throw new Error("Proof token retirement failed.");
+        }
+        if (answer.status === "verified") {
+          return await ctx.runMutation(internal.organizations.recordRequiredResource, {
+            sessionToken: args.sessionToken, name: claim.name, resource: claim.resource,
+            verifiedServer: { hosting: "selfHosted", url: claim.url }, repository: answer.repository,
+            githubProof: { proofId: args.proofId, ...answer.evidence },
+          });
+        }
+      }
+    } catch { /* Do not surface provider responses or credentials. */ }
+    await ctx.runMutation(internal.organizations.finishSetupPoll, { proofId: args.proofId });
+    return setupRefused();
+  },
+});
+
+/** Reserve an expiring proof for a trusted GitHub adapter. Only the proof id may cross its public boundary. */
+export const reserveSelfHostedRepositoryProof = internalMutation({
+  args: selfHostedProofArgs,
+  handler: async (ctx, input) => {
+    const session = await resolveSession(ctx.db, input.sessionToken);
+    const { organization, role } = await memberOf(ctx.db, { session, name: input.name });
+    if (!session || role !== "owner") throw new ConvexError(NOT_THE_OWNER);
+    if (!organization.selfHostedRepositoryProofRequired || organization.convexServer?.hosting !== "selfHosted" || !requiredResourceNamed(input.resource) ||
+        REGISTRATIONS.some(r => r.organizationName === organization.name)) throw new ConvexError("Repository setup is unavailable.");
+    if (!/^[a-z0-9-]{1,39}$/i.test(input.owner) || !/^[a-z0-9_.-]{1,100}$/i.test(input.repository) ||
+        [".", ".."].includes(input.repository)) throw new ConvexError("Invalid GitHub repository.");
+    const previous = await ctx.db.query("selfHostedRepositoryProofs").withIndex("by_organization", q => q.eq("organizationId", organization._id)).unique();
+    if (previous) await ctx.db.delete(previous._id);
+    const expiresAt = Date.now() + 15 * 60_000;
+    const proofId = await ctx.db.insert("selfHostedRepositoryProofs", {
+      organizationId: organization._id, sessionId: session._id, accountId: session.accountId,
+      boundRepository: organization.convexServer.codeRepositoryId, url: organization.convexServer.url, owner: input.owner, repository: input.repository, resource: input.resource, expiresAt,
+    });
+    return { proofId, expiresAt };
+  },
+});
+
 export const recordRequiredResource = internalMutation({
   args: {
     ...namedOrganization, resource: v.string(), verifiedServer: convexServer, repository: verifiedRepository,
+    githubProof: v.optional(v.object({
+      proofId: v.id("selfHostedRepositoryProofs"), defaultBranch: v.string(),
+      authenticatedUserId: v.string(), collaboratorUserId: v.string(), permission: v.string(),
+    })),
   },
   returns: v.union(v.object({ status: v.literal("recorded"), repository: v.object({ owner: v.string(), name: v.string() }) }), choiceRefused),
   handler: async (ctx, input) => {
@@ -599,6 +756,25 @@ export const recordRequiredResource = internalMutation({
     }
     const { repository } = input;
     const answer = { status: "recorded" as const, repository: { owner: repository.owner, name: repository.name } };
+    if (input.githubProof) {
+      const proof = await ctx.db.get(input.githubProof.proofId);
+      const session = await resolveSession(ctx.db, input.sessionToken);
+      if (!organization.selfHostedRepositoryProofRequired || !proof || !session || session._id !== proof.sessionId || session.accountId !== proof.accountId ||
+          proof.organizationId !== organization._id || proof.resource !== resource.name ||
+          organization.convexServer?.hosting !== "selfHosted" || organization.convexServer.url !== proof.url || organization.convexServer.codeRepositoryId !== proof.boundRepository ||
+          input.verifiedServer.hosting !== "selfHosted" || input.verifiedServer.url !== proof.url ||
+          proof.expiresAt <= Date.now()) return refused("The repository setup proof is no longer current.");
+      await ctx.db.delete(proof._id);
+      if ((organization.githubOwner && organization.githubOwner.id !== repository.ownerImmutableId) ||
+          input.githubProof.permission !== "admin" || !/^[1-9][0-9]*$/.test(input.githubProof.authenticatedUserId) ||
+          input.githubProof.authenticatedUserId !== input.githubProof.collaboratorUserId ||
+          `refs/heads/${input.githubProof.defaultBranch}` !== DEFAULT_BRANCH_REF ||
+          !/^[1-9][0-9]*$/.test(repository.immutableId) || !/^[1-9][0-9]*$/.test(repository.ownerImmutableId) ||
+          repository.owner.toLowerCase() !== proof.owner.toLowerCase() || repository.name.toLowerCase() !== proof.repository.toLowerCase() ||
+          repository.id !== `${repository.owner}/${repository.name}`) return refused("GitHub did not confirm admin access to the requested repository on its required branch.");
+    } else if (organization.convexServer?.hosting === "selfHosted") {
+      return refused("A self-hosted server needs independent proof of repository control.");
+    }
     const recorded = await ctx.db.query("organizationRequiredResources").withIndex("by_organization_and_name", (q) => q.eq("organizationId", organization._id).eq("name", resource.name)).unique();
     if (recorded !== null) {
       const row = await ctx.db.get(recorded.codeRepositoryId);
@@ -607,7 +783,7 @@ export const recordRequiredResource = internalMutation({
     }
     const server = organization.convexServer;
     if (server === undefined) return refused(`${organization.name} has no Convex server yet.`);
-    if (server.hosting !== "managed" || input.verifiedServer.hosting !== "managed" || server.url !== input.verifiedServer.url || server.team !== input.verifiedServer.team) {
+    if (!input.githubProof && (server.hosting !== "managed" || input.verifiedServer.hosting !== "managed" || server.url !== input.verifiedServer.url || server.team !== input.verifiedServer.team)) {
       return refused("The organization server changed while verifying its repository.");
     }
     const sameIds = await ctx.db.query("codeRepositories").withIndex("by_github_ids", (q) => q.eq("repositoryId", repository.immutableId)).collect();
@@ -615,6 +791,7 @@ export const recordRequiredResource = internalMutation({
     // Every repository of a GitHub account bound to an organization joins it on its first run, row or not yet.
     const ownerBound = await ctx.db.query("organizations").withIndex("by_github_owner_id", (q) => q.eq("githubOwner.id", repository.ownerImmutableId)).unique();
     if (ownerBound !== null && ownerBound._id !== organization._id) return refused(`${repository.owner}/${repository.name} belongs to another organization.`);
+    if (input.githubProof && sameIds.some(row => row.repositoryOwnerId !== repository.ownerImmutableId)) return refused("The repository owner changed.");
     const existing = sameIds.find(({ repositoryOwnerId }) => repositoryOwnerId === repository.ownerImmutableId);
     if (resource.deploysServer && server.codeRepositoryId !== undefined && server.codeRepositoryId !== existing?._id) {
       return refused(`${organization.name}'s Convex server is already deployed by another repository.`);

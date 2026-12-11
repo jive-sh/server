@@ -616,6 +616,7 @@ export type DataModel = {
       ownerAccountId?: Id<"accounts">;
       paidByAccountId?: Id<"accounts">;
       seeded?: boolean;
+      selfHostedRepositoryProofRequired?: true;
       templateBootstrap?:
         | { status: "queued"; url: string }
         | { claimedAt: number; status: "claimed"; url: string }
@@ -650,6 +651,7 @@ export type DataModel = {
       | "ownerAccountId"
       | "paidByAccountId"
       | "seeded"
+      | "selfHostedRepositoryProofRequired"
       | "templateBootstrap"
       | "templateBootstrap.claimedAt"
       | "templateBootstrap.reason"
@@ -900,6 +902,51 @@ export type DataModel = {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
       by_organization_and_kind: ["organizationId", "kind", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
+  selfHostedRepositoryProofs: {
+    document: {
+      accountId: Id<"accounts">;
+      boundRepository?: Id<"codeRepositories">;
+      device?: { clientId: string; keyVersion: number; sealed: string };
+      expiresAt: number;
+      intervalMs?: number;
+      nextPoll?: number;
+      organizationId: Id<"organizations">;
+      owner: string;
+      polling?: boolean;
+      repository: string;
+      resource: string;
+      sessionId: Id<"sessions">;
+      url: string;
+      _id: Id<"selfHostedRepositoryProofs">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "accountId"
+      | "boundRepository"
+      | "device"
+      | "device.clientId"
+      | "device.keyVersion"
+      | "device.sealed"
+      | "expiresAt"
+      | "intervalMs"
+      | "nextPoll"
+      | "organizationId"
+      | "owner"
+      | "polling"
+      | "repository"
+      | "resource"
+      | "sessionId"
+      | "url";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_organization: ["organizationId", "_creationTime"];
     };
     searchIndexes: {};
     vectorIndexes: {};

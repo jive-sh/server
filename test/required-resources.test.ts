@@ -77,10 +77,10 @@ test("an organization requires its infrastructure repository, from its own git h
   }]);
 });
 
-test("self-hosted organization setup keeps its existing flow", async () => {
+test("the required repository is visible on self-hosted setups even when proof configuration is missing", async () => {
   const { t, organization } = await fixture();
-  await t.run(({ db }) => db.patch(organization, { convexServer: { hosting: "selfHosted", url: "https://self-hosted.example" } }));
-  expect(await t.query(api.organizations.requiredResources, { sessionToken: "owner", name: "ozyman42" })).toEqual([]);
+  await t.run(({ db }) => db.patch(organization, { selfHostedRepositoryProofRequired: true, convexServer: { hosting: "selfHosted", url: "https://self-hosted.example" } }));
+  expect(await t.query(api.organizations.requiredResources, { sessionToken: "owner", name: "ozyman42" })).toMatchObject([{ name: "infrastructureRepository", chosen: false }]);
 });
 
 test("the owner records the verified repository by both of GitHub's ids", async () => {
@@ -248,6 +248,159 @@ test("Jive verifies the repository at the recorded production deployment without
     for (const [key, value] of Object.entries(previousEnv)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
+    }
+  }
+});
+
+test("self-hosted setup requires the same live owner session, target and direct GitHub evidence, consumed with the binding", async () => {
+  const { t, organization } = await fixture();
+  const server = { hosting: "selfHosted" as const, url: "https://self.example" };
+  await t.run(({ db }) => db.patch(organization, { selfHostedRepositoryProofRequired: true, convexServer: server }));
+  const named = { sessionToken: "owner", name: "ozyman42", resource: "infrastructureRepository" };
+  const reserve = () => t.mutation(internal.organizations.reserveSelfHostedRepositoryProof, {
+    ...named, owner: verifiedRepository.owner, repository: verifiedRepository.name,
+  });
+  const start = (sessionToken: string) => t.action(api.organizations.startSelfHostedRepositoryProof, {
+    ...named, sessionToken, owner: verifiedRepository.owner, repository: verifiedRepository.name,
+  });
+  expect((await start("owner")).status).toBe("refused");
+  await expect(start("member")).rejects.toThrow(NOT_THE_OWNER);
+  const first = await reserve();
+  const second = await reserve();
+  const record = (proofId: typeof first.proofId, changes = {}, sessionToken = "owner") =>
+    t.mutation(internal.organizations.recordRequiredResource, {
+      ...named, sessionToken, verifiedServer: server, repository: verifiedRepository,
+      githubProof: { proofId, defaultBranch: "main", authenticatedUserId: "44", collaboratorUserId: "44", permission: "admin", ...changes },
+    });
+  expect((await record(first.proofId)).status).toBe("refused");
+  await expect(record(second.proofId, {}, "member")).rejects.toThrow(NOT_THE_OWNER);
+  for (const changes of [{ permission: "write" }, { collaboratorUserId: "45" }, { defaultBranch: "dev" }]) {
+    expect((await record((await reserve()).proofId, changes)).status).toBe("refused");
+  }
+  const expired = await reserve();
+  await t.run(({ db }) => db.patch(expired.proofId, { expiresAt: Date.now() - 1 }));
+  expect((await record(expired.proofId)).status).toBe("refused");
+  const current = await reserve();
+  const ownerSessionHash = await sha256Hex("owner");
+  await t.run(async ({ db }) => {
+    const session = await db.query("sessions").withIndex("by_token_hash", q => q.eq("tokenHash", ownerSessionHash)).unique();
+    if (!session) throw new Error("missing fixture session");
+    await db.insert("sessions", { accountId: session.accountId, tokenHash: await sha256Hex("second-session"),
+      origin: "browser", createdAt: Date.now(), expiresAt: Date.now() + 60_000 });
+  });
+  expect((await record(current.proofId, {}, "second-session")).status).toBe("refused");
+  expect(await t.mutation(internal.organizations.claimSetupPoll, { sessionToken: "second-session", proofId: current.proofId })).toEqual({ status: "refused" });
+
+  await t.run(({ db }) => db.patch(organization, { convexServer: { ...server, url: "https://replacement.example" } }));
+  expect((await record(current.proofId)).status).toBe("refused");
+  await t.run(({ db }) => db.patch(organization, { selfHostedRepositoryProofRequired: true, convexServer: server }));
+  const results = await Promise.all([record(current.proofId), record(current.proofId)]);
+  expect(results.map(r => r.status).sort()).toEqual(["recorded", "refused"]);
+  expect((await t.run(({ db }) => db.get(organization)))?.convexServer?.codeRepositoryId).toBeDefined();
+});
+
+test("direct GitHub proof checks the authenticated login and administrator permission on the immutable target", async () => {
+  const { verifyGitHubAdministrator } = await import("../convex/model/requiredResources");
+  const user = { login: "octocat", id: 44 };
+  const repo = { owner: { login: "org", id: 32 }, name: "infra", id: 47, permissions: { admin: true }, default_branch: "main" };
+  const target = { owner: "org", repository: "infra" };
+  const verify = (repository = repo, collaboratorId = 44, permission = "admin") =>
+    verifyGitHubAdministrator("fixture", target, Object.assign(async (url: RequestInfo | URL) => {
+      switch (String(url)) {
+        case "https://api.github.com/user": return Response.json(user);
+        case "https://api.github.com/repos/org/infra": return Response.json(repository);
+        case "https://api.github.com/repos/org/infra/collaborators/octocat/permission":
+          return Response.json({ permission, user: { ...user, id: collaboratorId } });
+        default: throw new Error("Unexpected endpoint");
+      }
+    }, { preconnect: fetch.preconnect }));
+  expect(await verify()).toMatchObject({ status: "verified", repository: { immutableId: "47", ownerImmutableId: "32" } });
+  expect((await verify({ ...repo, name: "renamed" })).status).toBe("refused");
+  expect((await verify({ ...repo, permissions: { admin: false } })).status).toBe("refused");
+  expect((await verify(repo, 45)).status).toBe("refused");
+  expect((await verify(repo, 44, "write")).status).toBe("refused");
+});
+
+test.each([
+  { cleanup: "recovers", failures: 1, expiresIn: 28800, verifyFails: false, recorded: true },
+  { cleanup: "refuses an already invalid proof token", failures: 1, failureStatus: 422, expiresIn: 28800, verifyFails: false, recorded: false },
+  { cleanup: "refuses invalid app credentials", failures: 1, failureStatus: 401, expiresIn: 28800, verifyFails: false, recorded: false },
+  { cleanup: "exhausts retries", failures: 3, expiresIn: 28800, verifyFails: false, recorded: false },
+  { cleanup: "retires a token with no expiry", failures: 0, expiresIn: undefined, verifyFails: false, recorded: false },
+  { cleanup: "retires the token after verification fails", failures: 0, expiresIn: 28800, verifyFails: true, recorded: false },
+])("private repository proof $cleanup with the dedicated app", async ({ failures, failureStatus = 503, expiresIn, verifyFails, recorded }) => {
+  const { t, organization } = await fixture();
+  const saved = { id: process.env.GITHUB_SETUP_APP_CLIENT_ID, secret: process.env.GITHUB_SETUP_APP_CLIENT_SECRET, key: process.env.CONNECTION_KEY };
+  const original = globalThis.fetch;
+  const calls: string[] = [];
+  const user = { login: "administrator", id: 44 };
+  try {
+    process.env.GITHUB_SETUP_APP_CLIENT_ID = "Iv1.fixture";
+    process.env.GITHUB_SETUP_APP_CLIENT_SECRET = "fixture-secret";
+    process.env.CONNECTION_KEY = "1:" + btoa("x".repeat(32));
+    await t.run(({ db }) => db.patch(organization, { selfHostedRepositoryProofRequired: true, convexServer: { hosting: "selfHosted", url: "https://self.example" } }));
+    const joined = await t.run(({ db }) => db.insert("codeRepositories", { organizationId: organization,
+      repositoryId: "22", repositoryOwnerId: "11", owner: "octo", name: "private" }));
+    const target = { organizationId: organization, codeRepositoryId: joined };
+    expect((await t.query(internal.organizations.deployTarget, target)).status).toBe("refused");
+    expect((await t.mutation(internal.organizations.bindConvexServer, target)).status).toBe("refused");
+    let polls = 0;
+    let deletions = 0;
+    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push(url);
+      if (url === "https://github.com/login/device/code") return Response.json({ device_code: "private_device", user_code: "1234-ABCD",
+        verification_uri: "https://github.com/login/device", expires_in: 900, interval: 5 });
+      if (url === "https://github.com/login/oauth/access_token") {
+        expect(String(init?.body)).toContain("device_code=private_device");
+        return Response.json(++polls === 1 ? { error: "slow_down" } : { access_token: "ghu_fixture", expires_in: expiresIn });
+      }
+      if (url === "https://api.github.com/applications/Iv1.fixture/token") {
+        expect(init?.method).toBe("DELETE");
+        expect(JSON.parse(String(init?.body))).toEqual({ access_token: "ghu_fixture" });
+        return new Response(null, { status: ++deletions <= failures ? failureStatus : 204 });
+      }
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer ghu_fixture");
+      if (url === "https://api.github.com/user") {
+        if (verifyFails) throw new Error("private provider detail");
+        return Response.json(user);
+      }
+      if (url === "https://api.github.com/repos/octo/private") return Response.json({
+        name: "private", owner: { login: "octo", id: 11 }, id: 22, default_branch: "main", permissions: { admin: true },
+      });
+      if (url === "https://api.github.com/repos/octo/private/collaborators/administrator/permission") return Response.json({ user, permission: "admin" });
+      throw new Error("Unexpected network destination");
+    }, { preconnect: original.preconnect });
+    const started = await t.action(api.organizations.startSelfHostedRepositoryProof, {
+      name: "ozyman42", sessionToken: "owner", resource: "infrastructureRepository", owner: "octo", repository: "private",
+    });
+    if (started.status !== "started") throw new Error("Expected setup approval");
+    expect(JSON.stringify(started)).not.toContain("private_device");
+    const { proofId } = started;
+    expect(JSON.stringify(await t.run(({ db }) => db.get(proofId)))).not.toContain("private_device");
+    const poll = () => t.action(api.organizations.pollSelfHostedRepositoryProof, { sessionToken: "owner", proofId });
+    expect(await poll()).toEqual({ status: "pending", intervalMs: 5000 });
+    await t.run(({ db }) => db.patch(proofId, { nextPoll: 0 }));
+    expect(await poll()).toEqual({ status: "pending", intervalMs: 10000 });
+    await t.run(({ db }) => db.patch(proofId, { nextPoll: 0 }));
+    const result = await poll();
+    expect(result).toEqual(recorded ? { status: "recorded", repository: { owner: "octo", name: "private" } } :
+      { status: "refused", reason: "Repository confirmation could not be completed. Start setup again." });
+    expect(deletions).toBe(failureStatus === 503 ? Math.min(failures + 1, 3) : 1);
+    expect((await poll()).status).toBe("refused");
+    expect(calls.at(-1)).toBe("https://api.github.com/applications/Iv1.fixture/token");
+    const bound = await t.run(async ({ db }) => {
+      const id = (await db.get(organization))?.convexServer?.codeRepositoryId;
+      return id ? await db.get(id) : null;
+    });
+    if (recorded) expect(bound).toMatchObject({ repositoryId: "22", repositoryOwnerId: "11" });
+    else expect(bound).toBeNull();
+    expect((await t.mutation(internal.organizations.bindConvexServer, target)).status).toBe(recorded ? "allowed" : "refused");
+  } finally {
+    globalThis.fetch = original;
+    for (const [name, value] of Object.entries({ GITHUB_SETUP_APP_CLIENT_ID: saved.id, GITHUB_SETUP_APP_CLIENT_SECRET: saved.secret, CONNECTION_KEY: saved.key })) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
     }
   }
 });

@@ -56,7 +56,9 @@ export const convexDeploymentOrganization: ResourceImplementation = {
       const stored = await ctx.runAction(components.accountKeys.convexServer.credential, { organizationId: caller.organizationId });
       if (stored === null) return refused(`the organization ${organizationName} has no Convex server yet`);
       const bound = await bind();
-      return bound.status === "refused" ? refused(bound.reason) : ready({ hosting: server.hosting, url: server.url, adminKey: stored.credential });
+      if (bound.status === "refused") return refused(bound.reason);
+      if (bound.convexServer.hosting !== "selfHosted" || bound.convexServer.url !== server.url) return refused("The self-hosted deployment changed during provisioning.");
+      return ready({ hosting: server.hosting, url: server.url, adminKey: stored.credential });
     }
     let step = "look up its deployment";
     try {

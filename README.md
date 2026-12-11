@@ -206,6 +206,21 @@ code repository that deploys to it (`convex/model/deployTarget.ts`). A name alre
 refused before anything is created in Convex. A created organization is bound to no GitHub account, so no repository
 joins it yet.
 
+A newly created self-hosted organization requires an explicit infrastructure repository choice. Its owner starts
+`organizations:startSelfHostedRepositoryProof` with the GitHub owner and repository name, approves the device code
+on GitHub, and polls `organizations:pollSelfHostedRepositoryProof` from the same live Jive session. Core reads the
+repository directly from GitHub and checks that the authenticated GitHub user has repository administrator access and
+that the default branch is `main`. On confirmed deletion of the proof token, core checks ownership and the deployment
+again and atomically records the immutable repository and owner IDs. Until then even a registered repository's pipeline
+is refused the self-hosted admin key. Existing registrations and legacy bindings keep their existing deployment rules.
+
+On the core deployment set `GITHUB_SETUP_APP_CLIENT_ID` and `GITHUB_SETUP_APP_CLIENT_SECRET` for a dedicated GitHub
+App with device flow enabled and only the **Metadata: read** repository permission. Install it on the repository
+owner's account and include the target repository if the installation uses selected repositories. Setup requests an
+expiring GitHub App user token with `offline_access`, discards the refresh token, and uses the deployment's
+`CONNECTION_KEY` to seal the pending device code. A setup attempt expires within 15 minutes. Missing configuration leaves the repository
+requirement in place. [GitHub device flow](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token)
+
 `organizations:list` returns only the organizations the account is a member of, with their registered repositories and
 `convexServer` (`{ hosting, url }`) when present. `organizations:convexServerUrl({ name, sessionToken })` reads a member's
 recorded server address, or null. Without a live session or membership it returns null, just as for a missing name.
@@ -468,7 +483,7 @@ minted for that call, expiring after an hour and never stored, or, to a deploy j
 `{ hosting: "selfHosted", url, adminKey }`: that key doesn't expire and the owner supplied it, so a person is refused it. A deploy
 job gets it only from Jive's shared pipeline on the default branch; a person, only as the organization's owner, decided
 again before the binding and inside it. Everything after that is the same for both: the repository is the one the server
-is bound to, which is the one the organization's registration names, or else the first provisioned for. All of that is
+is bound to, which is the one the organization's registration names, the repository confirmed during new self-hosted setup, or otherwise the first provisioned for. All of that is
 decided before anything is bound or minted, and a key is never minted for this server's own project, whatever a row
 says. A key minted for a person is named `jive-<owner>-<repository>-person-<time>` at Convex, and for a deploy job
 `jive-<owner>-<repository>-<time>`. An organization with no server
@@ -479,7 +494,7 @@ free plan. So whoever can push to `main` of the repository a server is bound to 
 that repository's write access, and on jive-sh/jive's own `main`, which the shared pipeline runs from and which every
 such key trusts.
 
-A server bound to nothing, of an organization whose registration names no repository, is bound by the first of that
+Outside proof-required self-hosted setup, a server bound to nothing, of an organization whose registration names no repository, is bound by the first of that
 organization's repositories to ask. To choose it, name the repository when the organization is made, in its registration,
 or have its owner run `jive provision convex-deployment` for that repository with their own session before any pipeline
 does.
