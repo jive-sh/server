@@ -1,3 +1,4 @@
+import { executableCaller } from "./model/signInCallers";
 import { ConvexError, v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -144,7 +145,7 @@ export const history = query({
         outcome: event.outcome,
         ...(event.ipAddress === undefined ? {} : { ipAddress: event.ipAddress }),
         ...(event.location === undefined ? {} : { location: event.location }),
-        ...(event.callers === undefined ? {} : { programs: event.callers.map(({ programs }) => programs) }),
+        ...(event.callers === undefined ? {} : { programs: event.callers.map(caller => executableCaller(caller).programs) }),
         ...(deciding === null ? {} : { approvedBy: { deviceId: deciding._id as string, ...(name === undefined ? {} : { name }) } }),
       };
     }));

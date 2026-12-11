@@ -217,7 +217,10 @@ export type DataModel = {
     document: {
       accountId: Id<"accounts">;
       at: number;
-      callers?: Array<{ programs: Array<string> }>;
+      callers?: Array<{
+        executableNames?: Array<string>;
+        programs: Array<string>;
+      }>;
       decidedBySessionId?: Id<"sessions">;
       deviceId?: Id<"linkedDevices">;
       event: "signIn" | "request" | "phoneLink";
@@ -948,7 +951,10 @@ export type DataModel = {
       approvedAccountId?: Id<"accounts">;
       approvedAt?: number;
       approvedPasskeyId?: Id<"passkeys">;
-      callers?: Array<{ programs: Array<string> }>;
+      callers?: Array<{
+        executableNames?: Array<string>;
+        programs: Array<string>;
+      }>;
       claimSecretHash: string;
       claimedAt?: number;
       expiresAt: number;

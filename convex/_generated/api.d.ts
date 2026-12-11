@@ -1251,7 +1251,7 @@ export declare const api: {
       "action",
       "public",
       {
-        caller: { programs: Array<string> };
+        caller: { executableNames?: Array<string>; programs: Array<string> };
         claimSecret: string;
         requestId: string;
       },
@@ -2626,7 +2626,7 @@ export declare const internal: {
       "mutation",
       "internal",
       {
-        caller: { programs: Array<string> };
+        caller: { executableNames?: Array<string>; programs: Array<string> };
         claimSecretHash: string;
         requestId: string;
       },
@@ -2674,7 +2674,10 @@ export declare const internal: {
       "action",
       "internal",
       {
-        callers: Array<{ programs: Array<string> }>;
+        callers: Array<{
+          executableNames?: Array<string>;
+          programs: Array<string>;
+        }>;
         ipAddress?: string;
         jiveVersion?: string;
         machine: { keyStorage: string; osName: string; publicKey: string };
@@ -2699,7 +2702,10 @@ export declare const internal: {
       "internal",
       {
         approvalLinkHash?: string;
-        callers?: Array<{ programs: Array<string> }>;
+        callers?: Array<{
+          executableNames?: Array<string>;
+          programs: Array<string>;
+        }>;
         claimSecretHash: string;
         ipAddress?: string;
         jiveVersion?: string;

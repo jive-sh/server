@@ -138,7 +138,7 @@ async function openForMachine(input: { readonly key: MachineKey; readonly previo
       machine: { publicKey: input.key.publicKey, osName: "Alex's MacBook Pro", keyStorage: "file" },
       signedAt,
       signature: await input.key.sign(openMessage({ publicKey: input.key.publicKey, signedAt })),
-      callers: [{ programs: input.programs ?? ["zsh", "jive login"] }],
+      callers: [{ programs: [], executableNames: input.programs ?? ["zsh", "jive"] }],
     },
   });
   return (body as unknown as { readonly request: { readonly requestId: string; readonly claimSecret: string; readonly loginUrl: string } }).request;
@@ -335,7 +335,7 @@ describe("a computer", () => {
     await phone(account.sessionToken, randomSecret());
     const phoneDevice = await thisDevice(account.sessionToken);
     const key = await createMachineKey();
-    const first = await openForMachine({ key, previousSessionToken: account.sessionToken, programs: ["launchd", "agenticloud-connect", "jive login"] });
+    const first = await openForMachine({ key, previousSessionToken: account.sessionToken, programs: ["launchd", "agenticloud-connect", "jive"] });
     const approver = await signIn(account.passkey, { ...directApproval(first) });
     const machineSession = await claim(first, key);
     const machine = await thisDevice(machineSession);
@@ -348,14 +348,14 @@ describe("a computer", () => {
       outcome: "approved",
       ipAddress: "203.0.113.7",
       location: TORONTO,
-      programs: [["launchd", "agenticloud-connect", "jive login"]],
+      programs: [["launchd", "agenticloud-connect", "jive"]],
       approvedBy: { deviceId: approverDevice.deviceId },
     }]);
 
     // A request waiting, with a program that joined it, then one that ran out.
     const second = await openForMachine({ key, previousSessionToken: machineSession });
-    await client.action(api.signInRequests.addCaller, { requestId: second.requestId, claimSecret: second.claimSecret, caller: { programs: ["bash", "jive init"] } });
-    expect((await historyOf(account.sessionToken, machine.deviceId))[0]).toMatchObject({ event: "request", outcome: "pending", programs: [["zsh", "jive login"], ["bash", "jive init"]] });
+    await client.action(api.signInRequests.addCaller, { requestId: second.requestId, claimSecret: second.claimSecret, caller: { programs: [], executableNames: ["bash", "jive"] } });
+    expect((await historyOf(account.sessionToken, machine.deviceId))[0]).toMatchObject({ event: "request", outcome: "pending", programs: [["zsh", "jive"], ["bash", "jive"]] });
     await convex(["run", "signInRequests:deleteRequest", JSON.stringify({ id: second.requestId })]);
     expect((await historyOf(account.sessionToken, machine.deviceId))[0]).toMatchObject({ event: "request", outcome: "expired" });
 
@@ -492,10 +492,10 @@ describe("a computer", () => {
     }
 
     const own = await createMachineKey();
-    const approved = await openForMachine({ key: own, previousSessionToken: computerSession, programs: ["zsh", "jive init"] });
+    const approved = await openForMachine({ key: own, previousSessionToken: computerSession, programs: ["zsh", "jive"] });
     await signIn(account.passkey, { ...directApproval(approved) });
     const { deviceId } = await thisDevice(await claim(approved, own));
-    expect(await historyOf(account.sessionToken, deviceId)).toMatchObject([{ outcome: "approved", programs: [["zsh", "jive init"]] }]);
+    expect(await historyOf(account.sessionToken, deviceId)).toMatchObject([{ outcome: "approved", programs: [["zsh", "jive"]] }]);
     expect(await requestsUnderAnyDeviceOf(account.sessionToken)).toHaveLength(2);
   }, TIMEOUT);
 

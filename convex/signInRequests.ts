@@ -1,3 +1,4 @@
+import { signInCaller as caller, executableCaller, storedCaller } from "./model/signInCallers";
 import { approvalRegistrations } from "./model/approvalDevices";
 import { adminSession } from "./model/sessionAdmins";
 import { challengeFor, authorize } from "./keychain";
@@ -75,7 +76,6 @@ const location = v.object({
       latitude: v.number(),
       longitude: v.number(),
     });
-const caller = v.object({ programs: v.array(v.string()) });
 
 export const store = internalMutation({
   args: {
@@ -190,7 +190,7 @@ export const openForMachine = internalAction({
         keyStorage: opener.keyStorage,
         keyName: await machineKeyNameOf(opener.publicKey),
       },
-      callers: callers.slice(0, MAX_CALLERS).map(trimCaller),
+      callers: callers.slice(0, MAX_CALLERS).map(storedCaller),
       ...(jiveVersion === undefined ? {} : { jiveVersion: jiveVersion.slice(0, 40) }),
       ...(ipAddress === undefined ? {} : { ipAddress }),
       ...(where === undefined ? {} : { location: where }),
@@ -199,12 +199,8 @@ export const openForMachine = internalAction({
   },
 });
 
-/** At most this many callers are kept on one request, and this many program names per caller. */
+/** Maximum number of callers recorded on one request. */
 const MAX_CALLERS = 10;
-const MAX_PROGRAMS = 8;
-const trimCaller = ({ programs }: { readonly programs: ReadonlyArray<string> }) => ({
-  programs: programs.slice(-MAX_PROGRAMS).map((program) => program.slice(0, 80)),
-});
 
 /**
  * Another program asked `jive-daemon` to sign in while this request waited: it joins the request instead of opening
@@ -214,7 +210,7 @@ export const addCaller = action({
   args: { requestId: v.string(), claimSecret: v.string(), caller },
   returns: v.union(v.literal("added"), v.literal("gone")),
   handler: async (ctx, { requestId, claimSecret, caller: joining }) =>
-    await ctx.runMutation(internal.signInRequests.appendCaller, { requestId, claimSecretHash: await sha256Hex(claimSecret), caller: trimCaller(joining) }),
+    await ctx.runMutation(internal.signInRequests.appendCaller, { requestId, claimSecretHash: await sha256Hex(claimSecret), caller: storedCaller(joining) }),
 });
 
 export const appendCaller = internalMutation({
@@ -224,7 +220,7 @@ export const appendCaller = internalMutation({
     const id = ctx.db.normalizeId("signInRequests", requestId);
     const request = id === null ? null : await ctx.db.get(id);
     if (request === null || request.claimSecretHash !== claimSecretHash || !isPending(request)) return "gone";
-    const callers = request.callers ?? [];
+    const callers = (request.callers ?? []).map(storedCaller);
     if (callers.length < MAX_CALLERS) {
       await ctx.db.patch(request._id, { callers: [...callers, joining] });
       const event = request.forAccountId === undefined ? null : await eventOfRequest(ctx.db, { requestId: request._id, accountId: request.forAccountId });
@@ -241,7 +237,7 @@ export const describe = query({
     status: v.union(v.literal("pending"), v.literal("approved")),
     /** Absent for a request with no machine key (the Jive app, jive 0.12 and older). */
     machine: v.optional(v.object({ name: v.string(), osName: v.string(), trusted: v.boolean(), keyStorage: v.string(), keyName: v.optional(v.string()) })),
-    callers: v.array(caller),
+    callers: v.array(v.object({ programs: v.array(v.string()) })),
     /** When the request was made. */
     requestedAt: v.number(),
     /** The version of jive that made it; absent when it doesn't say. */
@@ -263,7 +259,7 @@ export const describe = query({
     return {
       status: request.approvedAccountId === undefined ? "pending" : "approved",
       ...(machineShown === undefined ? {} : { machine: machineShown }),
-      callers: request.callers ?? [],
+      callers: (request.callers ?? []).map(executableCaller),
       requestedAt: request._creationTime,
       ...(jiveVersion === undefined ? {} : { jiveVersion }),
       ...(request.ipAddress === undefined ? {} : { ipAddress: request.ipAddress }),

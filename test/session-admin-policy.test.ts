@@ -149,3 +149,12 @@ test("all retired remote approval settings writes tell the app to update", async
   expect(await refusal(t.mutation(api.linkedDevices.turnOnRemoteApproval, { sessionToken, expoPushToken }))).toBe(UPDATE_FOR_SESSIONS);
   expect(await refusal(t.mutation(api.linkedDevices.turnOffRemoteApproval, { sessionToken, deviceId }))).toBe(UPDATE_FOR_SESSIONS);
 });
+
+test("a pending request stored by an old daemon cannot expose its command labels on the phone", async () => {
+  const { t, requestId, accountId } = await fixture();
+  await t.run(({ db }) => db.patch(requestId, { callers: [{ programs: ["fixture --password synthetic-credential"] }] }));
+  const { body } = await t.query(internal.approvalDevices.pushTargets, { requestId, accountId });
+  expect(body.split("\n")[0]).toBe("asked by: unknown");
+  expect(body).not.toContain("synthetic-credential");
+  expect((await t.query(api.signInRequests.describe, { requestId }))?.callers).toEqual([{ programs: [] }]);
+});

@@ -283,8 +283,8 @@ granted to the requestor". The Jive app on a phone, signed in with the account's
 off. A program names the account by passing its last session token,
 expired or not, as `signInRequests:open({ previousSessionToken })`; a revoked or unknown token names nobody. `open`
 then pushes the request to that account's phones through Expo's push service (`approvalDevices:pushSignInRequest`,
-scheduled from the same transaction), titled "Approve Sign-In?" with three lines, `jive version:`, `device:` and
-`location:` (`signInRequestNotification`), and answers `approvalDevices`, how many phones it pushes to. Tapping the
+scheduled from the same transaction), titled "Approve Sign-In?" with the direct executable names first (older daemons show “unknown” because their labels may contain launch arguments), then their ancestry, the device and key name, trust,
+Jive version, unverified location and IP address, and request time (UTC) (`signInRequestNotification`), and answers `approvalDevices`, how many phones it pushes to. Tapping the
 notification opens the request in the app, whose passkey ceremony approves it through `auth:signIn`, exactly as the
 web page does, and the program's `claim` gets its session. The website keeps working for the same request. A handle
 (`jive login --account <handle>`) was rejected as the way to name the account: anyone knowing it could send that

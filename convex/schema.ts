@@ -1,3 +1,4 @@
+import { signInCaller } from "./model/signInCallers";
 import { connectorOAuthRequests } from "./model/connectorOAuth";
 import { organizationSnapshot } from "./model/organizationSnapshot";
 import { activeFeedbackVote, feedbackKind, feedbackSection, feedbackTarget } from "./model/feedbackValues";
@@ -265,7 +266,7 @@ export default defineSchema({
     sessionId: v.optional(v.id("sessions")),
     /** Present on a request. The request itself is deleted when it expires, so what the history shows is kept here. */
     requestId: v.optional(v.id("signInRequests")),
-    callers: v.optional(v.array(v.object({ programs: v.array(v.string()) }))),
+    callers: v.optional(v.array(signInCaller)),
     ipAddress: v.optional(v.string()),
     location: v.optional(coarseLocation),
     /** The session the approving passkey opened or acted in, whose device approved it. */
@@ -328,10 +329,9 @@ export default defineSchema({
     })),
     /**
      * One entry per program that asked the machine's `jive-daemon` to sign in while this request waited, each its
-     * process chain as program names, the direct caller last (`["agenticloud-connect", "jive login"]`). Only names,
-     * never command lines, which can hold secrets.
+     * process chain in executableNames, direct caller last. Legacy programs can include arguments and must not be displayed.
      */
-    callers: v.optional(v.array(v.object({ programs: v.array(v.string()) }))),
+    callers: v.optional(v.array(signInCaller)),
     /** The version of jive that opened it, as it says; absent from one that doesn't say. */
     jiveVersion: v.optional(v.string()),
     /** The address the request was opened from, as Convex's edge reported it; absent when it reported none. */

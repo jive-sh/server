@@ -20,7 +20,7 @@ const OpenForMachineBody = Schema.Struct({
   signedAt: Schema.Number,
   signature: Schema.String,
   jiveVersion: Schema.optionalKey(Schema.String),
-  callers: Schema.Array(Schema.Struct({ programs: Schema.Array(Schema.String) })),
+  callers: Schema.Array(Schema.Struct({ programs: Schema.Array(Schema.String), executableNames: Schema.optionalKey(Schema.Array(Schema.String)) })),
 });
 const decodeBody = Schema.decodeUnknownOption(OpenForMachineBody);
 
@@ -237,7 +237,7 @@ http.route({
       signedAt: body.signedAt,
       signature: body.signature,
       ...(body.jiveVersion === undefined ? {} : { jiveVersion: body.jiveVersion }),
-      callers: body.callers.map(({ programs }) => ({ programs: [...programs] })),
+      callers: body.callers.map(({ executableNames }) => ({ programs: [], executableNames: [...executableNames ?? []] })),
       ...(ipAddress === undefined ? {} : { ipAddress }),
     });
     return Response.json(outcome, { status: outcome.status === "opened" ? 200 : 403 });

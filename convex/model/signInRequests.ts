@@ -1,3 +1,4 @@
+import { executableCaller, storedCaller } from "./signInCallers";
 import { ConvexError } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, MutationCtx } from "../_generated/server";
@@ -53,7 +54,7 @@ export async function approveSignInRequest(ctx: MutationCtx, input: {
       at: request._creationTime,
       event: "request",
       requestId: request._id,
-      ...(request.callers === undefined ? {} : { callers: request.callers }),
+      ...(request.callers === undefined ? {} : { callers: request.callers.map(storedCaller) }),
       ...(request.ipAddress === undefined ? {} : { ipAddress: request.ipAddress }),
       ...(request.location === undefined ? {} : { location: request.location }),
       ...decision,
@@ -100,19 +101,36 @@ async function recordApprovedMachine(ctx: MutationCtx, input: {
   return known._id;
 }
 
-/**
- * What a phone shows for a sign-in request, as Alex wrote it (2026-11-30). Whose account it is, the programs, the trust
- * mark, the address and the time are on the approval page. What the machine says of itself stays on its own line.
- */
-export function signInRequestNotification(input: {
-  readonly maybeJiveVersion: string | undefined;
-  readonly maybeDeviceName: string | undefined;
-  readonly maybeLocation: CoarseLocation | undefined;
-}): { readonly title: string; readonly body: string } {
-  const shown = (value: string | undefined): string => value?.replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, " ").trim() || "unknown";
+/** Keep requester-supplied text on its own line, with room for the rest of the Expo payload. */
+function notificationValue(value: string | undefined, limit = 80): string {
+  const cleaned = value?.replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, " ").trim() || "unknown";
+  const characters = Array.from(cleaned);
+  return characters.length <= limit ? cleaned : characters.slice(0, limit - 1).join("") + "…";
+}
+
+export function signInRequestNotification(request: Doc<"signInRequests"> | null, machine: Awaited<ReturnType<typeof describeMachine>> | undefined) {
+  const callers = (request?.callers ?? []).map(executableCaller).filter(({ programs }) => programs.length > 0);
+  const directCallers = callers.map(({ programs }) => notificationValue(programs.at(-1)));
+  const chains = callers.filter(({ programs }) => programs.length > 1)
+    .map(({ programs }) => (callers.length === 1 ? programs.slice(0, -1) : programs).map((program) => notificationValue(program)).join(" › "));
+  const location = request?.location;
+  const place = [location?.city, location?.region, location?.countryCode].filter((part) => part?.trim()).join(", ");
+  const trust = machine === undefined
+    ? request !== null && isUnidentifiedMachine(request) ? "⚠ Not trusted" : "unknown"
+    : machine.trusted ? "✓ Trusted" : "⚠ Not trusted";
+  const key = machine?.keyName === undefined ? "" : ` · key ${notificationValue(machine.keyName)}`;
   return {
     title: "Approve Sign-In?",
-    body: `jive version: ${shown(input.maybeJiveVersion)}\ndevice: ${shown(input.maybeDeviceName)}\nlocation: ${shown(input.maybeLocation?.city)}`,
+    body: [
+      `asked by: ${notificationValue(directCallers.join(", "), 120)}`,
+      ...(chains.length === 0 ? [] : [`${callers.length === 1 ? "parent processes" : "process chain"}: ${notificationValue(chains.join(" / "), 200)}`]),
+      `device: ${notificationValue(machine?.name)}${key}`,
+      `trust: ${trust}`,
+      `jive version: ${notificationValue(request === null ? undefined : jiveVersionOf(request))}`,
+      `location (unverified): ${notificationValue(place)}`,
+      `IP address (unverified): ${notificationValue(request?.ipAddress)}`,
+      `time: ${request === null ? "unknown" : new Date(request._creationTime).toISOString()}`,
+    ].join("\n"),
   };
 }
 

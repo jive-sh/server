@@ -6,7 +6,7 @@ import { internalAction, internalMutation, internalQuery, mutation, query } from
 import { approvalRegistrations } from "./model/approvalDevices";
 import { resolveSession } from "./model/sessions";
 import { UPDATE_FOR_SESSIONS } from "./model/sessionAdmins";
-import { describeMachine, jiveVersionOf, signInRequestNotification } from "./model/signInRequests";
+import { describeMachine, signInRequestNotification } from "./model/signInRequests";
 
 /**
  * Phone approval (Alex, 2026-11-01: "once an account is registered someone can enable phone approval such that
@@ -58,11 +58,7 @@ export const pushTargets = internalQuery({
     const request = await ctx.db.get(requestId);
     const devices = await approvalRegistrations(ctx.db, accountId);
     const maybeMachine = request?.machine === undefined ? undefined : await describeMachine(ctx.db, { accountId, machine: request.machine });
-    const { title, body } = signInRequestNotification({
-      maybeJiveVersion: request === null ? undefined : jiveVersionOf(request),
-      maybeDeviceName: maybeMachine?.name,
-      maybeLocation: request?.location,
-    });
+    const { title, body } = signInRequestNotification(request, maybeMachine);
     return { title, body, expoPushTokens: devices.map((row) => row.expoPushToken) };
   },
 });
