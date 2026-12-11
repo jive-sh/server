@@ -2,13 +2,29 @@
 set -euo pipefail
 src="$PWD/e2e/android-signin"
 bun install --frozen-lockfile
+git init -q cli
+git -C cli fetch -q --depth=1 https://github.com/jive-sh/jive.git 5e48317906b063cf23f23dfc0b1795958edf6530
+git -C cli checkout -q --detach FETCH_HEAD
+cd cli
+bun install --frozen-lockfile
+cp "$src/collect.ts.in" collect.ts
+# Give the processes identifiable executable files. Keep each parent alive while
+# the pinned CLI reads /proc, and exclude the Actions runner's own ancestors.
+bin=$(mktemp -d)
+cp /bin/bash "$bin/systemd"
+cp /bin/bash "$bin/synthetic-render-integration-supervisor"
+cp "$(command -v bun)" "$bin/synthetic-worker"
+cp "$bin/synthetic-worker" "$bin/synthetic-notification-verification-worker-with-long-executable-name"
+"$bin/systemd" -c '"$1" collect.ts; exit $?' _ "$bin/synthetic-worker" > "$src/caller-typical.json"
+"$bin/systemd" -c '"$1" -c "$2" _ "$3"; exit $?' _ "$bin/synthetic-render-integration-supervisor" '"$1" collect.ts; exit $?' "$bin/synthetic-notification-verification-worker-with-long-executable-name" > "$src/caller-long.json"
+bun collect.ts empty > "$src/caller-empty.json"
 cd "$src"
 bun render.ts
 jq -s '.' fixture-{typical,long,empty}.json > payloads.json
 if grep -Fq FAKE_FIXTURE payloads.json; then exit 1; fi
 cd ../../phone
 git apply "$src/request-fixture.patch"
-cp "$src/fixture.ts" .
+cp "$src/requests.json" .
 bun install --frozen-lockfile
 bunx expo export --platform android --output-dir "$src/fixture-update"
 cd "$src"
