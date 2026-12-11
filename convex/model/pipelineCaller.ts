@@ -1,5 +1,5 @@
 import { Data, Effect, Option, Schema, SchemaIssue, pipe } from "effect";
-import { GITHUB_ACTIONS_ISSUER } from "./githubActions";
+import { pipelineIdentityOfIssuer } from "./pipelineIdentity";
 
 /** The job may not sign in, with a reason its log shows. */
 export class PipelineSignInRefused extends Data.TaggedError("PipelineSignInRefused")<{ readonly reason: string }> {}
@@ -60,23 +60,38 @@ export interface PipelineIdentity extends Omit<PipelineCaller, "environment"> {
 export const PIPELINE_WORKFLOW_FILE = "pipeline.yml";
 
 /**
- * The claims read from the identity Convex hands a function: `issuer` is the token's `iss`, and "any additional
- * fields are custom claims" (https://docs.convex.dev/api/interfaces/server.UserIdentity). GitHub's claims are
- * listed at https://docs.github.com/en/actions/reference/security/oidc#custom-claims-provided-by-github.
+ * The claims Jive checks, by what they mean. The identity Convex hands a function has the token's `iss` as `issuer`,
+ * and "any additional fields are custom claims" (https://docs.convex.dev/api/interfaces/server.UserIdentity); which
+ * custom claim holds each meaning is the git host connector's `pipelineIdentity` (`pipelineIdentity.ts`), found by the
+ * issuer, never named here.
  */
-const GithubActionsClaims = Schema.Struct({
-  issuer: Schema.Literal(GITHUB_ACTIONS_ISSUER),
-  repository_id: Schema.String,
-  repository_owner_id: Schema.String,
+const PipelineClaims = Schema.Struct({
+  repositoryId: Schema.String,
+  repositoryOwnerId: Schema.String,
   repository: Schema.String,
-  workflow_ref: Schema.String,
-  job_workflow_ref: Schema.String,
+  workflowRef: Schema.String,
+  jobWorkflowRef: Schema.String,
   ref: Schema.String,
-  event_name: Schema.String,
-  runner_environment: Schema.String,
+  eventName: Schema.String,
+  runnerEnvironment: Schema.String,
   // GitHub's documented example writes it as the string "true"; a JSON boolean is accepted too.
-  ref_protected: Schema.Union([Schema.Literal("true"), Schema.Literal("false"), Schema.Boolean]),
+  refProtected: Schema.Union([Schema.Literal("true"), Schema.Literal("false"), Schema.Boolean]),
   environment: Schema.optionalKey(Schema.String),
+});
+
+const IdentityRecord = Schema.Record(Schema.String, Schema.Unknown);
+
+/** The identity's claims by meaning, read under the names its issuer's connector declares, or why there are none. */
+const claimsOf = (identity: unknown) => Effect.gen(function* () {
+  const fields = yield* pipe(Schema.decodeUnknownEffect(IdentityRecord)(identity), Effect.mapError(() => new PipelineSignInRefused({ reason: "the caller is not a pipeline job Jive can identify" })));
+  const pipelineIdentity = pipelineIdentityOfIssuer(fields["issuer"]);
+  if (pipelineIdentity === undefined) return yield* new PipelineSignInRefused({ reason: "the caller's token comes from no git host connector Jive installs" });
+  const names = pipelineIdentity.claims;
+  const byMeaning = Object.fromEntries(Object.entries(names).flatMap(([meaning, name]) => fields[name] === undefined ? [] : [[meaning, fields[name]]]));
+  return yield* pipe(
+    Schema.decodeUnknownEffect(PipelineClaims)(byMeaning),
+    Effect.mapError((e) => new PipelineSignInRefused({ reason: `the caller is not a pipeline job Jive can identify: ${formatIssue(e.issue)}` })),
+  );
 });
 
 const formatIssue = SchemaIssue.makeFormatterDefault();
@@ -108,40 +123,35 @@ export function authorizePipelineCaller(identity: unknown): Effect.Effect<Pipeli
  */
 export function authorizePipelineIdentity(identity: unknown): Effect.Effect<PipelineIdentity, PipelineSignInRefused> {
   return Effect.gen(function* () {
-    const claims = yield* pipe(
-      Schema.decodeUnknownEffect(GithubActionsClaims)(identity),
-      Effect.mapError((e) => new PipelineSignInRefused({
-        reason: `the caller is not a GitHub Actions job Jive can identify: ${formatIssue(e.issue)}`,
-      })),
-    );
+    const claims = yield* claimsOf(identity);
     const [owner, name, ...rest] = claims.repository.split("/");
     if (!owner || !name || rest.length > 0) {
       return yield* new PipelineSignInRefused({ reason: `the token's repository claim "${claims.repository}" is not owner/name` });
     }
-    const maybeWorkflowFile = workflowFileOf(claims.workflow_ref);
+    const maybeWorkflowFile = workflowFileOf(claims.workflowRef);
     if (Option.isNone(maybeWorkflowFile) || maybeWorkflowFile.value !== PIPELINE_WORKFLOW_FILE) {
       return yield* new PipelineSignInRefused({
-        reason: `only .github/workflows/${PIPELINE_WORKFLOW_FILE} may sign in; this job runs ${claims.workflow_ref}`,
+        reason: `only .github/workflows/${PIPELINE_WORKFLOW_FILE} may sign in; this job runs ${claims.workflowRef}`,
       });
     }
-    const eventName = claims.event_name;
+    const eventName = claims.eventName;
     if (eventName !== "push" && eventName !== "workflow_dispatch") {
       return yield* new PipelineSignInRefused({ reason: `a ${eventName} run may not sign in; only push and workflow_dispatch may` });
     }
-    if (claims.runner_environment !== "github-hosted") {
+    if (claims.runnerEnvironment !== "github-hosted") {
       return yield* new PipelineSignInRefused({ reason: "the job runs on a self-hosted runner, which npm's trusted publishing refuses" });
     }
     return {
-      repositoryId: claims.repository_id,
-      repositoryOwnerId: claims.repository_owner_id,
+      repositoryId: claims.repositoryId,
+      repositoryOwnerId: claims.repositoryOwnerId,
       repository: { owner, name },
       maybeEnvironment: Option.fromUndefinedOr(claims.environment),
       workflowFile: maybeWorkflowFile.value,
       job: {
         ref: claims.ref,
-        refProtected: claims.ref_protected === true || claims.ref_protected === "true",
+        refProtected: claims.refProtected === true || claims.refProtected === "true",
         eventName,
-        jobWorkflowRef: claims.job_workflow_ref,
+        jobWorkflowRef: claims.jobWorkflowRef,
       },
     };
   });

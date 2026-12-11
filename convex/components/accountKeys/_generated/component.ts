@@ -158,7 +158,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         { organizationId: string; rpId: string },
-        null | { credentialId: string; passkeyId: string; publicKeySpki: string },
+        null | {
+          credentialId: string;
+          passkeyId: string;
+          publicKeySpki: string;
+        },
         Name
       >;
       sign: FunctionReference<

@@ -1,9 +1,9 @@
 import { ConvexError, v, type Infer } from "convex/values";
 import { Effect, Option } from "effect";
 import { makeFunctionReference } from "convex/server";
-import { components, internal } from "./_generated/api";
+import { api, components, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { action, internalMutation, internalQuery, mutation, query, type DatabaseReader } from "./_generated/server";
+import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type DatabaseReader } from "./_generated/server";
 import { CONVEX_DEPLOYMENT_IMPLEMENTATION, convexServer, convexServerChoice, ORGANIZATION_NAME, publicConvexServer, publicConvexServerOf, type ConvexServer } from "./model/convexServers";
 import { currentMonthUsage, readCurrentMonthUsage, usageReader } from "./model/convexDeploymentUsage";
 import { deployTargetOf } from "./model/deployTarget";
@@ -23,6 +23,7 @@ import { parseConnectionKey } from "./model/sealing";
 import { signWorkerToken } from "./model/workerSigningKey";
 import { signOrganizationAccessToken } from "./model/organizationAccessToken";
 import { workflowCatalog as workflowCatalogAnswer } from "./model/workflowCatalog";
+import { ORGANIZATION_REQUIRED_RESOURCES, requiredResourceNamed, SERVER_DEPLOYING_RESOURCES, verifiedRepository, verifyRequiredRepository } from "./model/requiredResources";
 
 const workerGrantArgs = {
   organization: v.literal("jive-sh"), purpose: v.union(v.literal("work"), v.literal("intake")),
@@ -180,7 +181,8 @@ export const list = query({
  * billing details once they are required, may (`model/billing.ts`), or `selfHosted`, the address and admin key of a
  * Convex backend they run, which any signed-in account may choose. Refuses a
  * name already taken. Managed allocation is fenced by `organizationCreations` before any external create;
- * retries recover only its recorded project. The new organization is bound to no GitHub account, so no repository joins it yet.
+ * retries recover only its recorded project. No repository joins it until its owner chooses the resources every
+ * organization requires (`chooseRequiredResource`), its infra-as-code repository among them.
  */
 export const create = action({
   args: { sessionToken: v.string(), name: v.string(), convexServer: convexServerChoice },
@@ -224,10 +226,12 @@ async function readDeployTarget(db: DatabaseReader, target: {
     return { status: "refused" as const, reason: NOT_A_MEMBER };
   }
   const bound = organization?.convexServer?.codeRepositoryId;
+  const chosen = await db.query("organizationRequiredResources").withIndex("by_organization_and_name", (q) => q.eq("organizationId", target.organizationId)).collect();
   return deployTargetOf({
     organization,
     repository: await db.get(target.codeRepositoryId),
     boundRepository: bound === undefined ? null : await db.get(bound),
+    chosenAsRequired: chosen.some(({ name, codeRepositoryId }) => SERVER_DEPLOYING_RESOURCES.includes(name) && codeRepositoryId === target.codeRepositoryId),
   });
 }
 
@@ -374,9 +378,9 @@ export const isNameTaken = internalQuery({
 
 /** Records a new organization with its Convex server, owned by its creator, and configures its `convex-deployment` implementation. */
 export const insert = internalMutation({
-  args: { name: v.string(), convexServer, createdByAccountId: v.id("accounts"), sessionToken: v.optional(v.string()) },
+  args: { name: v.string(), convexServer, createdByAccountId: v.id("accounts"), sessionToken: v.optional(v.string()), bootstrapTemplate: v.optional(v.boolean()) },
   returns: v.id("organizations"),
-  handler: async (ctx, { name, convexServer, createdByAccountId, sessionToken }) => {
+  handler: async (ctx, { name, convexServer, createdByAccountId, sessionToken, bootstrapTemplate }) => {
     if (sessionToken !== undefined) {
       const account = await accountOfSession(ctx.db, sessionToken);
       if (account === null || account._id !== createdByAccountId) throw new ConvexError(NOT_SIGNED_IN);
@@ -394,9 +398,18 @@ export const insert = internalMutation({
     }
     const creator = await ctx.db.get(createdByAccountId);
     const paidByCreator = convexServer.hosting === "managed" && creator !== null && creator.platformRole !== "admin";
+    const templateBootstrap = bootstrapTemplate && sessionToken !== undefined && convexServer.hosting === "managed" &&
+      reservation?.project?.slug === name && reservation.project.team === convexServer.team && !reservation.bootstrapQueued
+      ? { status: "queued" as const, url: convexServer.url }
+      : undefined;
     const organizationId = await ctx.db.insert("organizations", {
       name, convexServer, createdByAccountId, ownerAccountId: createdByAccountId, ...(paidByCreator ? { paidByAccountId: createdByAccountId } : {}),
+      templateBootstrap,
     });
+    if (templateBootstrap?.status === "queued" && reservation !== null) {
+      await ctx.db.patch(reservation._id, { bootstrapQueued: true });
+      await ctx.scheduler.runAfter(0, internal.organizationBootstraps.run, { organizationId });
+    }
     await initializeOwnerMembership(ctx.db, (await ctx.db.get(organizationId))!);
     await ctx.db.insert("resourceImplementations", { organizationId, kind: "convex-deployment", implementation: CONVEX_DEPLOYMENT_IMPLEMENTATION });
     return organizationId;
@@ -515,6 +528,106 @@ export const connectorGroups = query({
   handler: async (ctx, named) => {
     const { organization, role } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, named.sessionToken), name: named.name });
     return await readConnectorGroups(ctx, organization, role === "owner");
+  },
+});
+
+const requiredResourceAnswer = v.object({
+  name: v.string(), provider: v.string(), type: v.string(), label: v.string(),
+  chosen: v.boolean(),
+});
+
+/** The resources this organization needs to choose. The organization server lists its own connectors. */
+export const requiredResources = query({
+  args: namedOrganization,
+  returns: v.array(requiredResourceAnswer),
+  handler: async (ctx, named) => {
+    const { organization } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, named.sessionToken), name: named.name });
+    if (organization.convexServer?.hosting !== "managed") return [];
+    if (REGISTRATIONS.some(({ organizationName }) => organizationName === organization.name)) return [];
+    const recorded = await ctx.db.query("organizationRequiredResources").withIndex("by_organization_and_name", (q) => q.eq("organizationId", organization._id)).collect();
+    return ORGANIZATION_REQUIRED_RESOURCES.map(({ name, provider, type, label }) =>
+      ({ name, provider, type, label, chosen: recorded.some((resource) => resource.name === name) }));
+  },
+});
+
+/** Only a current owner can ask Jive to verify a choice, and the deployment must still match at the write. */
+export const requiredResourceOwner = internalQuery({
+  args: namedOrganization,
+  returns: v.union(v.null(), convexServer),
+  handler: async (ctx, named) => {
+    const { organization, role } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, named.sessionToken), name: named.name });
+    if (role !== "owner") throw new ConvexError(NOT_THE_OWNER);
+    return organization.convexServer ?? null;
+  },
+});
+
+const choiceRefused = v.object({ status: v.literal("refused"), reason: v.string() });
+type ResourceChoice = { status: "recorded"; repository: { owner: string; name: string } } | Infer<typeof choiceRefused>;
+
+/** Records the owner's choice only after verifying it through the organization's own deployment. */
+export const chooseRequiredResource = action({
+  args: { ...namedOrganization, resource: v.string(), connection: v.string(), instance: v.string() },
+  returns: v.union(v.object({ status: v.literal("recorded"), repository: v.object({ owner: v.string(), name: v.string() }) }), choiceRefused),
+  handler: async (ctx, { sessionToken, name, ...choice }): Promise<ResourceChoice> => {
+    const server: ConvexServer | null = await ctx.runQuery(internal.organizations.requiredResourceOwner, { sessionToken, name });
+    if (server === null) return { status: "refused", reason: "The organization has no Convex server yet." };
+    if (server.hosting !== "managed") return { status: "refused", reason: "A self-hosted server needs independent proof of repository control." };
+    const { token }: { token: string } = await ctx.runAction(api.organizations.accessToken, { sessionToken, organization: name });
+    const answer = await verifyRequiredRepository({ organization: name, server, ownerToken: token, choice });
+    if (answer.status === "refused") return answer;
+    return await ctx.runMutation(internal.organizations.recordRequiredResource, {
+      sessionToken, name, resource: choice.resource, verifiedServer: server, repository: answer.repository,
+    });
+  },
+});
+
+export const recordRequiredResource = internalMutation({
+  args: {
+    ...namedOrganization, resource: v.string(), verifiedServer: convexServer, repository: verifiedRepository,
+  },
+  returns: v.union(v.object({ status: v.literal("recorded"), repository: v.object({ owner: v.string(), name: v.string() }) }), choiceRefused),
+  handler: async (ctx, input) => {
+    const refused = (reason: string) => ({ status: "refused" as const, reason });
+    // The session and the owner are decided again here, where the choice is written.
+    const { organization, role } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, input.sessionToken), name: input.name });
+    if (role !== "owner") throw new ConvexError(NOT_THE_OWNER);
+    const resource = requiredResourceNamed(input.resource);
+    if (resource === undefined) return refused(`An organization requires no ${input.resource}.`);
+    // A registered organization's server is deployed by the repository its registration names, and nothing rebinds it.
+    if (REGISTRATIONS.some(({ organizationName }) => organizationName === organization.name)) {
+      return refused(`${organization.name} is registered with Jive, so its repositories come from its registration.`);
+    }
+    const { repository } = input;
+    const answer = { status: "recorded" as const, repository: { owner: repository.owner, name: repository.name } };
+    const recorded = await ctx.db.query("organizationRequiredResources").withIndex("by_organization_and_name", (q) => q.eq("organizationId", organization._id).eq("name", resource.name)).unique();
+    if (recorded !== null) {
+      const row = await ctx.db.get(recorded.codeRepositoryId);
+      if (row !== null && row.repositoryId === repository.immutableId && row.repositoryOwnerId === repository.ownerImmutableId) return answer;
+      return refused(`${organization.name}'s ${resource.label.toLowerCase()} is already chosen.`);
+    }
+    const server = organization.convexServer;
+    if (server === undefined) return refused(`${organization.name} has no Convex server yet.`);
+    if (server.hosting !== "managed" || input.verifiedServer.hosting !== "managed" || server.url !== input.verifiedServer.url || server.team !== input.verifiedServer.team) {
+      return refused("The organization server changed while verifying its repository.");
+    }
+    const sameIds = await ctx.db.query("codeRepositories").withIndex("by_github_ids", (q) => q.eq("repositoryId", repository.immutableId)).collect();
+    if (sameIds.some(({ organizationId }) => organizationId !== organization._id)) return refused(`${repository.owner}/${repository.name} belongs to another organization.`);
+    // Every repository of a GitHub account bound to an organization joins it on its first run, row or not yet.
+    const ownerBound = await ctx.db.query("organizations").withIndex("by_github_owner_id", (q) => q.eq("githubOwner.id", repository.ownerImmutableId)).unique();
+    if (ownerBound !== null && ownerBound._id !== organization._id) return refused(`${repository.owner}/${repository.name} belongs to another organization.`);
+    const existing = sameIds.find(({ repositoryOwnerId }) => repositoryOwnerId === repository.ownerImmutableId);
+    if (resource.deploysServer && server.codeRepositoryId !== undefined && server.codeRepositoryId !== existing?._id) {
+      return refused(`${organization.name}'s Convex server is already deployed by another repository.`);
+    }
+    const codeRepositoryId = existing?._id ?? await ctx.db.insert("codeRepositories", {
+      organizationId: organization._id, repositoryId: repository.immutableId, repositoryOwnerId: repository.ownerImmutableId, owner: repository.owner, name: repository.name,
+    });
+    await ctx.db.insert("organizationRequiredResources", {
+      organizationId: organization._id, name: resource.name, provider: resource.provider, type: resource.type,
+      codeRepositoryId,
+    });
+    if (resource.deploysServer) await ctx.db.patch(organization._id, { convexServer: { ...server, codeRepositoryId } });
+    return answer;
   },
 });
 

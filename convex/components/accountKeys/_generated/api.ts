@@ -317,7 +317,11 @@ export const internal: {
       "query",
       "internal",
       { organizationId: string; passkeyId: string },
-      null | { credentialId: string; keyVersion: number; sealedPrivateKey: string }
+      null | {
+        credentialId: string;
+        keyVersion: number;
+        sealedPrivateKey: string;
+      }
     >;
     store: FunctionReference<
       "mutation",

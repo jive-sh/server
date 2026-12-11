@@ -16,11 +16,16 @@ export type DeployTarget =
  * - a registered organization's server is deployed by the repository its registration names and no other, compared on
  *   every call, whatever the row is bound to;
  * - any other server by the repository it is bound to, or by the first when it is bound to none.
+ * The deploy job manages the server's environment only when the repository is the bound one and its owner is verified:
+ * the GitHub account the organization is bound to, its registration's ids, or the repository its owner chose as the
+ * organization's required infra-as-code repository (`chosenAsRequired`), whose row a job reaches only with both of
+ * the repository's and its owner's ids (`pipelineSessions.ts`).
  */
 export function deployTargetOf(input: {
   readonly organization: Doc<"organizations"> | null;
   readonly repository: Doc<"codeRepositories"> | null;
   readonly boundRepository: Doc<"codeRepositories"> | null;
+  readonly chosenAsRequired: boolean;
 }): DeployTarget {
   const { organization, repository, boundRepository } = input;
   const refused = (reason: string): DeployTarget => ({ status: "refused", reason });
@@ -38,11 +43,13 @@ export function deployTargetOf(input: {
   if (bound !== undefined && bound !== repository._id) {
     return refused(`the Convex server of ${organization.name} is deployed by ${boundRepository === null ? "another repository" : `${boundRepository.owner}/${boundRepository.name}`}, which it is bound to`);
   }
-  const verifiedOwnerMatches = organization.githubOwner !== undefined
+  // A chosen repository verifies its owner only for an organization nothing else binds: a registration's ids or a bound GitHub account decide otherwise.
+  const chosenAndUnbound = input.chosenAsRequired && registration === undefined && organization.githubOwner === undefined;
+  const verifiedOwnerMatches = chosenAndUnbound || (organization.githubOwner !== undefined
     ? organization.githubOwner.id === repository.repositoryOwnerId
     : registration?.repositories.some(({ repositoryId, repositoryOwnerId }) =>
       repositoryId === repository.repositoryId && repositoryOwnerId === repository.repositoryOwnerId,
-    ) === true;
+    ) === true);
   return {
     status: "allowed",
     convexServer: organization.convexServer,

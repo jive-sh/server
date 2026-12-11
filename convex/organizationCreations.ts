@@ -28,6 +28,13 @@ export const reserve = internalMutation({
     if (organization !== null) {
       const owned = await organizationsOwnedBy(ctx.db, account._id);
       if (reservation !== null && organization.createdByAccountId === account._id && owned.some(row => row._id === organization._id) && organization.convexServer?.hosting === "managed") {
+        const { convexServer } = organization;
+        if (!reservation.bootstrapQueued && organization.templateBootstrap === undefined && convexServer.codeRepositoryId === undefined &&
+          reservation.project?.slug === name && reservation.project.team === convexServer.team) {
+          await ctx.db.patch(organization._id, { templateBootstrap: { status: "queued", url: convexServer.url } });
+          await ctx.db.patch(reservation._id, { bootstrapQueued: true });
+          await ctx.scheduler.runAfter(0, internal.organizationBootstraps.run, { organizationId: organization._id });
+        }
         return { status: "ready" as const, server: publicConvexServerOf(organization.convexServer) };
       }
       throw new ConvexError(`An organization named ${name} already exists.`);
@@ -114,7 +121,7 @@ export const managed = internalAction({
     const final = await ctx.runMutation(internal.organizationCreations.reserve, { sessionToken, name });
     if (final.status === "ready") return final.server;
     const server = { hosting: "managed" as const, url: deployment.deploymentUrl, team };
-    await ctx.runMutation(internal.organizations.insert, { name, convexServer: server, createdByAccountId: reserved.accountId, sessionToken });
+    await ctx.runMutation(internal.organizations.insert, { name, convexServer: server, createdByAccountId: reserved.accountId, sessionToken, bootstrapTemplate: true });
     return publicConvexServerOf(server);
   },
 });

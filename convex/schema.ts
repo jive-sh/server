@@ -9,6 +9,7 @@ import { packageKind } from "./packageIndex";
 import { publishedWorkflowMetadata } from "./model/workflowCatalog";
 import { platformRole } from "./model/platformRole";
 import { accountBilling } from "./model/billing";
+import { organizationBootstrap } from "./model/organizationBootstrap";
 
 /** Roughly where an address is (`model/ipLocation.ts`'s `CoarseLocation`). */
 export const coarseLocation = v.object({
@@ -123,6 +124,8 @@ export default defineSchema({
     projectRequested: v.boolean(),
     project: v.optional(v.object({ id: v.number(), slug: v.string(), team: v.number() })),
     deploymentRequested: v.boolean(),
+    /** Kept if the organization is deleted, so its deployment never gets a second bootstrap. */
+    bootstrapQueued: v.optional(v.boolean()),
   }).index("by_name", ["name"]),
   /**
    * A person. `webAuthnUserId` is the WebAuthn user handle their passkeys were registered with (random, drawn
@@ -396,6 +399,8 @@ export default defineSchema({
     name: v.string(),
     githubOwner: v.optional(v.object({ id: v.string(), login: v.string() })),
     convexServer: v.optional(convexServer),
+    /** The one-time template bootstrap of an organization created through organizations:create. */
+    templateBootstrap: v.optional(organizationBootstrap),
     /** The account that created it with `organizations:create`, since 0.22.3. */
     createdByAccountId: v.optional(v.id("accounts")),
     /**
@@ -437,6 +442,19 @@ export default defineSchema({
     owner: v.string(),
     name: v.string(),
   }).index("by_github_ids", ["repositoryId", "repositoryOwnerId"]).index("by_organization", ["organizationId"]),
+
+  /**
+   * The instance chosen for each generic resource an organization requires (`model/requiredResources.ts`), recorded
+   * once by its owner when it is created. The record points to the verified code repository. One per
+   * organization and resource name.
+   */
+  organizationRequiredResources: defineTable({
+    organizationId: v.id("organizations"),
+    name: v.string(),
+    provider: v.string(),
+    type: v.string(),
+    codeRepositoryId: v.id("codeRepositories"),
+  }).index("by_organization_and_name", ["organizationId", "name"]),
 
   /**
    * The one implementation an organization configured for a resource kind (Alex, 2026-11-01: "it should probably

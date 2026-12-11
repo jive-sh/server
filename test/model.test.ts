@@ -70,9 +70,9 @@ describe("authorizePipelineCaller", () => {
   });
 
   test("refuses a token from another issuer, or without GitHub's claims", async () => {
-    expect(await refusal({ ...deployJobIdentity, issuer: "https://accounts.example.com" })).toContain("not a GitHub Actions job");
+    expect(await refusal({ ...deployJobIdentity, issuer: "https://accounts.example.com" })).toContain("comes from no git host connector Jive installs");
     const { repository_id: _repositoryId, ...identity } = deployJobIdentity;
-    expect(await refusal(identity)).toContain("not a GitHub Actions job");
+    expect(await refusal(identity)).toContain("not a pipeline job Jive can identify");
   });
 });
 

@@ -515,6 +515,7 @@ export type DataModel = {
   organizationCreations: {
     document: {
       accountId: Id<"accounts">;
+      bootstrapQueued?: boolean;
       deploymentRequested: boolean;
       name: string;
       project?: { id: number; slug: string; team: number };
@@ -526,6 +527,7 @@ export type DataModel = {
       | "_creationTime"
       | "_id"
       | "accountId"
+      | "bootstrapQueued"
       | "deploymentRequested"
       | "name"
       | "project"
@@ -564,6 +566,32 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
+  organizationRequiredResources: {
+    document: {
+      codeRepositoryId: Id<"codeRepositories">;
+      name: string;
+      organizationId: Id<"organizations">;
+      provider: string;
+      type: string;
+      _id: Id<"organizationRequiredResources">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "codeRepositoryId"
+      | "name"
+      | "organizationId"
+      | "provider"
+      | "type";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_organization_and_name: ["organizationId", "name", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
   organizations: {
     document: {
       convexServer?:
@@ -585,6 +613,20 @@ export type DataModel = {
       ownerAccountId?: Id<"accounts">;
       paidByAccountId?: Id<"accounts">;
       seeded?: boolean;
+      templateBootstrap?:
+        | { status: "queued"; url: string }
+        | { claimedAt: number; status: "claimed"; url: string }
+        | { status: "submitted"; workerId: string }
+        | {
+            reason:
+              | "computeConfiguration"
+              | "targetChanged"
+              | "targetNotEmpty"
+              | "targetVerificationFailed"
+              | "workerRefused"
+              | "workerResponseUnknown";
+            status: "blocked" | "refused" | "unknown";
+          };
       _id: Id<"organizations">;
       _creationTime: number;
     };
@@ -604,7 +646,13 @@ export type DataModel = {
       | "name"
       | "ownerAccountId"
       | "paidByAccountId"
-      | "seeded";
+      | "seeded"
+      | "templateBootstrap"
+      | "templateBootstrap.claimedAt"
+      | "templateBootstrap.reason"
+      | "templateBootstrap.status"
+      | "templateBootstrap.url"
+      | "templateBootstrap.workerId";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];

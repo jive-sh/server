@@ -907,6 +907,19 @@ export declare const api: {
             | { status: "ownersOnly" };
         }
     >;
+    chooseRequiredResource: FunctionReference<
+      "action",
+      "public",
+      {
+        connection: string;
+        instance: string;
+        name: string;
+        resource: string;
+        sessionToken: string;
+      },
+      | { repository: { name: string; owner: string }; status: "recorded" }
+      | { reason: string; status: "refused" }
+    >;
     connectorGroups: FunctionReference<
       "query",
       "public",
@@ -1017,6 +1030,18 @@ export declare const api: {
       "public",
       { name: string; sessionToken: string },
       null
+    >;
+    requiredResources: FunctionReference<
+      "query",
+      "public",
+      { name: string; sessionToken: string },
+      Array<{
+        chosen: boolean;
+        label: string;
+        name: string;
+        provider: string;
+        type: string;
+      }>
     >;
     usage: FunctionReference<
       "action",
@@ -1993,6 +2018,46 @@ export declare const internal: {
       null
     >;
   };
+  organizationBootstraps: {
+    claim: FunctionReference<
+      "mutation",
+      "internal",
+      { organizationId: Id<"organizations"> },
+      null | { name: string; team: number; url: string }
+    >;
+    record: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        organizationId: Id<"organizations">;
+        outcome:
+          | { status: "submitted"; workerId: string }
+          | {
+              reason:
+                | "computeConfiguration"
+                | "targetChanged"
+                | "targetNotEmpty"
+                | "targetVerificationFailed"
+                | "workerRefused"
+                | "workerResponseUnknown";
+              status: "blocked" | "refused" | "unknown";
+            };
+      },
+      null
+    >;
+    run: FunctionReference<
+      "action",
+      "internal",
+      { organizationId: Id<"organizations"> },
+      null
+    >;
+    targetMatches: FunctionReference<
+      "query",
+      "internal",
+      { organizationId: Id<"organizations">; team: number; url: string },
+      boolean
+    >;
+  };
   organizationCreations: {
     claim: FunctionReference<
       "mutation",
@@ -2159,6 +2224,7 @@ export declare const internal: {
       "mutation",
       "internal",
       {
+        bootstrapTemplate?: boolean;
         convexServer:
           | {
               codeRepositoryId?: Id<"codeRepositories">;
@@ -2246,6 +2312,53 @@ export declare const internal: {
       "internal",
       { organizationName: string },
       boolean
+    >;
+    recordRequiredResource: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        name: string;
+        repository: {
+          id: string;
+          immutableId: string;
+          name: string;
+          owner: string;
+          ownerImmutableId: string;
+        };
+        resource: string;
+        sessionToken: string;
+        verifiedServer:
+          | {
+              codeRepositoryId?: Id<"codeRepositories">;
+              hosting: "managed";
+              team: number;
+              url: string;
+            }
+          | {
+              codeRepositoryId?: Id<"codeRepositories">;
+              hosting: "selfHosted";
+              url: string;
+            };
+      },
+      | { repository: { name: string; owner: string }; status: "recorded" }
+      | { reason: string; status: "refused" }
+    >;
+    requiredResourceOwner: FunctionReference<
+      "query",
+      "internal",
+      { name: string; sessionToken: string },
+      | null
+      | {
+          codeRepositoryId?: Id<"codeRepositories">;
+          hosting: "managed";
+          team: number;
+          url: string;
+        }
+      | {
+          codeRepositoryId?: Id<"codeRepositories">;
+          hosting: "selfHosted";
+          url: string;
+        }
     >;
     workerAuthority: FunctionReference<
       "query",
