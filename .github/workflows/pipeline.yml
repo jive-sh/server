@@ -16,7 +16,51 @@ permissions:
   id-token: write
 
 jobs:
+  android-signin:
+    name: Approve Sign-In on Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: jive-sh/app
+          ref: a0036a08200deb6b4ca020cf3560b09180ddd4e1
+          path: phone
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: bash e2e/android-signin/prepare.sh
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: bash e2e/android-signin/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-signin-evidence
+          path: |
+            e2e/android-signin/*.png
+            e2e/android-signin/*.xml
+            e2e/android-signin/push-*.log
+            e2e/android-signin/payloads.json
+            e2e/android-signin/results.json
   pipeline:
+    needs: android-signin
     name: Pipeline
     uses: jive-sh/jive/.github/workflows/reusable-pipeline.yml@main
     secrets: inherit
