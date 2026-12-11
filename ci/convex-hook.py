@@ -37,10 +37,13 @@ backend = package["jive"]["backend-convex"]
 backend["project"] = "jive-server-previews"
 variables = {"CONNECTION_KEY": {"generateOnce": {"type": "randomBytes", "bytes": 32, "prefix": "1:"}}}
 backend["environments"] = {"Preview": {"environmentVariables": variables, "customDomains": []}}
-if command == "deploy":
+if command in ("deploy-plan", "deploy"):
     query = urlencode({"head": "jive-sh:" + pr["head"]["ref"], "state": "open"})
     with urlopen("https://api.github.com/repos/jive-sh/app/pulls?" + query, timeout=30) as response:
         matches = [p for p in json.load(response) if p["head"]["repo"]["full_name"] == "jive-sh/app"]
+    if not matches and command == "deploy-plan":
+        print('{"deploy":false}')
+        sys.exit(0)
     if len(matches) != 1:
         sys.exit("Open one jive-sh/app PR with the same branch name, then rerun this preview.")
     app = matches[0]
@@ -49,7 +52,7 @@ if command == "deploy":
         sys.exit("Invalid paired app commit")
     domain = f"jive-sh--pr-{int(app['number'])}-{sha[:8]}.expo.app"
     variables["WEBSITE_DOMAIN"] = {"value": domain}
-    print(f"Paired app preview: https://{domain}", flush=True)
+    print(f"Paired app preview: https://{domain}", file=sys.stderr, flush=True)
 
 env = os.environ.copy()
 env.pop("CONVEX_DEPLOY_KEY", None)
