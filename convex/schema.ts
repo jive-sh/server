@@ -13,6 +13,8 @@ import { accountBilling } from "./model/billing";
 import { organizationBootstrap } from "./model/organizationBootstrap";
 
 /** Roughly where an address is (`model/ipLocation.ts`'s `CoarseLocation`). */
+export const requestMachineLabel = v.object({ name: v.string(), trusted: v.boolean(), keyName: v.optional(v.string()) });
+
 export const coarseLocation = v.object({
   city: v.optional(v.string()),
   region: v.optional(v.string()),
@@ -266,6 +268,8 @@ export default defineSchema({
     sessionId: v.optional(v.id("sessions")),
     /** Present on a request. The request itself is deleted when it expires, so what the history shows is kept here. */
     requestId: v.optional(v.id("signInRequests")),
+    machine: v.optional(requestMachineLabel),
+    jiveVersion: v.optional(v.string()),
     callers: v.optional(v.array(signInCaller)),
     ipAddress: v.optional(v.string()),
     location: v.optional(coarseLocation),

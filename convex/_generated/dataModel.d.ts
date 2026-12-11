@@ -225,6 +225,7 @@ export type DataModel = {
       deviceId?: Id<"linkedDevices">;
       event: "signIn" | "request" | "phoneLink";
       ipAddress?: string;
+      jiveVersion?: string;
       location?: {
         city?: string;
         countryCode?: string;
@@ -232,6 +233,7 @@ export type DataModel = {
         longitude: number;
         region?: string;
       };
+      machine?: { keyName?: string; name: string; trusted: boolean };
       outcome: "signedIn" | "pending" | "approved" | "refused" | "expired";
       requestId?: Id<"signInRequests">;
       sessionId?: Id<"sessions">;
@@ -248,12 +250,17 @@ export type DataModel = {
       | "deviceId"
       | "event"
       | "ipAddress"
+      | "jiveVersion"
       | "location"
       | "location.city"
       | "location.countryCode"
       | "location.latitude"
       | "location.longitude"
       | "location.region"
+      | "machine"
+      | "machine.keyName"
+      | "machine.name"
+      | "machine.trusted"
       | "outcome"
       | "requestId"
       | "sessionId";

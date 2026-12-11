@@ -10,11 +10,12 @@ import { action, internalAction, internalMutation, internalQuery, mutation, quer
 import { coarseLocationOf } from "./model/ipLocation";
 import { OPEN_SIGNATURE_WINDOW_MS, claimMessage, openMessage, verifyMachineSignature } from "./model/machineKeys";
 import { machineKeyNameOf } from "./model/naming";
-import { changeEvent, expireRequestEvents, eventOfRequest, recordEvent } from "./model/deviceEvents";
+import { EVENTS_KEPT_MS, changeEvent, expireRequestEvents, eventOfRequest, recordEvent } from "./model/deviceEvents";
 import { deviceWithKey, insertDevice, isUnnamedComputer, joinDevices, signedOutSince } from "./model/linkedDevices";
-import { extendLiveSession, insertAccountSession } from "./model/sessions";
+import { extendLiveSession, insertAccountSession, resolveSession } from "./model/sessions";
 import { approveSignInRequest, SIGN_IN_REQUEST_MS, UNUSABLE_SIGN_IN_REQUEST, describeMachine, isPending, isUnidentifiedMachine, jiveVersionOf } from "./model/signInRequests";
 import { CLAIM_SECRET_PREFIX, SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
+import { requestMachineLabel } from "./schema";
 import { relyingPartyOf } from "./model/webAuthn";
 
 /**
@@ -114,9 +115,12 @@ export const store = internalMutation({
     const maybePreviousDevice = machine !== undefined || maybePrevious?.deviceId === undefined ? null : await ctx.db.get(maybePrevious.deviceId);
     const askingDevice = machineDevice ?? (maybePreviousDevice !== null && isUnnamedComputer(maybePreviousDevice) ? maybePreviousDevice : null);
     const maybeDeviceId = askingDevice?._id;
+    const shownMachine = machine === undefined ? undefined : await describeMachine(ctx.db, { accountId: maybeAccountId, machine });
     await recordEvent(ctx.db, {
       accountId: maybeAccountId,
       at: Date.now(),
+      machine: shownMachine && { name: shownMachine.name, trusted: shownMachine.trusted, keyName: shownMachine.keyName },
+      jiveVersion: machine === undefined ? "0.12 or older" : jiveVersion,
       event: "request",
       outcome: "pending",
       requestId: id,
@@ -266,6 +270,40 @@ export const describe = query({
       ...(request.location === undefined ? {} : { location: request.location }),
       ...(isUnidentifiedMachine(request) ? { unidentifiedMachine: request.previousSignInAt === undefined ? {} : { previousSignInAt: request.previousSignInAt } } : {}),
     } as const;
+  },
+});
+
+/** Only the account's retained history can describe a request after expiry. */
+export const expiredDetails = query({
+  args: { requestId: v.string(), sessionToken: v.string() },
+  returns: v.union(v.null(), v.object({
+    callers: v.array(v.object({ programs: v.array(v.string()) })),
+    requestedAt: v.number(),
+    machine: v.optional(requestMachineLabel),
+    jiveVersion: v.optional(v.string()),
+    ipAddress: v.optional(v.string()),
+    location: v.optional(location),
+  })),
+  handler: async (ctx, { requestId, sessionToken }) => {
+    const id = ctx.db.normalizeId("signInRequests", requestId);
+    const session = await resolveSession(ctx.db, sessionToken);
+    if (id === null || session === null) return null;
+    const event = await eventOfRequest(ctx.db, { requestId: id, accountId: session.accountId });
+    if (event === null || event.at <= Date.now() - EVENTS_KEPT_MS) return null;
+    if (event.outcome !== "expired") {
+      if (event.outcome !== "pending") return null;
+      const request = await ctx.db.get(id);
+      if (request === null || request.expiresAt > Date.now() || request.approvedAt !== undefined
+          || request.refusedAt !== undefined || request.claimedAt !== undefined) return null;
+    }
+    return {
+      requestedAt: event.at,
+      callers: (event.callers ?? []).map(executableCaller),
+      machine: event.machine,
+      jiveVersion: event.jiveVersion,
+      ipAddress: event.ipAddress,
+      location: event.location,
+    };
   },
 });
 

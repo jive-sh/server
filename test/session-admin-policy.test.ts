@@ -158,3 +158,28 @@ test("a pending request stored by an old daemon cannot expose its command labels
   expect(body).not.toContain("synthetic-credential");
   expect((await t.query(api.signInRequests.describe, { requestId }))?.callers).toEqual([{ programs: [] }]);
 });
+
+test("expired details survive cleanup only in the owning account's retained history", async () => {
+  const { t, member, admin, foreign, accountId, requestId, now } = await fixture();
+  const details = (sessionToken: string) => t.query(api.signInRequests.expiredDetails, { requestId, sessionToken });
+  const eventId = await t.run(({ db }) => db.insert("deviceEvents", {
+    accountId, at: now, event: "request", outcome: "pending", requestId,
+    callers: [{ programs: ["legacy private argument"], executableNames: ["jive"] }],
+  }));
+  expect(await details(member.sessionToken)).toBeNull();
+  await t.run(({ db }) => db.patch(requestId, { expiresAt: now - 1 }));
+  const expected = { requestedAt: now, callers: [{ programs: ["jive"] }] };
+  expect(await details(member.sessionToken)).toEqual(expected);
+  await t.mutation(internal.signInRequests.deleteRequest, { id: requestId });
+  expect(await t.query(api.signInRequests.describe, { requestId })).toBeNull();
+  expect(await details(member.sessionToken)).toEqual(expected);
+  expect(await details(foreign.sessionToken)).toBeNull();
+  expect(await details("invalid")).toBeNull();
+  expect(await refusal(t.query(internal.signInRequests.approvalSubject, { requestId, sessionToken: admin.sessionToken }))).toBe(UNUSABLE_SIGN_IN_REQUEST);
+  await t.run(({ db }) => db.patch(eventId, { outcome: "refused" }));
+  expect(await details(member.sessionToken)).toBeNull();
+  await t.run(({ db }) => db.patch(eventId, { outcome: "expired", at: now - 90 * 86400_000 }));
+  expect(await details(member.sessionToken)).toBeNull();
+  await t.run(({ db }) => db.delete(eventId));
+  expect(await details(member.sessionToken)).toBeNull();
+});
