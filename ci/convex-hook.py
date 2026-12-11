@@ -35,7 +35,11 @@ config["deploy"].update(branches={}, previews=True)
 config["requiredSecrets"] = ["CONVEX_TEAM_ACCESS_TOKEN", "NPM_TOKEN"]
 backend = package["jive"]["backend-convex"]
 backend["project"] = "jive-server-previews"
-variables = {"CONNECTION_KEY": {"generateOnce": {"type": "randomBytes", "bytes": 32, "prefix": "1:"}}}
+variables = {
+    "CONNECTION_KEY": {"generateOnce": {"type": "randomBytes", "bytes": 32, "prefix": "1:"}},
+    # Convex requires every variable referenced by auth.config.ts before it accepts the push.
+    "GITHUB_ACTIONS_JWKS": {"value": "https://token.actions.githubusercontent.com/.well-known/jwks"},
+}
 backend["environments"] = {"Preview": {"environmentVariables": variables, "customDomains": []}}
 if command in ("deploy-plan", "deploy"):
     query = urlencode({"head": "jive-sh:" + pr["head"]["ref"], "state": "open"})
