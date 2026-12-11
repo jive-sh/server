@@ -1310,6 +1310,25 @@ export declare const api: {
         unidentifiedMachine?: { previousSignInAt?: number };
       }
     >;
+    expiredDetails: FunctionReference<
+      "query",
+      "public",
+      { requestId: string; sessionToken: string },
+      null | {
+        callers: Array<{ programs: Array<string> }>;
+        ipAddress?: string;
+        jiveVersion?: string;
+        location?: {
+          city?: string;
+          countryCode?: string;
+          latitude: number;
+          longitude: number;
+          region?: string;
+        };
+        machine?: { keyName?: string; name: string; trusted: boolean };
+        requestedAt: number;
+      }
+    >;
     open: FunctionReference<
       "action",
       "public",
