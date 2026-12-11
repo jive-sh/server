@@ -11,7 +11,7 @@
     "jive:cicd:audit": "tsc --noEmit -p tsconfig.json && bun test && git diff --exit-code convex/_generated",
     "jive:cicd:deploy:plan": "python3 ci/convex-hook.py deploy-plan",
     "jive:cicd:upload-artifacts": "jive-backend-convex cicd upload-artifacts",
-    "jive:cicd:deploy": "python3 ci/convex-hook.py deploy",
+    "jive:cicd:deploy": "python3 ci/convex-hook.py deploy && if [ \"$JIVE_DEPLOY_ENVIRONMENT\" = Preview ]; then bash ci/check-preview-publication.sh; fi",
     "dev": "jive-backend-convex dev",
     "connect-npm": "bun scripts/connect-npm/main.ts"
   },
