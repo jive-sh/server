@@ -4,6 +4,7 @@ import xml.etree.ElementTree as E
 label=sys.argv[1]
 import time,uuid
 remote="/sdcard/fixture-"+uuid.uuid4().hex+".xml"
+data = None
 for attempt in range(5):
  result=subprocess.run(['adb','shell','uiautomator','dump',remote],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
  if b"dumped to:" in result.stdout:
@@ -11,7 +12,10 @@ for attempt in range(5):
   attrs=[node.attrib for node in E.fromstring(data).iter("node")]
   if not label.endswith("-landing") or any("asked by" in (node.get("text"),node.get("content-desc")) for node in attrs): break
  time.sleep(1)
-else: raise RuntimeError("No fresh "+label+" view")
+else:
+ if data: Path(label+".xml").write_bytes(data)
+ with open(label+".png","wb") as out: subprocess.run(["adb","exec-out","screencap","-p"],stdout=out,check=True)
+ raise RuntimeError("No fresh "+label+" view")
 Path(label+'.xml').write_bytes(data)
 with open(label+'.png','wb') as out: subprocess.run(['adb','exec-out','screencap','-p'],stdout=out,check=True)
 for node in E.fromstring(data).iter('node'):

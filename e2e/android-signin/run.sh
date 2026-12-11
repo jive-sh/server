@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd e2e/android-signin
+trap 'adb logcat -d -s ReactNativeJS:E AndroidRuntime:E ExpoUpdates:E > app-errors.log' EXIT
 adb shell cmd connectivity airplane-mode enable
 adb shell svc wifi disable
 adb shell svc data disable

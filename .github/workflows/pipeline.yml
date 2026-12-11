@@ -57,6 +57,7 @@ jobs:
             e2e/android-signin/*.png
             e2e/android-signin/*.xml
             e2e/android-signin/push-*.log
+            e2e/android-signin/app-errors.log
             e2e/android-signin/payloads.json
             e2e/android-signin/results.json
   pipeline:
