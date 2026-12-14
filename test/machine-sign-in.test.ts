@@ -217,9 +217,12 @@ describe("a machine's sign-in request", () => {
 
   test("legacy command labels never reach a phone or its approval page", async () => {
     const { account } = await accountWithPhone();
-    const opened = await openForMachine({ key: await createMachineKey(), previousSessionToken: account.sessionToken, programs: ["synthetic-token-only", "worker --token synthetic-secret"] });
+    const opened = await openForMachine({ key: await createMachineKey(), previousSessionToken: account.sessionToken, jiveVersion: "0.19.0", programs: ["synthetic-token-only", "worker --token synthetic-secret"] });
     const requestId = opened.body.request!.requestId;
-    expect((await pushesOf(requestId)).body.split("\n")[0]).toBe("asked by: unknown");
+    const { body } = await pushesOf(requestId);
+    expect(body.split("\n").slice(0, 2)).toEqual(["asked by: unknown", "request: machine-key sign-in"]);
+    expect(body).toContain("jive version: 0.19.0");
+    expect(body).not.toContain("synthetic");
     expect((await client.query(api.signInRequests.describe, { requestId }))?.callers).toEqual([{ programs: [] }]);
   }, TIMEOUT);
 
@@ -228,10 +231,10 @@ describe("a machine's sign-in request", () => {
     const ancestors = Array<string>(7).fill("架".repeat(80));
     const opened = await openForMachine({
       key: await createMachineKey(), previousSessionToken: account.sessionToken,
-      programs: [], executableNames: [...ancestors, "jive"], additionalCallers: [{ programs: [], executableNames: ["synthetic-worker"] }],
+      programs: [], executableNames: [...ancestors, "jive"], additionalCallers: [{ programs: ["legacy-secret"] }, { programs: [], executableNames: ["synthetic-worker"] }],
     });
     const push = await pushesOf(opened.body.request!.requestId);
-    expect(push.body.split("\n")[0]).toBe("asked by: jive, synthetic-worker");
+    expect(push.body.split("\n")[0]).toBe("asked by: jive, unknown, synthetic-worker");
     expect(push.body.split("\n")[1]).toEndWith("…");
     expect(new TextEncoder().encode(JSON.stringify(push)).length).toBeLessThan(4096);
   }, TIMEOUT);
