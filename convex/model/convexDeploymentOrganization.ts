@@ -2,7 +2,7 @@ import { Effect, Result } from "effect";
 import { components, internal } from "../_generated/api";
 import { authorizeSharedPipelineDeployJob } from "./connectorPermissions";
 import { ProvisionActor } from "./provisionCaller";
-import { CONVEX_DEPLOYMENT_IMPLEMENTATION, mintableDeployment, mintDeployKey } from "./convexServers";
+import { CONVEX_DEPLOYMENT_IMPLEMENTATION, mintableDeployment, mintDeployKey, type ConvexServer } from "./convexServers";
 import type { ProvisionResult, ResourceImplementation } from "./resourceKinds";
 
 const refused = (reason: string): ProvisionResult => ({ status: "refused", reason });
@@ -21,7 +21,8 @@ const refused = (reason: string): ProvisionResult => ({ status: "refused", reaso
  * 4. then the server is bound to the repository, deciding 2 again in the same mutation;
  * 5. then the key is minted.
  * Only a deploy job for an already-bound repository whose immutable owner matches the organization or the explicit
- * repository registration gets environment access. The binding and owner must match before and after deployment verification.
+ * repository registration gets environment access and the issuer's organizationId in outputs. Recheck the binding
+ * after Convex mints the key, before returning either value.
  *
  * `ready` carries the outputs its deploy job pushes with, as strings: `{ hosting: "managed", url, deployKey }`, the key
  * minted for this call and expiring after an hour, or `{ hosting: "selfHosted", url, adminKey }`, for a deploy job only:
@@ -65,15 +66,24 @@ export const convexDeploymentOrganization: ResourceImplementation = {
       step = "bind it to this repository";
       const bound = await bind();
       if (bound.status === "refused") return refused(bound.reason);
+      const sameDeployment = (candidate: ConvexServer) => candidate.hosting === "managed" &&
+        candidate.team === server.team && candidate.url === mintable.deployment.deploymentUrl &&
+        candidate.codeRepositoryId === caller.codeRepositoryId;
+      if (!sameDeployment(bound.convexServer)) return refused("The organization's deployment changed during provisioning.");
       const mayManageEnvironment = ProvisionActor.$is("Pipeline")(caller.actor) &&
-        decided.mayManageEnvironment && bound.mayManageEnvironment &&
-        bound.convexServer.hosting === "managed" && bound.convexServer.team === server.team &&
-        bound.convexServer.url === mintable.deployment.deploymentUrl;
+        decided.mayManageEnvironment && bound.mayManageEnvironment;
       step = "mint its deploy key";
       const deployKey = await mintDeployKey({
         deployment: mintable.deployment, mayManageEnvironment, keyName: `jive-${caller.repository.owner}-${caller.repository.name}-${ProvisionActor.$match(caller.actor, { Pipeline: () => "", Person: () => "person-" })}${Date.now()}`,
       });
-      return ready({ hosting: server.hosting, url: server.url, deployKey });
+      const outputs = { hosting: server.hosting, url: server.url, deployKey };
+      if (!mayManageEnvironment) return ready(outputs);
+      step = "confirm the deployment binding";
+      const current = await ctx.runQuery(internal.organizations.deployTarget, target);
+      if (current.status !== "allowed" || !current.mayManageEnvironment || !sameDeployment(current.convexServer)) {
+        return refused("The organization's deployment authorization changed during provisioning.");
+      }
+      return ready({ ...outputs, organizationId: caller.organizationId });
     } catch {
       // A deploy job prints it in a public log, so never with Convex's reply.
       return refused(`Jive could not give ${organizationName} a deploy key: it failed to ${step}`);

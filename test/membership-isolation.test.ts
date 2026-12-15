@@ -244,7 +244,10 @@ test("organization deployment keys add environment scopes only for the bound own
     return { repositoryId: repository._id, pipelineId, job };
   });
   const bound = { ...server, codeRepositoryId: repositoryId };
-  const params = { kind: "convex-deployment", instance: { name: "org-a" } };
+  // A caller-supplied identity is never the deployment binding.
+  const params = { kind: "convex-deployment", instance: { name: "org-a", organizationId: "forged" } };
+  const baseOutputs = { hosting: "managed", url, deployKey: "fixture-deploy-key" };
+  let duringMint = async () => {};
   const provision = () => t.action(api.provision.default, { ...params, sessionToken: pipelineToken });
   const minted: { name: string; expiresAt: number; allowedActions: string[] }[] = [];
   const baseActions = [
@@ -258,6 +261,7 @@ test("organization deployment keys add environment scopes only for the bound own
       const path = new URL(request.url).pathname;
       if (request.method === "POST" && path === "/deployments/d-org-a/create_deploy_key") {
         minted.push(await request.json() as typeof minted[number]);
+        await duringMint();
         return Response.json({ deployKey: "fixture-deploy-key" });
       }
       if (request.method !== "GET") return new Response(null, { status: 405 });
@@ -284,24 +288,26 @@ test("organization deployment keys add environment scopes only for the bound own
   Object.assign(process.env, env);
   try {
     await t.run(ctx => ctx.db.patch(a, { convexServer: server, githubOwner }));
-    expect(await provision()).toMatchObject({ status: "ready" });
+    expect(await provision()).toEqual({ status: "ready", instanceId: a, instance: { name: "org-a" }, outputs: baseOutputs });
     expect(minted.at(-1)?.allowedActions).toEqual(baseActions);
     expect(await t.run(async ctx => (await ctx.db.get(a))?.convexServer?.codeRepositoryId)).toBe(repositoryId);
 
     const before = Date.now();
-    expect(await provision()).toMatchObject({ status: "ready", outputs: { url, deployKey: "fixture-deploy-key" } });
+    expect(await provision()).toEqual({
+      status: "ready", instanceId: a, instance: { name: "org-a" }, outputs: { ...baseOutputs, organizationId: a },
+    });
     expect(minted.at(-1)?.allowedActions).toEqual([...baseActions, "deployment:env:view", "deployment:env:write"]);
     expect(minted.at(-1)!.expiresAt).toBeGreaterThanOrEqual(before + 3_600_000);
     expect(minted.at(-1)!.expiresAt).toBeLessThanOrEqual(Date.now() + 3_600_000);
 
     expect(await t.action(api.provision.default, {
       ...params, sessionToken: token, pipeline: { repository: { owner: "repo-owner", name: "a" } },
-    })).toMatchObject({ status: "ready" });
+    })).toEqual({ status: "ready", instanceId: a, instance: { name: "org-a" }, outputs: baseOutputs });
     expect(minted.at(-1)?.allowedActions).toEqual(baseActions);
 
     for (const owner of [{ ...githubOwner, id: "43" }, undefined]) {
       await t.run(ctx => ctx.db.patch(a, { githubOwner: owner }));
-      expect(await provision()).toMatchObject({ status: "ready" });
+      expect(await provision()).toEqual({ status: "ready", instanceId: a, instance: { name: "org-a" }, outputs: baseOutputs });
       expect(minted.at(-1)?.allowedActions).toEqual(baseActions);
     }
 
@@ -313,6 +319,14 @@ test("organization deployment keys add environment scopes only for the bound own
     });
     expect(await provision()).toMatchObject({ status: "refused", reason: expect.stringContaining("shared pipeline") });
     expect(minted).toHaveLength(5);
+
+    await t.run(ctx => ctx.db.patch(pipelineId, { job }));
+    duringMint = async () => { await t.run(ctx => ctx.db.patch(a, { githubOwner: { ...githubOwner, id: "43" } })); };
+    expect(await provision()).toEqual({ status: "refused", reason: expect.stringContaining("authorization changed") });
+    await t.run(ctx => ctx.db.patch(a, { githubOwner }));
+    duringMint = async () => { await t.run(ctx => ctx.db.delete(pipelineId)); };
+    expect(await provision()).toEqual({ status: "refused", reason: expect.stringContaining("pipeline session") });
+    expect(minted).toHaveLength(7);
   } finally {
     management.stop(true);
     for (const [name, value] of previous) {

@@ -98,6 +98,12 @@ export async function provisionInstance(ctx: ActionCtx, input: {
   }
   const result = await implementation.ensureInstance(ctx, { instance: input.instance, caller, organizationName: configured.organizationName });
   // External providers can yield while the session or membership is revoked. Never return their credentials then.
+  if (input.kind === "convex-deployment" && result.status === "ready" && ProvisionActor.$is("Pipeline")(caller.actor)) {
+    const current = await ctx.runQuery(internal.pipelineSessions.pipeline, { sessionToken: input.sessionToken });
+    if (!current || current.organizationId !== caller.organizationId || current.codeRepositoryId !== caller.codeRepositoryId) {
+      return refused("The deployment's pipeline session is no longer current.");
+    }
+  }
   if (ProvisionActor.$is("Person")(caller.actor)) {
     const current = await ctx.runMutation(internal.provision.personCaller, {
       sessionToken: input.sessionToken,
