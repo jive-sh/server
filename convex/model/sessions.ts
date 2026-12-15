@@ -51,6 +51,11 @@ export const addPasskeyPermission = (session: Pick<Doc<"sessions">, "addsPasskey
 export async function resolveSession(db: DatabaseReader, sessionToken: string): Promise<Doc<"sessions"> | null> {
   const tokenHash = await sha256Hex(sessionToken);
   const session = await db.query("sessions").withIndex("by_token_hash", (q) => q.eq("tokenHash", tokenHash)).unique();
+  return liveSession(session);
+}
+
+/** Only the issuer can look up a token's original session by its private row ID. */
+export function liveSession(session: Doc<"sessions"> | null): Doc<"sessions"> | null {
   if (session === null || session.revokedAt !== undefined || session.expiresAt <= Date.now()) return null;
   return session;
 }

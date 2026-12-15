@@ -56,6 +56,11 @@ export const signOrganizationAccessToken = (input: {
   readonly role: 'owner' | 'member';
   readonly now: number;
   readonly sessionExpiresAt: number;
+  readonly memberCheck?: {
+    readonly organizationId: string;
+    readonly deployment: string;
+    readonly membershipCheck: string;
+  };
   readonly device?: { readonly id: string; readonly name: string; readonly publicKey: string };
 }) => Effect.gen(function* () {
   const { organization, role } = input;
@@ -64,6 +69,10 @@ export const signOrganizationAccessToken = (input: {
   if (exp <= iat) return yield* Effect.fail(new Error('Session expired'));
   const claims = {
     iss: JIVE_TOKEN_ISSUER, aud: organizationAccessAudience(organization), sub: input.account, iat, exp, organization, role,
+    ...(input.memberCheck === undefined || input.device !== undefined ? {} : {
+      organizationId: input.memberCheck.organizationId, deployment: input.memberCheck.deployment,
+      membershipCheck: input.memberCheck.membershipCheck, membershipExpiresAt: exp * 1000,
+    }),
     ...(input.device === undefined ? {} : {
       device: input.device.id, deviceName: input.device.name, devicePublicKey: input.device.publicKey, deviceExpiresAt: exp * 1000,
     }),

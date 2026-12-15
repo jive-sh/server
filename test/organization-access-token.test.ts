@@ -30,6 +30,7 @@ let organizationServer: DevServer | undefined;
 let client: ConvexHttpClient;
 const run = crypto.randomUUID().slice(0, 8);
 const organizationName = `jive-test-access-${run}`;
+const team = 9733;
 let people: Record<"owner" | "member" | "outsider", { readonly sessionToken: string; readonly accountId: string }>;
 let organizationId: string;
 
@@ -101,7 +102,11 @@ const headerOf = (token: string) => JSON.parse(new TextDecoder().decode(fromBase
 
 beforeAll(async () => {
   mkdirSync(IMPORT_DIR, { recursive: true });
-  await initLocalDeployment({ GITHUB_ACTIONS_JWKS: (await generateGithubActionsJwks()).jwks, WEBSITE_DOMAIN: "jive.sh", CONNECTION_KEY: TEST_CONNECTION_KEY });
+  await initLocalDeployment({
+    GITHUB_ACTIONS_JWKS: (await generateGithubActionsJwks()).jwks, WEBSITE_DOMAIN: "jive.sh", CONNECTION_KEY: TEST_CONNECTION_KEY,
+    // The deployment name is a signed value only. Disable snapshot readers on this shared anonymous test backend.
+    CONVEX_TEAM_ACCESS_TOKEN: "", CONVEX_TEAM_ID: String(team),
+  });
   jive = await startDevServer();
   client = new ConvexHttpClient(jive.url);
   people = { owner: await seedAccount("owner"), member: await seedAccount("member"), outsider: await seedAccount("outsider") };
@@ -212,6 +217,35 @@ describe("organization access tokens", () => {
     expect(expired.expiresAt).toBeLessThan(Date.now());
     expect(await seenByOrganizationServer(expired.token)).toEqual({ refused: expect.stringMatching(/expir/i) });
     expect(await workerKeyCount()).toBe(0);
+  }, TIMEOUT);
+
+  test("the verified tenant identity supports a live check, then fails on replay and sign-out", async () => {
+    const login = await seedAccount("managed");
+    await setRole({ accountId: login.accountId, role: "member" });
+    const deployment = `https://${organizationName}.convex.cloud`;
+    const bind = (convexServer: object) =>
+      convex(["run", "organizations:recordConvexServer", JSON.stringify({ organizationId, convexServer })]);
+    await bind({ hosting: "managed", team, url: deployment });
+    try {
+      const { token, expiresAt } = await accessToken(login.sessionToken);
+      const seen = await seenByOrganizationServer(token);
+      if (!("identity" in seen) || !seen.identity) throw new Error("Organization did not accept the access token");
+      const { issuer, subject, organization, role, membershipCheck, membershipExpiresAt } = seen.identity;
+      if (typeof membershipCheck !== "string" || issuer !== JIVE_TOKEN_ISSUER || subject !== login.accountId ||
+          organization !== organizationName || role !== "member" || membershipExpiresAt !== expiresAt ||
+          seen.identity.organizationId !== organizationId || seen.identity.deployment !== deployment) {
+        throw new Error("Organization did not receive the registered membership claims");
+      }
+      const member = { organization: organizationName, organizationId, account: login.accountId, role, deployment, expiresAt } as const;
+      const check = (nonce: string) => client.mutation(api.organizations.currentMember, { ...member, membershipCheck, nonce });
+      const nonce = crypto.randomUUID();
+      expect(await check(nonce)).toEqual({ ...member, nonce });
+      expect(await check(nonce)).toBeNull();
+      await client.mutation(api.sessions.signOut, { sessionToken: login.sessionToken });
+      expect(await check(crypto.randomUUID())).toBeNull();
+    } finally {
+      await bind({ hosting: "selfHosted", url: "https://fixture.invalid" });
+    }
   }, TIMEOUT);
 
   test("where both keys are trusted, an access token and a worker token are each refused where the other is expected", async () => {

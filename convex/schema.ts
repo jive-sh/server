@@ -1,6 +1,7 @@
 import { signInCaller } from "./model/signInCallers";
 import { connectorOAuthRequests } from "./model/connectorOAuth";
 import { organizationSnapshot } from "./model/organizationSnapshot";
+import { issuedAccess } from "./model/organizationAccess";
 import { activeFeedbackVote, feedbackKind, feedbackSection, feedbackTarget } from "./model/feedbackValues";
 import { accountPreferences } from "./model/accountPreferences";
 import { defineSchema, defineTable } from "convex/server";
@@ -380,6 +381,12 @@ export default defineSchema({
     /** The phone it is. Absent only until the 0.26.0 deploy gives the row one. */
     deviceId: v.optional(v.id("linkedDevices")),
   }).index("by_account", ["accountId"]).index("by_expo_push_token", ["expoPushToken"]).index("by_device", ["deviceId"]),
+
+  /** Private issuer state, removed at JWT expiry. An issued reference grants no access on its own. */
+  organizationAccessChecks: defineTable(issuedAccess.fields).index("by_check_hash", ["checkHash"]),
+  organizationAccessNonces: defineTable({
+    accessId: v.id("organizationAccessChecks"), nonce: v.string(),
+  }).index("by_access_and_nonce", ["accessId", "nonce"]),
 
   /**
    * An organization. `githubOwner` is the GitHub organization or user it is bound to, by GitHub's immutable id: a

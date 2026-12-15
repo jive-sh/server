@@ -1,5 +1,5 @@
 import { ConvexError } from "convex/values";
-import type { Doc } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader } from "../_generated/server";
 import { membershipOf, NOT_A_MEMBER } from "./organizationMembership";
 import { NOT_SIGNED_IN } from "./sessions";
@@ -8,6 +8,7 @@ import { NOT_SIGNED_IN } from "./sessions";
 export interface Membership {
   readonly account: Doc<"accounts">;
   readonly organization: Doc<"organizations">;
+  readonly membershipId: Id<"organizationMemberships">;
   readonly role: Doc<"organizationMemberships">["role"];
 }
 
@@ -18,5 +19,5 @@ export async function memberOf(db: DatabaseReader, input: { readonly session: Do
   const organization = await db.query("organizations").withIndex("by_name", (q) => q.eq("name", input.name)).unique();
   const membership = organization === null ? null : await membershipOf(db, organization._id, account._id);
   if (organization === null || membership === null) throw new ConvexError(NOT_A_MEMBER);
-  return { account, organization, role: membership.role };
+  return { account, organization, membershipId: membership._id, role: membership.role };
 }

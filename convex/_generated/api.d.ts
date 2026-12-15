@@ -1013,6 +1013,29 @@ export declare const api: {
         name: string;
       }
     >;
+    currentMember: FunctionReference<
+      "mutation",
+      "public",
+      {
+        account: string;
+        deployment: string;
+        expiresAt: number;
+        membershipCheck: string;
+        nonce: string;
+        organization: string;
+        organizationId: string;
+        role: "owner" | "member";
+      },
+      null | {
+        account: string;
+        deployment: string;
+        expiresAt: number;
+        nonce: string;
+        organization: string;
+        organizationId: string;
+        role: "owner" | "member";
+      }
+    >;
     list: FunctionReference<
       "query",
       "public",
@@ -2138,9 +2161,20 @@ export declare const internal: {
     accessTokenAuthority: FunctionReference<
       "query",
       "internal",
-      { deviceBound?: true; organization: string; sessionToken: string },
+      {
+        deviceBound?: true;
+        forIssuance?: true;
+        organization: string;
+        sessionToken: string;
+      },
       {
         account: Id<"accounts">;
+        binding?: {
+          deployment: string;
+          membershipId: Id<"organizationMemberships">;
+          sessionId: Id<"sessions">;
+          team: number;
+        };
         device?: { id: Id<"linkedDevices">; name: string; publicKey: string };
         organizationId: Id<"organizations">;
         role: "owner" | "member";
@@ -2237,6 +2271,12 @@ export declare const internal: {
         }
       | { reason: string; status: "refused" }
     >;
+    expireAccess: FunctionReference<
+      "mutation",
+      "internal",
+      { accessId: Id<"organizationAccessChecks"> },
+      null
+    >;
     initializeMemberships: FunctionReference<"mutation", "internal", {}, null>;
     insert: FunctionReference<
       "mutation",
@@ -2304,6 +2344,24 @@ export declare const internal: {
       | { managed: Array<{ name: string; url: string }>; status: "owner" }
       | { status: "ownsNone" }
       | { status: "notSignedIn" }
+    >;
+    recordAccess: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        account: Id<"accounts">;
+        checkHash: string;
+        credentialHash: string;
+        deployment: string;
+        expiresAt: number;
+        membershipId: Id<"organizationMemberships">;
+        organization: string;
+        organizationId: Id<"organizations">;
+        role: "owner" | "member";
+        sessionId: Id<"sessions">;
+        team: number;
+      },
+      boolean
     >;
     recordConvexServer: FunctionReference<
       "mutation",
