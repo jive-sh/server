@@ -9,7 +9,7 @@ import { sha256Hex } from "../convex/model/tokens";
 import { directApproval, registerAccount } from "./support/accounts";
 import { SERVER_DIR, TEST_CONNECTION_KEY, TIMEOUT, convex, generateGithubActionsJwks, initLocalDeployment, startDevServer, type DevServer } from "./support/localBackend";
 import { createSoftwarePasskey } from "./support/softwareAuthenticator";
-import { gitSignedData, text, verifyGitSignature } from "./support/sshSignature";
+import { sshSignedData, text, verifySshSignature } from "./support/sshSignature";
 
 /**
  * The whole path a person and their machine take, on the local backend, through the public API only (except
@@ -69,8 +69,8 @@ test("sign-up makes the SSH key; a program signed in by a passkey fetches it and
   await Bun.sleep(1_500);
   const commit = text("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Jive <a@jive.sh> 1793522489 +0000\n\nsigned end to end\n");
   const signedAt = Date.now();
-  const { signature } = await client.action(api.ssh.sign, { sessionToken: program, data: (await gitSignedData(commit)).slice().buffer });
-  const verified = await verifyGitSignature({ directory: SCRATCH_DIR, publicKey, signature: new Uint8Array(signature), message: commit });
+  const { signature } = await client.action(api.ssh.sign, { sessionToken: program, data: (await sshSignedData({ message: commit, namespace: "git" })).slice().buffer });
+  const verified = await verifySshSignature({ namespace: "git", directory: SCRATCH_DIR, publicKey, signature: new Uint8Array(signature), message: commit });
   expect(verified.exitCode, verified.output).toBe(0);
   expect(verified.output).toContain('Good "git" signature for alex@jive.sh');
   const extendedTo = (await client.query(api.accounts.me, { sessionToken: program }))!.sessionExpiresAt;

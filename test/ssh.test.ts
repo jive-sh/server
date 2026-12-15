@@ -9,7 +9,7 @@ import { sha256Hex } from "../convex/model/tokens";
 import { organizationOwnedBy, registerAccount, sessionOfAccountNamed } from "./support/accounts";
 import { SERVER_DIR, TEST_CONNECTION_KEY, TIMEOUT, convex, generateGithubActionsJwks, initLocalDeployment, startDevServer, type DevServer } from "./support/localBackend";
 import { createSoftwarePasskey } from "./support/softwareAuthenticator";
-import { concat, gitSignedData, keyBlobOf, runInDirectory, sshString, text, verifyGitSignature } from "./support/sshSignature";
+import { concat, keyBlobOf, runInDirectory, sshSignedData, sshString, text, verifySshSignature } from "./support/sshSignature";
 
 /**
  * Signing with the account's SSH key, end to end on the local backend: an account has its key from sign-up, and
@@ -82,21 +82,36 @@ describe("signing", () => {
     const { publicKey } = await client.query(api.ssh.publicKey, { sessionToken });
     const commit = text("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Jive <a@jive.sh> 1793522489 +0000\n\nsigned on the server\n");
 
-    const signature = await sign(sessionToken, await gitSignedData(commit));
+    const signature = await sign(sessionToken, await sshSignedData({ namespace: "git", message: commit }));
 
-    const verified = await verifyGitSignature({ directory: SCRATCH_DIR, publicKey, signature, message: commit });
+    const verified = await verifySshSignature({ namespace: "git", directory: SCRATCH_DIR, publicKey, signature, message: commit });
     expect(verified.exitCode, verified.output).toBe(0);
     expect(verified.output).toContain('Good "git" signature for alex@jive.sh');
 
-    const tampered = await verifyGitSignature({ directory: SCRATCH_DIR, publicKey, signature, message: text("another commit") });
+    const tampered = await verifySshSignature({ namespace: "git", directory: SCRATCH_DIR, publicKey, signature, message: text("another commit") });
     expect(tampered.exitCode).not.toBe(0);
   }, TIMEOUT);
 
-  test("signs an SSH authentication blob, verifiable with the account's public key", async () => {
+  test("legacy clients sign files without a repository or membership until direct signing migrates", async () => {
+    const sessionToken = await signedIn();
+    expect(await client.query(api.organizations.list, { sessionToken })).toEqual([]);
+    const { publicKey } = await client.query(api.ssh.publicKey, { sessionToken });
+    const message = text("release archive");
+    const data = await sshSignedData({ namespace: "file", message });
+    const signature = await sign(sessionToken, data);
+    const input = { directory: SCRATCH_DIR, publicKey, message, signature };
+    const verified = await verifySshSignature({ ...input, namespace: "file" });
+    expect(verified.exitCode, verified.output).toBe(0);
+    expect((await verifySshSignature({ ...input, namespace: "git" })).exitCode).not.toBe(0);
+    await client.mutation(api.sessions.signOut, { sessionToken });
+    expect(await refusal(sign(sessionToken, data))).toContain("no live session");
+  }, TIMEOUT);
+
+  test.each([{ user: "git" }, { user: "operator" }])("legacy SSH authenticates $user without repository context", async ({ user }) => {
     const sessionToken = await signedIn();
     const { publicKey } = await client.query(api.ssh.publicKey, { sessionToken });
     // RFC 4252 §7's signed data: session id, SSH_MSG_USERAUTH_REQUEST, user, service, "publickey", TRUE, algorithm, key.
-    const blob = concat(sshString(crypto.getRandomValues(new Uint8Array(32))), Uint8Array.from([50]), sshString(text("git")),
+    const blob = concat(sshString(crypto.getRandomValues(new Uint8Array(32))), Uint8Array.from([50]), sshString(text(user)),
       sshString(text("ssh-connection")), sshString(text("publickey")), Uint8Array.from([1]), sshString(text("ssh-ed25519")), sshString(keyBlobOf(publicKey)));
     const signature = await sign(sessionToken, blob);
 

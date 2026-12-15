@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 /**
- * A git commit signature built the way `ssh-keygen -Y sign` builds one over an SSH agent (PROTOCOL.sshsig), and
+ * A signature built the way `ssh-keygen -Y sign` builds one over an SSH agent (PROTOCOL.sshsig), and
  * checked by the real `ssh-keygen -Y verify`, so a test proves `ssh:sign` answers exactly what an agent must.
  */
 
@@ -20,18 +20,19 @@ export const concat = (...parts: ReadonlyArray<Uint8Array>) => Uint8Array.from(p
 /** The key blob in an OpenSSH public key line. */
 export const keyBlobOf = (publicKey: string) => new Uint8Array(Buffer.from(publicKey.split(" ")[1]!, "base64"));
 
-const NAMESPACE = text("git");
-
-/** What `ssh-keygen -Y sign -n git` asks the agent to sign for `message`. */
-export async function gitSignedData(message: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
+/** What `ssh-keygen -Y sign` asks the agent to sign for this namespace and message. */
+export async function sshSignedData({ message, namespace }: {
+  readonly message: Uint8Array<ArrayBuffer>;
+  readonly namespace: string;
+}): Promise<Uint8Array> {
   const messageHash = new Uint8Array(await crypto.subtle.digest("SHA-512", message));
-  return concat(text("SSHSIG"), sshString(NAMESPACE), sshString(new Uint8Array()), sshString(text("sha512")), sshString(messageHash));
+  return concat(text("SSHSIG"), sshString(text(namespace)), sshString(new Uint8Array()), sshString(text("sha512")), sshString(messageHash));
 }
 
 /** The agent's answer wrapped in the armored signature `ssh-keygen -Y sign` writes. */
-function armoredGitSignature(input: { readonly publicKey: string; readonly signature: Uint8Array }): string {
+function armoredSignature(input: { readonly publicKey: string; readonly signature: Uint8Array; readonly namespace: string }): string {
   const armored = concat(
-    text("SSHSIG"), Uint8Array.from([0, 0, 0, 1]), sshString(keyBlobOf(input.publicKey)), sshString(NAMESPACE),
+    text("SSHSIG"), Uint8Array.from([0, 0, 0, 1]), sshString(keyBlobOf(input.publicKey)), sshString(text(input.namespace)),
     sshString(new Uint8Array()), sshString(text("sha512")), sshString(input.signature),
   );
   const lines = Buffer.from(armored).toString("base64").match(/.{1,70}/g)!;
@@ -50,19 +51,20 @@ export async function runInDirectory(input: { readonly directory: string; readon
 
 /**
  * Writes the signature and an allowed-signers file for `publicKey` into `directory`, then runs `ssh-keygen -Y verify`
- * over `message` as git does. A pass prints `Good "git" signature for alex@jive.sh`.
+ * over `message` in the requested namespace.
  */
-export async function verifyGitSignature(input: {
+export async function verifySshSignature(input: {
+  readonly namespace: string;
   readonly directory: string;
   readonly publicKey: string;
   readonly signature: Uint8Array;
   readonly message: Uint8Array;
 }) {
-  writeFileSync(resolve(input.directory, "commit.sig"), armoredGitSignature(input));
+  writeFileSync(resolve(input.directory, "message.sig"), armoredSignature(input));
   writeFileSync(resolve(input.directory, "allowed_signers"), `alex@jive.sh ${input.publicKey.split(" ").slice(0, 2).join(" ")}\n`);
   return await runInDirectory({
     directory: input.directory,
-    command: ["ssh-keygen", "-Y", "verify", "-f", "allowed_signers", "-I", "alex@jive.sh", "-n", "git", "-s", "commit.sig"],
+    command: ["ssh-keygen", "-Y", "verify", "-f", "allowed_signers", "-I", "alex@jive.sh", "-n", input.namespace, "-s", "message.sig"],
     stdin: input.message,
   });
 }
