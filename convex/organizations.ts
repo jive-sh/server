@@ -23,6 +23,8 @@ import { workerGrantAuthority } from "./model/workerGrants";
 import { parseConnectionKey } from "./model/sealing";
 import { signWorkerToken } from "./model/workerSigningKey";
 import { signOrganizationAccessToken } from "./model/organizationAccessToken";
+import { accessBinding, accessCredentialHash, confirmedMember, issuedAccess, managedForMembership, stillCurrent } from "./model/organizationAccess";
+import { mintSecret, sha256Hex } from "./model/tokens";
 import { workflowCatalog as workflowCatalogAnswer } from "./model/workflowCatalog";
 import { ORGANIZATION_REQUIRED_RESOURCES, requiredResourceNamed, SERVER_DEPLOYING_RESOURCES, verifiedRepository, verifyRequiredRepository } from "./model/requiredResources";
 
@@ -88,24 +90,28 @@ const accessTokenAuthorityAnswer = v.object({
   role: v.union(v.literal("owner"), v.literal("member")), sessionExpiresAt: v.number(),
   device: v.optional(v.object({ id: v.id("linkedDevices"), name: v.string(), publicKey: v.string() })),
   workerDeployment: v.optional(v.string()),
+  binding: v.optional(accessBinding),
 });
 
 /** The caller's live session and their membership in the organization now; refuses as `memberOf` does. */
 export const accessTokenAuthority = internalQuery({
-  args: accessTokenArgs,
+  args: { ...accessTokenArgs, forIssuance: v.optional(v.literal(true)) },
   returns: accessTokenAuthorityAnswer,
-  handler: async (ctx, { sessionToken, organization: name, deviceBound }) => {
+  handler: async (ctx, { sessionToken, organization: name, deviceBound, forIssuance }) => {
     const session = await resolveSession(ctx.db, sessionToken);
     if (session === null) throw new ConvexError(NOT_SIGNED_IN);
-    const { account, organization, role } = await memberOf(ctx.db, { session, name });
+    const { account, organization, role, membershipId } = await memberOf(ctx.db, { session, name });
     const membership = { organizationId: organization._id, account: account._id, role, sessionExpiresAt: session.expiresAt };
-    if (!deviceBound) return membership;
+    const deployment = organization.convexServer;
+    if (!deviceBound) {
+      if (!forIssuance || !managedForMembership(name, deployment)) return membership;
+      return { ...membership, binding: { sessionId: session._id, membershipId, deployment: deployment.url, team: deployment.team } };
+    }
     const device = session.deviceId === undefined ? null : await ctx.db.get(session.deviceId);
     if (device === null || device.kind !== "computer" || device.accountId !== account._id || !device.publicKey ||
       (device.signedOutAt !== undefined && device.signedOutAt >= session.createdAt)) {
       throw new ConvexError("This session has no active linked computer key.");
     }
-    const deployment = organization.convexServer;
     if (deployment?.hosting !== "managed" || !/^https:\/\/[a-z0-9-]+\.convex\.cloud$/.test(deployment.url)) {
       throw new ConvexError("This organization has no managed worker deployment.");
     }
@@ -127,23 +133,85 @@ export const accessToken = action({
   returns: v.object({ token: v.string(), expiresAt: v.number(), workerDeployment: v.optional(v.string()) }),
   handler: async (ctx, input): Promise<{ token: string; expiresAt: number; workerDeployment?: string }> => {
     const unavailable = () => new ConvexError("This organization's server can't be reached with Jive yet.");
-    const authority: Infer<typeof accessTokenAuthorityAnswer> = await ctx.runQuery(internal.organizations.accessTokenAuthority, input);
+    const request = { ...input, forIssuance: true as const };
+    const authority: Infer<typeof accessTokenAuthorityAnswer> = await ctx.runQuery(internal.organizations.accessTokenAuthority, request);
     const signingKey = await ctx.runAction(components.accountKeys.accessTokenSigningKey.ensure, {}).catch(() => null);
     if (signingKey === null) throw unavailable();
+    const { binding, organizationId, account, role } = authority;
+    const memberCheck = binding && { organizationId, deployment: binding.deployment, membershipCheck: mintSecret("") };
     const result = await Effect.runPromise(Effect.result(Effect.gen(function* () {
       const sealingKey = yield* parseConnectionKey(process.env.CONNECTION_KEY);
-      return yield* signOrganizationAccessToken({ ...authority, signingKey, sealingKey, organization: input.organization, now: Date.now() });
+      return yield* signOrganizationAccessToken({ ...authority, memberCheck, signingKey, sealingKey, organization: input.organization, now: Date.now() });
     })));
     if (result._tag === "Failure") throw unavailable();
-    const latest: Infer<typeof accessTokenAuthorityAnswer> = await ctx.runQuery(internal.organizations.accessTokenAuthority, input);
+    if (binding && memberCheck) {
+      const recorded = await ctx.runMutation(internal.organizations.recordAccess, {
+        ...binding, organizationId, account, role, organization: input.organization, expiresAt: result.success.expiresAt,
+        checkHash: await sha256Hex(memberCheck.membershipCheck),
+        credentialHash: await accessCredentialHash({ tokenHash: await sha256Hex(input.sessionToken), key: signingKey }),
+      }).catch(() => false);
+      if (!recorded) throw unavailable();
+      return result.success;
+    }
+    const latest: Infer<typeof accessTokenAuthorityAnswer> = await ctx.runQuery(internal.organizations.accessTokenAuthority, request);
     const latestKey = await ctx.runQuery(components.accountKeys.accessTokenSigningKey.active, {});
-    if (latest.account !== authority.account || latest.organizationId !== authority.organizationId || latest.role !== authority.role
+    if (latest.binding || latest.account !== authority.account || latest.organizationId !== authority.organizationId || latest.role !== authority.role
       || result.success.expiresAt > latest.sessionExpiresAt
       || latest.device?.id !== authority.device?.id || latest.device?.name !== authority.device?.name
       || latest.device?.publicKey !== authority.device?.publicKey
       || latest.workerDeployment !== authority.workerDeployment
       || latestKey?.keyId !== signingKey.keyId || latestKey.sealed !== signingKey.sealed) throw unavailable();
     return { ...result.success, ...(authority.workerDeployment === undefined ? {} : { workerDeployment: authority.workerDeployment }) };
+  },
+});
+
+const accessByHash = (input: { db: DatabaseReader; checkHash: string }) =>
+  input.db.query("organizationAccessChecks").withIndex("by_check_hash", (q) => q.eq("checkHash", input.checkHash)).unique();
+
+export const recordAccess = internalMutation({
+  args: issuedAccess.fields,
+  returns: v.boolean(),
+  handler: async (ctx, issued) => {
+    if (!await stillCurrent({ ctx, issued }) || await accessByHash({ db: ctx.db, checkHash: issued.checkHash })) return false;
+    const accessId = await ctx.db.insert("organizationAccessChecks", issued);
+    await ctx.scheduler.runAt(issued.expiresAt, internal.organizations.expireAccess, { accessId });
+    return true;
+  },
+});
+
+/** Confirm only facts from the person's verified JWT. The organization supplies a fresh challenge on each call. */
+export const currentMember = mutation({
+  args: { ...confirmedMember.fields, membershipCheck: v.string() },
+  returns: v.union(v.null(), confirmedMember),
+  handler: async (ctx, { membershipCheck, ...claim }) => {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(membershipCheck) ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(claim.nonce)) return null;
+    const issued = await accessByHash({ db: ctx.db, checkHash: await sha256Hex(membershipCheck) });
+    if (!issued || issued.account !== claim.account || issued.role !== claim.role ||
+        issued.organizationId !== claim.organizationId || issued.organization !== claim.organization ||
+        issued.deployment !== claim.deployment || issued.expiresAt !== claim.expiresAt) return null;
+    const used = await ctx.db.query("organizationAccessNonces").withIndex("by_access_and_nonce", (q) =>
+      q.eq("accessId", issued._id).eq("nonce", claim.nonce)).first();
+    if (used || !await stillCurrent({ ctx, issued })) return null;
+    await ctx.db.insert("organizationAccessNonces", { accessId: issued._id, nonce: claim.nonce });
+    return claim;
+  },
+});
+
+const NONCE_CLEANUP_BATCH = 512;
+
+export const expireAccess = internalMutation({
+  args: { accessId: v.id("organizationAccessChecks") },
+  returns: v.null(),
+  handler: async (ctx, { accessId }) => {
+    const issued = await ctx.db.get(accessId);
+    if (!issued || issued.expiresAt > Date.now()) return null;
+    const page = await ctx.db.query("organizationAccessNonces")
+      .withIndex("by_access_and_nonce", (q) => q.eq("accessId", accessId)).take(NONCE_CLEANUP_BATCH);
+    for (const row of page) await ctx.db.delete(row._id);
+    if (page.length === NONCE_CLEANUP_BATCH) await ctx.scheduler.runAfter(0, internal.organizations.expireAccess, { accessId });
+    else await ctx.db.delete(accessId);
+    return null;
   },
 });
 

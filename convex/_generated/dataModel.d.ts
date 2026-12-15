@@ -515,6 +515,60 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
+  organizationAccessChecks: {
+    document: {
+      account: Id<"accounts">;
+      checkHash: string;
+      credentialHash: string;
+      deployment: string;
+      expiresAt: number;
+      membershipId: Id<"organizationMemberships">;
+      organization: string;
+      organizationId: Id<"organizations">;
+      role: "owner" | "member";
+      sessionId: Id<"sessions">;
+      team: number;
+      _id: Id<"organizationAccessChecks">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "account"
+      | "checkHash"
+      | "credentialHash"
+      | "deployment"
+      | "expiresAt"
+      | "membershipId"
+      | "organization"
+      | "organizationId"
+      | "role"
+      | "sessionId"
+      | "team";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_check_hash: ["checkHash", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
+  organizationAccessNonces: {
+    document: {
+      accessId: Id<"organizationAccessChecks">;
+      nonce: string;
+      _id: Id<"organizationAccessNonces">;
+      _creationTime: number;
+    };
+    fieldPaths: "_creationTime" | "_id" | "accessId" | "nonce";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_access_and_nonce: ["accessId", "nonce", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
   organizationCreations: {
     document: {
       accountId: Id<"accounts">;
