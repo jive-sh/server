@@ -209,6 +209,16 @@ joins it yet.
 `organizations:list` returns only the organizations the account is a member of, with their registered repositories and
 `convexServer` (`{ hosting, url }`) when present. `organizations:convexServerUrl({ name, sessionToken })` reads a member's
 recorded server address, or null. Without a live session or membership it returns null, just as for a missing name.
+
+`organizations:registeredRepositoryOwners({ sessionToken, repositories })` filters that directory against GitHub
+observations. Each observation has the lowercase `id` (`owner/name`), `owner`, `name`, and the decimal GitHub IDs
+`immutableId` and `ownerImmutableId`. Both IDs and the case-insensitive name must match the same registration.
+The query checks current membership and returns only matching organization names and their `codeRepositories`
+(`owner` and `name`). Conflicting observations fail the batch. An empty result means no matching registration
+in the caller's organizations. A repository awaiting its first pipeline registration can still be absent.
+This read never registers a repository, assigns a deployment or authorizes Git access. A caller can supply
+arbitrary filters, so a signer must independently verify the current repository, membership and grant.
+
 CI build planning calls `organizationBuildPlan:authenticatedUrl({ name })` with an Actions ID token passed through
 `ConvexHttpClient.setAuth`, audience `https://api.jive.sh`, never as a function argument. Convex verifies the JWT;
 the query allows only the shared pipeline on main after push or workflow_dispatch, resolves both immutable repository
@@ -767,6 +777,8 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   its limits, the backfill, names and trust, remote approval, the keychain, what no answer holds, and a second account
   refused everywhere.
 - `test/organizations.test.ts`: an account with no memberships reads no organizations; a dead session is refused.
+- `test/registered-repository-owners.test.ts` covers membership changes, conflicting GitHub observations,
+  transfers, reused names and session revocation. It checks that a lookup leaves registrations and sessions unchanged.
 - `test/organization-access-token.test.ts`: organization access tokens on the local backend, verified by a second local
   backend (`test/support/organizationServer/`) with the `customJwt` provider above: a member's and an owner's token and
   the identity the organization's server reads from it, the role as it is when signed, refusal of a removed member, a

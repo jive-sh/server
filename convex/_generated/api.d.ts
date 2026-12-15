@@ -1025,6 +1025,24 @@ export declare const api: {
         name: string;
       }>
     >;
+    registeredRepositoryOwners: FunctionReference<
+      "query",
+      "public",
+      {
+        repositories: Array<{
+          id: string;
+          immutableId: string;
+          name: string;
+          owner: string;
+          ownerImmutableId: string;
+        }>;
+        sessionToken: string;
+      },
+      Array<{
+        codeRepositories: Array<{ name: string; owner: string }>;
+        name: string;
+      }>
+    >;
     remove: FunctionReference<
       "mutation",
       "public",

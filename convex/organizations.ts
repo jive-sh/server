@@ -1,6 +1,7 @@
 import { ConvexError, v, type Infer } from "convex/values";
 import { Effect, Option } from "effect";
 import { makeFunctionReference } from "convex/server";
+import { gitHost } from "jive-abstract-resource-provider-git-host";
 import { api, components, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type DatabaseReader } from "./_generated/server";
@@ -172,6 +173,59 @@ export const list = query({
         ...(organization.convexServer === undefined ? {} : { convexServer: publicConvexServerOf(organization.convexServer) }),
       };
     }));
+  },
+});
+
+const githubId = /^[1-9][0-9]{0,15}$/;
+
+/**
+ * The subset of the member directory registered under both GitHub IDs and the supplied name.
+ * The supplied host observations are filters only. They prove neither ownership nor permission to sign.
+ * Never join a repository to an organization here, including on a match of the GitHub owner alone.
+ */
+export const registeredRepositoryOwners = query({
+  args: { sessionToken: v.string(), repositories: v.array(verifiedRepository) },
+  returns: v.array(v.object({
+    name: v.string(),
+    codeRepositories: v.array(v.object({ owner: v.string(), name: v.string() })),
+  })),
+  handler: async (ctx, { sessionToken, repositories }) => {
+    const account = await accountOfSession(ctx.db, sessionToken);
+    if (account === null) throw new ConvexError(NOT_SIGNED_IN);
+    const byName = new Map<string, Infer<typeof verifiedRepository>>();
+    const byId = new Map<string, string>();
+    for (const repository of repositories) {
+      const { id, immutableId, ownerImmutableId, owner, name } = repository;
+      const parsed = gitHost.resourceTypes.repository.id.ofParts({ organization: owner, name });
+      if (parsed?.id !== id || !githubId.test(immutableId) || !githubId.test(ownerImmutableId)) {
+        throw new ConvexError("Invalid GitHub repository identity.");
+      }
+      const previous = byName.get(id);
+      if ((previous && (previous.immutableId !== immutableId || previous.ownerImmutableId !== ownerImmutableId))
+        || (byId.has(immutableId) && byId.get(immutableId) !== id)) {
+        throw new ConvexError("The request contains conflicting GitHub repository identities.");
+      }
+      byName.set(id, repository);
+      byId.set(immutableId, id);
+    }
+    if (byName.size === 0) return [];
+
+    const organizations = await organizationsForMember(ctx.db, account._id);
+    if (organizations.length === 0) return [];
+    const registered = new Map<Id<"organizations">, Map<string, { owner: string; name: string }>>();
+    for (const organization of organizations) registered.set(organization._id, new Map());
+    const matches = await Promise.all([...byName.values()].map(({ immutableId, ownerImmutableId }) =>
+      ctx.db.query("codeRepositories").withIndex("by_github_ids", (q) =>
+        q.eq("repositoryId", immutableId).eq("repositoryOwnerId", ownerImmutableId)).collect()));
+    for (const { organizationId, owner, name, repositoryId } of matches.flat()) {
+      if (byId.get(repositoryId) === `${owner}/${name}`.toLowerCase()) {
+        registered.get(organizationId)?.set(repositoryId, { owner, name });
+      }
+    }
+    return organizations.flatMap(({ _id, name }) => {
+      const rows = registered.get(_id);
+      return rows?.size ? [{ name, codeRepositories: [...rows.values()] }] : [];
+    });
   },
 });
 
