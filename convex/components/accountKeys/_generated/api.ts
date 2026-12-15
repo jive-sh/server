@@ -151,45 +151,6 @@ export const api: {
       { signature: ArrayBuffer }
     >;
   };
-  ssh: {
-    createKey: FunctionReference<
-      "action",
-      "public",
-      { accountId: string },
-      { publicKey: string }
-    >;
-    importExisting: FunctionReference<
-      "mutation",
-      "public",
-      {
-        accountId: string;
-        createdAt: number;
-        keyVersion: number;
-        publicKey: string;
-        sealedPrivateKey: string;
-      },
-      "copied" | "alreadyPresent"
-    >;
-    publicKey: FunctionReference<
-      "query",
-      "public",
-      { accountId: string },
-      null | { publicKey: string }
-    >;
-    sealed: FunctionReference<
-      "query",
-      "public",
-      { accountId: string },
-      null | { keyVersion: number; sealedPrivateKey: string }
-    >;
-    setKeyComments: FunctionReference<"mutation", "public", {}, number>;
-    sign: FunctionReference<
-      "action",
-      "public",
-      { accountId: string; data: ArrayBuffer },
-      { signature: ArrayBuffer }
-    >;
-  };
   workerSigningKeys: {
     active: FunctionReference<
       "query",
@@ -336,31 +297,6 @@ export const internal: {
         sealedPrivateKey: string;
       },
       { credentialId: string; passkeyId: string; publicKeySpki: string }
-    >;
-  };
-  ssh: {
-    publicKeyForAccount: FunctionReference<
-      "query",
-      "internal",
-      { accountId: string },
-      null | string
-    >;
-    sealedForAccount: FunctionReference<
-      "query",
-      "internal",
-      { accountId: string },
-      null | { keyVersion: number; sealedPrivateKey: string }
-    >;
-    storeKey: FunctionReference<
-      "mutation",
-      "internal",
-      {
-        accountId: string;
-        keyVersion: number;
-        publicKey: string;
-        sealedPrivateKey: string;
-      },
-      string
     >;
   };
 } = anyApi as any;

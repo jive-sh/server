@@ -173,56 +173,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
     };
-    ssh: {
-      createKey: FunctionReference<
-        "action",
-        "internal",
-        { accountId: string },
-        { publicKey: string },
-        Name
-      >;
-      importExisting: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          accountId: string;
-          createdAt: number;
-          keyVersion: number;
-          publicKey: string;
-          sealedPrivateKey: string;
-        },
-        "copied" | "alreadyPresent",
-        Name
-      >;
-      publicKey: FunctionReference<
-        "query",
-        "internal",
-        { accountId: string },
-        null | { publicKey: string },
-        Name
-      >;
-      sealed: FunctionReference<
-        "query",
-        "internal",
-        { accountId: string },
-        null | { keyVersion: number; sealedPrivateKey: string },
-        Name
-      >;
-      setKeyComments: FunctionReference<
-        "mutation",
-        "internal",
-        {},
-        number,
-        Name
-      >;
-      sign: FunctionReference<
-        "action",
-        "internal",
-        { accountId: string; data: ArrayBuffer },
-        { signature: ArrayBuffer },
-        Name
-      >;
-    };
     workerSigningKeys: {
       active: FunctionReference<
         "query",

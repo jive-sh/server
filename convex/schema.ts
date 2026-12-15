@@ -138,6 +138,7 @@ export default defineSchema({
   accounts: defineTable({
     username: v.string(),
     chosenUsername: v.optional(v.string()),
+    // Retired. Keep both optional validators until separately approved cleanup leaves no stored values.
     gitUsername: v.optional(v.string()),
     gitEmail: v.optional(v.string()),
     preferences: v.optional(accountPreferences),

@@ -6,8 +6,8 @@ import { phoneCheckInsSummary } from "./linkedDevices";
 import { REGISTRATIONS } from "./model/registrations";
 
 /**
- * Run by the deploy after the push (`backend-convex.afterDeploy`), with the commit and the environment the hook
- * passes: gives every account without an SSH key one (`ssh:afterDeploy`) and every session, machine and phone from before linked devices a row (`linkedDevices:backfill`), then registers `REGISTRATIONS`, storing each
+ * The legacy bootstrap hook backfills linked devices for old sessions, machines and phones.
+ * It registers `REGISTRATIONS`, storing each
  * organization's npm connection from the deployment variable its registration names, and checking each registered
  * organization's existing Convex server without allocating a replacement, and binding
  * it to the repository its registration names, and recording the owner of each one that has none
@@ -15,10 +15,9 @@ import { REGISTRATIONS } from "./model/registrations";
  */
 export const afterDeploy = internalAction({
   args: { sourceCommitSha: v.string(), environment: v.string() },
-  returns: v.object({ accounts: v.number(), created: v.number(), repositories: v.number(), npmConnections: v.number(), convexServers: v.number(), ownersRecorded: v.number(), devices: v.object({ sessions: v.number(), machines: v.number(), approvalDevices: v.number() }), phoneCheckIns: phoneCheckInsSummary, memberships: v.object({ organizations: v.number(), withoutOwner: v.number(), registeredWithOwner: v.number() }) }),
-  handler: async (ctx, args) => {
+  returns: v.object({ repositories: v.number(), npmConnections: v.number(), convexServers: v.number(), ownersRecorded: v.number(), devices: v.object({ sessions: v.number(), machines: v.number(), approvalDevices: v.number() }), phoneCheckIns: phoneCheckInsSummary, memberships: v.object({ organizations: v.number(), withoutOwner: v.number(), registeredWithOwner: v.number() }) }),
+  handler: async (ctx) => {
     await ctx.runMutation(internal.organizations.initializeMemberships, {});
-    const keys = await ctx.runAction(internal.ssh.afterDeploy, args);
     const devices = await ctx.runMutation(internal.linkedDevices.backfill, {});
     const phoneCheckIns = await ctx.runQuery(internal.linkedDevices.phoneCheckIns, {});
     let repositories = 0;
@@ -57,6 +56,6 @@ export const afterDeploy = internalAction({
       }
     }
     const memberships = await ctx.runQuery(internal.organizations.membershipCounts, {});
-    return { ...keys, repositories, npmConnections, convexServers, ownersRecorded, devices, phoneCheckIns, memberships };
+    return { repositories, npmConnections, convexServers, ownersRecorded, devices, phoneCheckIns, memberships };
   },
 });

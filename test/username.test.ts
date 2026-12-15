@@ -32,7 +32,7 @@ const set = async (sessionToken: string, username: string) =>
   await client.mutation(api.accounts.setUsername, { sessionToken, username }).then(({ username: now }) => now, (error: unknown) => error instanceof ConvexError ? String(error.data) : String(error));
 const shown = async (sessionToken: string) => (await client.query(api.accounts.me, { sessionToken }))?.username;
 
-test("is what the account is shown as everywhere once set, and changes neither its SSH key, its passkeys nor its sign-up name", async () => {
+test("is what the account is shown as everywhere once set, and changes neither its passkeys nor its sign-up name", async () => {
   const account = await newAccount();
   expect(await shown(account.sessionToken)).toBe(account.username);
   const before = await client.query(api.keychain.list, { sessionToken: account.sessionToken });

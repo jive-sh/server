@@ -1,6 +1,6 @@
 import type { AuthenticationResponseJSON } from "@simplewebauthn/server";
 import { ConvexError, v } from "convex/values";
-import { components, internal } from "./_generated/api";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type DatabaseReader } from "./_generated/server";
 import { allowedOrigins } from "./model/androidApps";
@@ -292,11 +292,10 @@ export const detachPasskey = internalMutation({
   },
 });
 
-/** The account's SSH public key and passkeys, the oldest first. A query, so asking does not extend the session. */
+/** Reading passkeys leaves the session expiry unchanged. */
 export const list = query({
   args: { sessionToken: v.string() },
   returns: v.object({
-    sshPublicKey: v.string(),
     passkeys: v.array(v.object({
       passkeyId: v.string(),
       /** Absent until the person names it. */
@@ -311,11 +310,8 @@ export const list = query({
   handler: async (ctx, { sessionToken }) => {
     const session = await resolveSession(ctx.db, sessionToken);
     if (session === null) throw new ConvexError(NOT_SIGNED_IN);
-    const key = await ctx.runQuery(components.accountKeys.ssh.publicKey, { accountId: session.accountId });
-    if (key === null) throw new Error(`account ${session.accountId} has no SSH key; the next deploy creates it`);
     const passkeys = await ctx.db.query("passkeys").withIndex("by_account", (q) => q.eq("accountId", session.accountId)).collect();
     return {
-      sshPublicKey: key.publicKey,
       passkeys: passkeys.sort((a, b) => a.createdAt - b.createdAt).map((passkey) => ({
         passkeyId: passkey._id as string,
         ...(passkey.name === undefined ? {} : { name: passkey.name }),

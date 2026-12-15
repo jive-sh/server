@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
-import type { Doc } from "./_generated/dataModel";
 import { mutation, query } from "./_generated/server";
 import { accountPreferenceFields, accountPreferences } from "./model/accountPreferences";
+import { accountOfSession } from "./model/organizationOwner";
 import { NOT_SIGNED_IN, resolveAndExtendSession, resolveSession } from "./model/sessions";
 import { setUsername as storeUsername, usernameOf } from "./model/usernames";
 
@@ -45,59 +45,33 @@ export const setUsername = mutation({
   },
 });
 
-const gitIdentityValue = v.object({
+// Keep the installed clients' wire format until they no longer call either function.
+const legacyGitIdentity = v.object({
   gitUsername: v.union(v.string(), v.null()),
   gitEmail: v.union(v.string(), v.null()),
 });
 
-function identityOf({ gitUsername, gitEmail }: Pick<Doc<"accounts">, "gitUsername" | "gitEmail">) {
-  return { gitUsername: gitUsername ?? null, gitEmail: gitEmail ?? null };
-}
-
-/** The Git commit identity of the account this session opens. A read leaves the session expiry alone. */
+/** Older CLIs treat a null pair as an unset identity. Never return a retained name or email. */
 export const gitIdentity = query({
   args: { sessionToken: v.string() },
-  returns: gitIdentityValue,
+  returns: legacyGitIdentity,
   handler: async (ctx, { sessionToken }) => {
-    const session = await resolveSession(ctx.db, sessionToken);
-    const account = session === null ? null : await ctx.db.get(session.accountId);
-    if (account === null) throw new ConvexError(NOT_SIGNED_IN);
-    return identityOf(account);
+    if (await accountOfSession(ctx.db, sessionToken) === null) throw new ConvexError(NOT_SIGNED_IN);
+    return { gitUsername: null, gitEmail: null };
   },
 });
 
-const UNSAFE_GIT_IDENTITY = /[<>\p{Cc}\u2028\u2029]/u;
-const EMAIL_ADDRESS = /^[a-z0-9!#$%&'*+/=?^_{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_{|}~-]+)*@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
-
-function normalizeGitField(typed: string | null, label: string, maxLength: number): string | undefined {
-  if (typed === null) return undefined;
-  if (UNSAFE_GIT_IDENTITY.test(typed)) {
-    throw new ConvexError(label + " cannot contain angle brackets, control characters or line breaks.");
-  }
-  const value = typed.trim();
-  if (value.length > maxLength) throw new ConvexError(label + " must be at most " + maxLength + " characters.");
-  return value === "" ? undefined : value;
-}
-
-/** Updates the account's private Git commit identity. Omit a field to leave it alone. */
+/** A stale editor must not report success for a change that cannot take effect. */
 export const setGitIdentity = mutation({
   args: {
     sessionToken: v.string(),
     gitUsername: v.optional(v.union(v.string(), v.null())),
     gitEmail: v.optional(v.union(v.string(), v.null())),
   },
-  returns: gitIdentityValue,
-  handler: async (ctx, { sessionToken, gitUsername, gitEmail }) => {
-    const session = await resolveAndExtendSession(ctx.db, sessionToken);
-    const account = session === null ? null : await ctx.db.get(session.accountId);
-    if (account === null) throw new ConvexError(NOT_SIGNED_IN);
-    const name = gitUsername === undefined ? account.gitUsername : normalizeGitField(gitUsername, "Git username", 128);
-    const email = gitEmail === undefined ? account.gitEmail : normalizeGitField(gitEmail, "Git email", 254);
-    if (email !== undefined && (!EMAIL_ADDRESS.test(email) || email.indexOf("@") > 64)) {
-      throw new ConvexError("Enter a valid Git email address.");
-    }
-    await ctx.db.patch(account._id, { gitUsername: name, gitEmail: email });
-    return identityOf({ gitUsername: name, gitEmail: email });
+  returns: legacyGitIdentity,
+  handler: async (ctx, { sessionToken }) => {
+    if (await accountOfSession(ctx.db, sessionToken) === null) throw new ConvexError(NOT_SIGNED_IN);
+    throw new ConvexError("Update Jive. Git commit identity now comes from the repository's selected Git host connection.");
   },
 });
 

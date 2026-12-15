@@ -389,8 +389,8 @@ describe("a computer", () => {
     const before = await thisDevice(sessionToken);
     expect(before).toMatchObject({ kind: "unknown", signedIn: true });
     expect(before).not.toHaveProperty("name");
-    // Whoever holds its token can sign with the account's SSH key, so that says nothing of what the device is.
-    await client.action(api.ssh.sign, { sessionToken, data: new Uint8Array([1, 2, 3]).buffer });
+    // A bearer renewal alone proves nothing about the device.
+    expect(await client.mutation(api.sessions.renew, { sessionToken })).not.toBeNull();
     expect(await thisDevice(sessionToken)).toMatchObject({ kind: "unknown" });
 
     const key = await createMachineKey();
@@ -521,10 +521,10 @@ describe("a computer", () => {
     expect(await thisDevice(approving)).toMatchObject({ kind: "phone", sessionAdmin: true });
   }, TIMEOUT);
 
-  test("signing with the SSH key makes no session one that a machine's claim moves", async () => {
+  test("renewing a session does not let a machine move it on claim", async () => {
     const account = await newAccount();
     const before = (await thisDevice(account.sessionToken)).deviceId;
-    await client.action(api.ssh.sign, { sessionToken: account.sessionToken, data: new Uint8Array([1]).buffer });
+    expect(await client.mutation(api.sessions.renew, { sessionToken: account.sessionToken })).not.toBeNull();
     const key = await createMachineKey();
     const request = await openForMachine({ key, previousSessionToken: account.sessionToken });
     await signIn(account.passkey, { ...directApproval(request) });
@@ -1081,11 +1081,11 @@ describe("what is stored and handed out", () => {
 });
 
 describe("the keychain", () => {
-  test("lists the SSH key and each passkey with its name, dates and whether this device used it; renames only the account's own", async () => {
+  test("lists each passkey with its name, dates and whether this device used it; renames only the account's own", async () => {
     const account = await newAccount();
     const { sessionToken } = account;
     const listed = await client.query(api.keychain.list, { sessionToken });
-    expect(listed.sshPublicKey).toBe((await client.query(api.ssh.publicKey, { sessionToken })).publicKey);
+    expect(listed).not.toHaveProperty("sshPublicKey");
     expect(listed.passkeys).toEqual([{ passkeyId: expect.any(String) as unknown as string, addedAt: expect.any(Number) as unknown as number, lastUsedAt: expect.any(Number) as unknown as number, usedByThisDevice: true }]);
     const { options: asked } = await client.action(api.keychain.addPasskeyChallenge, { sessionToken });
     const { options } = await client.action(api.keychain.authorizeAddPasskey, { sessionToken, challenge: asked.challenge, response: await account.passkey.signIn(asked) });

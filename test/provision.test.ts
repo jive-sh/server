@@ -373,7 +373,7 @@ describe("signing a pipeline in", () => {
 
   test("a pipeline's session token opens no person's session", async () => {
     const client = new ConvexHttpClient(convexUrl);
-    const refused = await client.query(api.ssh.publicKey, { sessionToken: await signedIn({}) }).then(() => undefined, (cause: unknown) => cause);
+    const refused = await client.query(api.keychain.list, { sessionToken: await signedIn({}) }).then(() => undefined, (cause: unknown) => cause);
     expect(refused).toBeInstanceOf(ConvexError);
     expect(String((refused as ConvexError<string>).data)).toContain("no live session");
   }, TIMEOUT);
@@ -1147,15 +1147,21 @@ describe("organizations and their Convex servers", () => {
     const args = JSON.stringify({ sourceCommitSha: "a1b2c3d", environment: "latest" });
     const projectCreates = convexCloud.projectCreates;
     const deploymentCreates = convexCloud.deploymentCreates;
+    const keyCount = async () => Number(await convex(["run", "--component", "accountKeys", "--inline-query",
+      'return (await ctx.db.query("sshKeys").collect()).length']));
+    const before = await keyCount();
     const first = JSON.parse(await convex(["run", "deploys:afterDeploy", args]));
     const second = JSON.parse(await convex(["run", "deploys:afterDeploy", args]));
+    expect(await keyCount()).toBe(before);
+    expect(first).not.toHaveProperty("created");
+    expect(first).not.toHaveProperty("accounts");
     expect(first.repositories).toBe(1);
     expect(first.convexServers).toBe(0);
     expect(convexCloud.projectCreates).toBe(projectCreates);
     expect(convexCloud.deploymentCreates).toBe(deploymentCreates);
     expect(first.memberships.registeredWithOwner).toBe(2);
     expect(second).toEqual({
-      ...first, created: 0, convexServers: 0, ownersRecorded: 0,
+      ...first, convexServers: 0, ownersRecorded: 0,
       devices: { sessions: 0, machines: 0, approvalDevices: 0 },
     });
     const listed = await new ConvexHttpClient(convexUrl).query(api.organizations.list, { sessionToken: person.sessionToken });

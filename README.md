@@ -6,10 +6,9 @@ extends [`jive-abstract-backend-convex`](https://github.com/jive-sh/jive-abstrac
 push the functions and publish the generated client. Design: the Jive API v1 design doc
 (`packages/@jive-sh/jive/docs/jive_api_v1_design.md` in the chaine monorepo).
 
-So far it does three things: **people sign in** with their `jive.sh` passkey and act through sessions, which a
-browser or a program (a CLI, the Jive daemon) holds alike; it **signs with each account's SSH key**, which it holds so
-no client has to; and **`provision`**, which a pipeline's deploy job, or the person who owns the organization, calls
-with their session to make sure a resource instance (an npm package) exists before the pipeline uses it.
+People sign in with a `jive.sh` passkey and use the resulting session in a browser or program.
+A pipeline's deploy job or the person who owns an organization calls `provision` with a session to make sure
+a resource such as an npm package exists before the pipeline uses it.
 
 ## Signing in, and sessions
 
@@ -32,20 +31,19 @@ token.
 
 **A person's session lasts a day after its last use** (Alex, 2026-11-06: "Let's do session length of a day and then
 the each use you talked about extends the expiry to a day after that moment of use"). It ends a day after sign-in, and
-every mutation or action that acts with it moves its end to a day after that call: each `ssh:sign` (every commit
-signature, push and SSH login through jive's agent), `auth:addPasskeyOptions`, `auth:addPasskey`, and Keychain mutations.
+foreground use extends it for another day. This includes `sessions:renew`, `auth:addPasskeyOptions`,
+`auth:addPasskey` and Keychain mutations.
 The server checks the session before moving its expiry.
 Each successful signed-in check-in renews the account session for 24 hours. Online computers use
 their regular daemon check-in. Visible app and web clients can also call `sessions:renew` on opening, returning to
 view and while a person is reading. Background queries and notification delivery leave the expiry alone.
 Pipeline session lifetimes are independent.
 
-Queries (`ssh:publicKey`, `accounts:me`, `approvalDevices:list`) cannot write in Convex, so they check the session
+Queries (`keychain:list`, `accounts:me`, `approvalDevices:list`) cannot write in Convex, so they check the session
 without moving its end. There is no upper limit: a session used at least once a day never ends, until it is signed
 out. The end a client got at sign-in goes stale with the first use, so `accounts:me` returns the current one as
 `sessionExpiresAt`. Pipeline sessions keep their fixed hour. `test/end-to-end.test.ts` runs the rule with the
-rest of the path: passkey sign-up, the key, a program's sign-in, `ssh:publicKey`, `ssh:sign` checked by
-`ssh-keygen -Y verify`, the end moving, and an ended session refused.
+rest of the path through passkey sign-up, program sign-in, passive reads, renewal and refusal after expiry.
 
 Passkeys use relying party `jive.sh`, so a passkey made on any `*.jive.sh` page (skill-sync's included) works. Two
 kinds of origin are accepted: `https://${WEBSITE_DOMAIN}` (`convex/model/webAuthn.ts`), and an Android app's
@@ -68,8 +66,8 @@ its account and passkey.
 | `accounts:me` | query | The session's account and passkeys, and when the session ends (`sessionExpiresAt`), or null |
 | `sessions:renew` | mutation | Extend a live account session to 24 hours from foreground use. Returns `{ username, sessionExpiresAt }` or null for a signed-out session |
 | `accounts:setUsername` | mutation | Set what the account is shown as: 3 to 32 letters, digits and inner hyphens, unique ignoring case. A name an account had stays its own |
-| `accounts:gitIdentity` | query | Read the signed-in account's Git commit identity, returning gitUsername and gitEmail as strings or null |
-| `accounts:setGitIdentity` | mutation | Update either Git commit identity field. Omit a field to keep it, or set it to null or a blank string to clear it. Returns both fields |
+| `accounts:gitIdentity` | query | Compatibility only. A signed-in person always receives `{ gitUsername: null, gitEmail: null }` |
+| `accounts:setGitIdentity` | mutation | Compatibility only. A signed-in person gets an update error for every save or clear. Nothing is written |
 | `accounts:preferences` | query | Read the signed-in account's chosen appearance, theme, and tab style. Fields are absent until chosen |
 | `accounts:setPreferences` | mutation | Update the supplied appearance, theme, or tabStyle fields and return the current preferences. Omitted fields keep their previous values |
 | `packageIndex:list` | public query | List indexed npm packages with optional `kind`. Returns `{ name, kind, firstSeenAt, npmUrl }[]` in name order |
@@ -81,15 +79,32 @@ its account and passkey.
 | `POST <site>/sign-in-requests` | HTTP action | Open a sign-in request for a machine, signed with the machine's key (below) |
 | `linkedDevices:list`, `:history`, `:rename`, `:trust`, `:untrust` | queries, mutations | The account's devices and their login history (below) |
 | `linkedDevices:signOut` | mutation | End this device’s sessions, or another device’s sessions if the caller is a session admin |
-| `keychain:list`, `keychain:renamePasskey` | query, mutation | The account's SSH public key and passkeys |
+| `keychain:list`, `keychain:renamePasskey` | query, mutation | List the account's passkeys or rename one |
 | `linkedDevices:sessionAdminChallenge`, `:turnOnSessionAdmin` | action, action | Prove a passkey on this device and grant it session admin |
 | `linkedDevices:turnOffSessionAdmin`, `:forget` | mutation, mutation | Clear the role on this device or another if admin, and forget another device if admin |
 | `signInRequests:approveOptions`, `:approve` | action, action | Approve an incoming request with a fresh assertion from a session admin |
 
-Account → Profile holds the account name and Git commit identity. Account → Preferences holds appearance, theme,
+Account → Profile holds the Jive username. Account → Preferences holds appearance, theme,
 and tab style. Both preferences calls require the account's own live session. `@jive-sh/server-client` exports the supported
 choices as `APPEARANCE_CHOICES`, `LOOK_NAMES`, and `TAB_STYLES`. Clients supply their display defaults for
 preferences the account has yet to choose.
+
+**Retiring account Git settings.** Each repository gets `user.name` and `user.email` from its selected Git host
+connection. Never copy a person's old account settings to a connection or use them as a fallback.
+
+1. Release the updated app and connection-aware CLI before changing the server responses. Migrate callers that
+   depend on a populated account, including unattended checkouts. With an empty response,
+   [CLI 0.29.0](https://github.com/jive-sh/jive/blob/6a7edbdd19e04e827f8da14dd75cd2764f5526f8/src/program.ts#L576-L631)
+   uses the root's local identity or prompts and fails without either. It can print that email and copy it to
+   [previously unmanaged nested repositories](https://github.com/jive-sh/jive/blob/6a7edbdd19e04e827f8da14dd75cd2764f5526f8/src/modules/git/impl.ts#L306-L325).
+   Check old and new clients in CI, including shared pipeline sign-in and provisioning.
+2. Deploy the compatibility calls above. Both check the current personal session and account without renewing it.
+   Older apps show empty settings and may display “Failed” on save. The optional fields in `convex/schema.ts`
+   allow existing rows to remain unchanged. Neither call changes connections or permissions.
+3. Once supported clients no longer call either function, remove both handlers and regenerate the client.
+   **Data deletion requires separate approval.** Keep the validators while either field exists on any account.
+   Only after authorized cleanup and a check that both fields are absent on every row can the validators be
+   removed and the data model regenerated. Never log the values.
 
 The package index looks up unscoped public npm names every minute through the replication API's ordered
 `_all_docs` ranges. Each new name is stored with its kind and first-seen time. Subsequent scans leave existing
@@ -184,8 +199,8 @@ admin or the device itself can turn off its role. Admins approve incoming reques
 assertion. The person's own sign-in link has a separate proof that permits direct approval with a passkey on any
 device. Notifications carry the request ID only.
 
-`keychain:list` gives the account's SSH public key and its passkeys: each one's name, when it was added and last used, and
-whether it opened the caller's session; `keychain:renamePasskey` names one.
+`keychain:list` gives each passkey's name, when it was added and last used, and whether it opened the caller's
+session. `keychain:renamePasskey` names one.
 
 **Organizations.** An organization is a Convex server: the Convex app its organization package
 (`jive-abstract-organization`) deploys. `organizations:create({ sessionToken, name, convexServer })` creates one for a
@@ -320,30 +335,25 @@ and 30 comments in a rolling hour.
 vote and the total in one transaction. Authors can edit their own text. Authors and current jive-sh owners
 can remove items using `feedback:deletePost` and `feedback:deleteComment`.
 
-## Signing with the account's SSH key
+## Retiring personal SSH keys
 
-Alex (2026-11-01): "The ssh key will be saved on the account, and a ssh signing request paired with a session token
-would have jive internally load the ssh key and sign the request", and "There's just an ssh sign request. You don't
-create keys. You can fetch the public key or sign". Each account has exactly one ed25519 key, held in the
-`accountKeys` component; its private key never leaves the server, sealed under `CONNECTION_KEY`.
-- **Sign-up:** `auth:register` creates the key before it returns, so an account has it from its first session.
-  `seed:accountWithPasskey` schedules the same.
-- **Deploy:** `ssh:afterDeploy`, run by the deploy's after-deploy step `deploys:afterDeploy`, gives any account without a key one.
-- **Comment:** every key line ends with the comment `jive.sh`, naming no account. Keys made before 0.63.0 ended with
-  `<username>@jive.sh`; `afterDeploy:run` rewrites those lines (`accountKeys` `ssh:setKeyComments`), keeping the key itself.
-- **Calls:** `convex/ssh.ts` checks the session and calls the component. These two are the whole public API:
+This release removes `ssh:publicKey`, `ssh:sign` and the `sshPublicKey` field of `keychain:list`.
+Signup, passkey import and both deploy hooks leave personal SSH keys alone. The `accountKeys` component
+retains the old `sshKeys` schema and sealed records. Keep their encryption key versions available under
+the existing custody policy. No application function opens, imports, signs with or rewrites these records.
+Never copy a personal key to an organization. Data deletion requires separate approval.
 
-| Call | Kind | What it does |
-| --- | --- | --- |
-| `ssh:publicKey({ sessionToken })` | query | The account's OpenSSH public key, `{ publicKey: "ssh-ed25519 … jive.sh" }`; the comment names no account (0.63.0) |
-| `ssh:sign({ sessionToken, data })` | action | Signs `data` (bytes) and returns `signature` (bytes) in SSH's encoding, `string "ssh-ed25519" \|\| string <64-byte signature>` |
+Before deploying this release, migrate the app's Keychain display and copy action, the CLI, daemon,
+SSH wrappers and every agent client. Let pending `ssh:ensureKey` jobs finish before removing that function.
+Check that shared CI still signs in and provisions resources, and that both Git signing and transport
+work through the organization's SSH service using its one key.
 
-`sign` returns exactly what an SSH agent puts in `SSH_AGENT_SIGN_RESPONSE`, and never reads `data`, so a local agent
-holding no key forwards each sign request's data as it arrives: the SSHSIG blob `ssh-keygen -Y sign` builds for a
-git commit, or the session-bound blob of an SSH authentication. The public key goes on GitHub as both an
-authentication key and a signing key. The agent signs in once through a sign-in request (above) and calls `sign`
-with its session token; a revoked or expired session signs nothing, and each signature moves the session's end to a
-day later.
+Direct SSH and file signing must also work before cutover. Verify existing server access, remote commands,
+tunnels, GUI agent requests and file signatures outside repositories with explicit public-key selection.
+Check that `jive-ssh -G` still works without authentication. A local path selects a key. Git access gives
+no permission to log in to a server or sign an arbitrary file. Keep legacy access until separately
+authorized replacements work, including the trust configured on each destination and in allowed signers.
+Removing these functions does not update remote `authorized_keys` or any verifier's trust files.
 
 ## The organization's npm connection
 
@@ -703,7 +713,7 @@ The pipeline needs no change.
 `convex/schema.ts`: `accounts`, `passkeys`, `webAuthnChallenges`, `sessions`, `pipelineSessions`,
 `signInRequests`, `linkedDevices`, `deviceEvents`, `approvalDevices`, `organizations`, `connectionRequests`, `codeRepositories`, `resourceImplementations`. Other
 components hold the rest:
-- `accountKeys` holds SSH keys, npm connections, signing passkeys and each self-hosted Convex server's admin key.
+- `accountKeys` holds retained SSH ciphertext, npm connections, signing passkeys and each self-hosted Convex server's admin key.
 - The npm connector holds each provisioned package and its claims.
 
 Challenges, sign-in requests and pipeline sessions are deleted by a scheduled function when they expire.
@@ -723,8 +733,8 @@ implementations listed in `convex/model/registrations.ts`, idempotently, so a re
 anyone running the commands below. Today it lists `open-empires`, with `open-empires/open-empires-organization` and
 `convex-deployment`, and `jive-sh`, bound to the GitHub organization jive-sh (id 214628231), with its npm connection
 stored from the deployment variable `NPM_TOKEN` on every deploy. Each registration with `managedConvexServer` (both
-today) must have its managed server recorded already: one that has none stops the deploy, and a deploy never creates a server. The same step gives every account without an SSH key
-one (`ssh:afterDeploy`), turns each recorded owner into an owner membership (`organizations:initializeMemberships`),
+today) must have its managed server recorded already. The deploy stops if one is missing and never creates a server.
+The same step turns each recorded owner into an owner membership (`organizations:initializeMemberships`),
 records the owner of each registered organization that has none, and prints how many organizations have no owner
 membership, which no account sees, and how many registered ones have one (`organizations:membershipCounts`).
 
@@ -761,6 +771,8 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   or copied into another repository, the build job, a caller other than `pipeline.yml`, and a self-hosted runner.
 - `test/sessions.test.ts`: only `insertAccountSession` and `insertPipelineSession` insert sessions, and each is called
   only after its check.
+- `test/git-identity.test.ts` covers old clients, private stored fields, refused writes, session and account checks,
+  and changes to the Jive username and preferences while legacy values remain stored.
 - `test/connect-npm.test.ts`: the hidden prompt's line handling.
 - `test/auth.test.ts`: registration, sign-in, sign-out, an imported passkey, and a program's sign-in request, on the
   local backend through `ConvexHttpClient`, with a software passkey (`test/support/softwareAuthenticator.ts`) whose
@@ -793,14 +805,8 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
 - `test/organization-tabs.test.ts`, in Convex's in-memory test runtime: connectors, workflows and billing are refused to
   a nonmember, a removed member and a dead session; the team token goes only to a managed server of Jive's own team; and
   the projected cost. `test/provision.test.ts` reads all three on a local backend.
-- `test/ssh.test.ts`: a signed-in account's key is created once, read by `ssh-keygen -l` as ED25519, and stored
-  sealed; a git commit signature assembled from `ssh:sign` the way `ssh-keygen -Y sign` assembles one over an
-  agent passes the real `ssh-keygen -Y verify` (and fails for another commit); an SSH authentication blob's
-  signature verifies against the public key; a made-up or revoked session, and an account with no key, are refused.
-  For the organization's npm connection: no person's session reads or replaces the token; only the account that
-  created the signing passkey ensures or signs with it, and a second account gets the same `ConvexError` shape as
-  other refusals; a passkey with no recorded creator is refused to every account, its organization's owner included,
-  until the deploy records one.
+- `test/ssh.test.ts` covers absence of personal SSH provisioning and routes, retention of old sealed records
+  across deploy, and continued access to the organization's npm connection and signing passkey under its owner checks.
 - `test/platform-role.test.ts`: any signed-in account creates a self-hosted organization it owns; only an admin may
   start a managed one, and every other account gets the billing message at each step; renaming an account, or giving a
   second account the admin's sign-up name, grants nothing; a deploy records the admin as a registered
@@ -866,8 +872,6 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   GitHub connection (design doc §3, §7).
 - The third way to a session: one Jive mints for a compute provider running an agent workflow, which waits on the
   compute resource kind.
-- The local SSH agent that forwards sign requests to `ssh:sign` (the client side; ozy-cli's signing agent still
-  derives its key on the machine).
 - Provisioning its own client package through Jive. Production is the deployment `adventurous-viper-740` (project
   `jive-server`, reference `latest`), served at `https://api.jive.sh`, the custom domain the deploy registers
   (`customDomains`, canonical for the Convex client API). The pipeline reaches it with the team access token
