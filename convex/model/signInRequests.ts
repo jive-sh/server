@@ -110,9 +110,19 @@ function notificationValue(value: string | undefined, limit = 80): string {
 
 export function signInRequestNotification(request: Doc<"signInRequests"> | null, machine: Awaited<ReturnType<typeof describeMachine>> | undefined) {
   const callers = (request?.callers ?? []).map(executableCaller).filter(({ programs }) => programs.length > 0);
-  const directCallers = callers.map(({ programs }) => notificationValue(programs.at(-1)));
-  const chains = callers.filter(({ programs }) => programs.length > 1)
-    .map(({ programs }) => (callers.length === 1 ? programs.slice(0, -1) : programs).map((program) => notificationValue(program)).join(" › "));
+  const limit = 320;
+  const betweenCallers = " / ";
+  const betweenPrograms = " › ";
+  const chains = callers.map(({ programs }) => programs.join(betweenPrograms)).join(betweenCallers);
+  // If the full line won't fit, share the space between callers and shorten their ancestry first.
+  const askedBy = Array.from(chains).length <= limit ? chains : callers.map(({ programs }) => {
+    const space = Math.floor((limit - (callers.length - 1) * betweenCallers.length) / callers.length);
+    if (programs.length === 1) return notificationValue(programs[0], space);
+    const names = space - betweenPrograms.length;
+    const direct = notificationValue(programs.at(-1), names - 1);
+    const parents = notificationValue(programs.slice(0, -1).join(betweenPrograms), names - Array.from(direct).length);
+    return [parents, direct].join(betweenPrograms);
+  }).join(betweenCallers);
   const location = request?.location;
   const place = [location?.city, location?.region, location?.countryCode].filter((part) => part?.trim()).join(", ");
   const trust = machine === undefined
@@ -122,8 +132,7 @@ export function signInRequestNotification(request: Doc<"signInRequests"> | null,
   return {
     title: "Approve Sign-In?",
     body: [
-      `asked by: ${notificationValue(directCallers.join(", "), 120)}`,
-      ...(chains.length === 0 ? [] : [`${callers.length === 1 ? "parent processes" : "process chain"}: ${notificationValue(chains.join(" / "), 200)}`]),
+      `asked by: ${notificationValue(askedBy, limit)}`,
       `device: ${notificationValue(machine?.name)}${key}`,
       `trust: ${trust}`,
       `jive version: ${notificationValue(request === null ? undefined : jiveVersionOf(request))}`,

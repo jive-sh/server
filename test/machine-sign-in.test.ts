@@ -167,8 +167,7 @@ describe("a machine's sign-in request", () => {
     expect(push.data).toEqual({ kind: "signInRequest", requestId: request.requestId });
     const described = await client.query(api.signInRequests.describe, { requestId: request.requestId });
     expect(push.body.split("\n")).toEqual([
-      "asked by: jive",
-      "parent processes: launchd › agenticloud-connect",
+      "asked by: launchd › agenticloud-connect › jive",
       `device: Alex's MacBook Pro · key ${keyName}`,
       "trust: ⚠ Not trusted",
       "jive version: 0.19.0",
@@ -209,8 +208,8 @@ describe("a machine's sign-in request", () => {
     const { account } = await accountWithPhone();
     const opened = await openForMachine({ key: await createMachineKey(), previousSessionToken: account.sessionToken, programs: ["test-credential"], executableNames: ["shell\ntrust: forged", "jive"], jiveVersion: "0.19.0\nlocation: Paris", osName: "Mac\r\nlocation: Paris" });
     const { body } = await pushesOf(opened.body.request!.requestId);
-    expect(body.split("\n")).toHaveLength(8);
-    expect(body.split("\n").slice(0, 2)).toEqual(["asked by: jive", "parent processes: unknown"]);
+    expect(body.split("\n")).toHaveLength(7);
+    expect(body.split("\n")[0]).toBe("asked by: unknown › jive");
     expect(body).toContain("device: Mac location: Paris · key ");
     expect(body).toContain("jive version: 0.19.0 location: Paris");
   }, TIMEOUT);
@@ -223,6 +222,22 @@ describe("a machine's sign-in request", () => {
     expect((await client.query(api.signInRequests.describe, { requestId }))?.callers).toEqual([{ programs: [] }]);
   }, TIMEOUT);
 
+  test("the push lists each nonempty sign-in chain in order on one line", async () => {
+    const { account } = await accountWithPhone();
+    const opened = await openForMachine({
+      key: await createMachineKey(), previousSessionToken: account.sessionToken,
+      programs: [], executableNames: ["launchd", "zsh", "jive"],
+      additionalCallers: [
+        { programs: ["synthetic-secret"] },
+        { programs: [], executableNames: ["systemd", "worker"] },
+        { programs: [], executableNames: ["agent"] },
+      ],
+    });
+    const { body } = await pushesOf(opened.body.request!.requestId);
+    expect(body.split("\n")).toHaveLength(7);
+    expect(body.split("\n")[0]).toBe("asked by: launchd › zsh › jive / systemd › worker / agent");
+  }, TIMEOUT);
+
   test("a long ancestry leaves the direct callers in the preview and room for the routing data", async () => {
     const { account } = await accountWithPhone();
     const ancestors = Array<string>(7).fill("架".repeat(80));
@@ -231,8 +246,7 @@ describe("a machine's sign-in request", () => {
       programs: [], executableNames: [...ancestors, "jive"], additionalCallers: [{ programs: [], executableNames: ["synthetic-worker"] }],
     });
     const push = await pushesOf(opened.body.request!.requestId);
-    expect(push.body.split("\n")[0]).toBe("asked by: jive, synthetic-worker");
-    expect(push.body.split("\n")[1]).toEndWith("…");
+    expect(push.body.split("\n")[0]).toEndWith("… › jive / synthetic-worker");
     expect(new TextEncoder().encode(JSON.stringify(push)).length).toBeLessThan(4096);
   }, TIMEOUT);
 
