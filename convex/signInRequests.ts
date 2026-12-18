@@ -30,7 +30,7 @@ import { relyingPartyOf } from "./model/webAuthn";
  *
  * A program on a person's machine opens its request through `jive-daemon`, which signs it with the machine's key and
  * names the programs asking (`openForMachine`, reached at `POST /sign-in-requests` in `http.ts` so the server sees the
- * address it came from); the approval page and the phone show that machine, its trust label and those programs, and
+ * address it came from); the approval page and the push show the machine and programs, the page also shows trust, and
  * only that machine can claim the session. `open` without a machine stays for the Jive app and for jive 0.12 and older.
  *
  * Nothing passes through the page to the program, and the browser's session and the program's are separate.

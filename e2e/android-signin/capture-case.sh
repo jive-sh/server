@@ -20,11 +20,14 @@ if grep -Fq 'android:id/big_text' "$name-first.txt"; then
 else
   cp "$name-first.png" "$name-collapsed.png"
   cp "$name-first.xml" "$name-collapsed.xml"
+  cp "$name-first.txt" "$name-collapsed.txt"
   python3 tap-ui.py "$name-first.xml" Expand content-desc
   sleep 1
   python3 inspect-ui.py "$name-expanded" >"$name-expanded.txt"
   current="$name-expanded"
 fi
+# Android shows the first line in the collapsed notification.
+jq -r '.body | split("\n")[0]' "fixture-$name.json" | grep -Ff - <(grep '^android:id/text ' "$name-collapsed.txt")
 python3 tap-ui.py "$current.xml" 'Approve Sign-In?' text
 sleep 4
 python3 inspect-ui.py "$name-landing" >"$name-landing.txt"

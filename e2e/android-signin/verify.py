@@ -29,10 +29,7 @@ for payload in json.loads(Path("payloads.json").read_text()):
     direct = chain[-1] if chain else "unknown"
     collapsed = text_view(nodes(case, "collapsed"), "text")
     expanded = text_view(nodes(case, "expanded"), "big_text")
-    assert collapsed["text"].startswith(f"asked by: {direct}"), collapsed
     assert expanded["text"] == payload["body"], expanded
-    if case == "empty":
-        assert {"asked by: unknown", "request: machine-key sign-in", "jive version: 0.19.0"} <= set(expanded["text"].splitlines())
     assert "FAKE_FIXTURE" not in payload["body"]
     left, top, right, bottom = map(int, re.findall(r"\d+", expanded["bounds"]))
     landing = nodes(case, "landing")

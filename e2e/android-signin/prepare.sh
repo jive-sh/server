@@ -3,7 +3,7 @@ set -euo pipefail
 src="$PWD/e2e/android-signin"
 bun install --frozen-lockfile
 git init -q cli
-git -C cli fetch -q --depth=1 https://github.com/jive-sh/jive.git 5e48317906b063cf23f23dfc0b1795958edf6530
+git -C cli fetch -q --depth=1 https://github.com/jive-sh/jive.git e2b948e89c1860a564289df01b91951da15db11d
 git -C cli checkout -q --detach FETCH_HEAD
 cd cli
 bun install --frozen-lockfile
