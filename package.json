@@ -6,12 +6,12 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "jive:cicd:get-config": "jive-backend-convex cicd get-config",
-    "jive:cicd:build": "jive-backend-convex cicd build",
+    "jive:cicd:get-config": "python3 ci/convex-hook.py get-config",
+    "jive:cicd:build": "python3 ci/convex-hook.py build",
     "jive:cicd:audit": "tsc --noEmit -p tsconfig.json && bun test && git diff --exit-code convex/_generated",
-    "jive:cicd:deploy:plan": "jive-backend-convex cicd deploy-plan",
+    "jive:cicd:deploy:plan": "python3 ci/convex-hook.py deploy-plan",
     "jive:cicd:upload-artifacts": "jive-backend-convex cicd upload-artifacts",
-    "jive:cicd:deploy": "bun node_modules/jive-abstract-backend-convex/src/entrypoints/jive-backend-convex.ts cicd deploy",
+    "jive:cicd:deploy": "python3 ci/convex-hook.py deploy && if [ \"$JIVE_DEPLOY_ENVIRONMENT\" = Preview ]; then bash ci/check-preview-publication.sh; fi",
     "dev": "jive-backend-convex dev",
     "connect-npm": "bun scripts/connect-npm/main.ts"
   },
@@ -66,6 +66,7 @@
       "runsOn": "ubuntu-latest",
       "requiredSecrets": [
         "CONVEX_DEPLOY_KEY",
+        "JIVE_PREVIEW_TEAM_TOKEN",
         "NPM_TOKEN"
       ]
     },
