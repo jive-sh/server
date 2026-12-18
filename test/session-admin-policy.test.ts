@@ -154,7 +154,23 @@ test("a pending request stored by an old daemon cannot expose its command labels
   const { t, requestId, accountId } = await fixture();
   await t.run(({ db }) => db.patch(requestId, { callers: [{ programs: ["fixture --password synthetic-credential"] }] }));
   const { body } = await t.query(internal.approvalDevices.pushTargets, { requestId, accountId });
-  expect(body.split("\n")[0]).toBe("asked by: unknown");
+  expect(body).toEndWith("asked by: unknown");
   expect(body).not.toContain("synthetic-credential");
   expect((await t.query(api.signInRequests.describe, { requestId }))?.callers).toEqual([{ programs: [] }]);
+});
+
+test("joining a legacy request keeps only executable names in storage, the push and the page", async () => {
+  const { t, requestId, accountId } = await fixture();
+  const claimSecret = "synthetic-claim";
+  const claimSecretHash = await sha256Hex(claimSecret);
+  await t.run(({ db }) => db.patch(requestId, { claimSecretHash, callers: [{ programs: ["synthetic-secret"] }] }));
+  const executableNames = ["zsh", "jive"];
+  expect(await t.action(api.signInRequests.addCaller, {
+    requestId, claimSecret, caller: { programs: ["legacy synthetic-token"], executableNames },
+  })).toBe("added");
+  expect(await t.run(async ({ db }) => (await db.get(requestId))?.callers)).toEqual([
+    { programs: [], executableNames: [] }, { programs: [], executableNames },
+  ]);
+  expect((await t.query(internal.approvalDevices.pushTargets, { requestId, accountId })).body).toEndWith("asked by: zsh › jive");
+  expect((await t.query(api.signInRequests.describe, { requestId }))?.callers).toEqual([{ programs: [] }, { programs: executableNames }]);
 });

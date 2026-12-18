@@ -123,22 +123,13 @@ export function signInRequestNotification(request: Doc<"signInRequests"> | null,
     const parents = notificationValue(programs.slice(0, -1).join(betweenPrograms), names - Array.from(direct).length);
     return [parents, direct].join(betweenPrograms);
   }).join(betweenCallers);
-  const location = request?.location;
-  const place = [location?.city, location?.region, location?.countryCode].filter((part) => part?.trim()).join(", ");
-  const trust = machine === undefined
-    ? request !== null && isUnidentifiedMachine(request) ? "⚠ Not trusted" : "unknown"
-    : machine.trusted ? "✓ Trusted" : "⚠ Not trusted";
-  const key = machine?.keyName === undefined ? "" : ` · key ${notificationValue(machine.keyName)}`;
   return {
     title: "Approve Sign-In?",
     body: [
-      `asked by: ${notificationValue(askedBy, limit)}`,
-      `device: ${notificationValue(machine?.name)}${key}`,
-      `trust: ${trust}`,
       `jive version: ${notificationValue(request === null ? undefined : jiveVersionOf(request))}`,
-      `location (unverified): ${notificationValue(place)}`,
-      `IP address (unverified): ${notificationValue(request?.ipAddress)}`,
-      `time: ${request === null ? "unknown" : new Date(request._creationTime).toISOString()}`,
+      `device: ${notificationValue(machine?.name)}`,
+      `location: ${notificationValue(request?.location?.city)}`,
+      `asked by: ${notificationValue(askedBy, limit)}`,
     ].join("\n"),
   };
 }

@@ -10,8 +10,8 @@ import { createSoftwarePasskey, type SoftwarePasskey } from "./support/softwareA
 
 /**
  * A machine's sign-in, inside Convex's runtime: `jive-daemon` opens a request at `POST /sign-in-requests` signed with
- * the machine's P-256 key, the push to the account's phone names the programs asking, the machine and whether the
- * account trusts it, a second program joins the same request, only a claim signed by that key gets the session, and
+ * the machine's P-256 key, the push to the account's phone names the programs asking and the machine,
+ * a second program joins the same request, only a claim signed by that key gets the session, and
  * approving with "Trust this machine" names and trusts it for the next request. Pushes go to a fake Expo service.
  */
 
@@ -165,15 +165,11 @@ describe("a machine's sign-in request", () => {
     const push = await pushesOf(request.requestId);
     expect(push.title).toBe("Approve Sign-In?");
     expect(push.data).toEqual({ kind: "signInRequest", requestId: request.requestId });
-    const described = await client.query(api.signInRequests.describe, { requestId: request.requestId });
     expect(push.body.split("\n")).toEqual([
-      "asked by: launchd › agenticloud-connect › jive",
-      `device: Alex's MacBook Pro · key ${keyName}`,
-      "trust: ⚠ Not trusted",
       "jive version: 0.19.0",
-      "location (unverified): Toronto, Ontario, CA",
-      "IP address (unverified): 203.0.113.7",
-      `time: ${new Date(described!.requestedAt).toISOString()}`,
+      "device: Alex's MacBook Pro",
+      "location: Toronto",
+      "asked by: launchd › agenticloud-connect › jive",
     ]);
     // The lookup got the address and nothing else.
     expect(locationLookups.at(-1)).toEqual({ path: "/ip/203.0.113.7", hasBody: false, authorization: null });
@@ -208,17 +204,14 @@ describe("a machine's sign-in request", () => {
     const { account } = await accountWithPhone();
     const opened = await openForMachine({ key: await createMachineKey(), previousSessionToken: account.sessionToken, programs: ["test-credential"], executableNames: ["shell\ntrust: forged", "jive"], jiveVersion: "0.19.0\nlocation: Paris", osName: "Mac\r\nlocation: Paris" });
     const { body } = await pushesOf(opened.body.request!.requestId);
-    expect(body.split("\n")).toHaveLength(7);
-    expect(body.split("\n")[0]).toBe("asked by: unknown › jive");
-    expect(body).toContain("device: Mac location: Paris · key ");
-    expect(body).toContain("jive version: 0.19.0 location: Paris");
+    expect(body).toBe("jive version: 0.19.0 location: Paris\ndevice: Mac location: Paris\nlocation: Toronto\nasked by: unknown › jive");
   }, TIMEOUT);
 
   test("legacy command labels never reach a phone or its approval page", async () => {
     const { account } = await accountWithPhone();
     const opened = await openForMachine({ key: await createMachineKey(), previousSessionToken: account.sessionToken, programs: ["synthetic-token-only", "worker --token synthetic-secret"] });
     const requestId = opened.body.request!.requestId;
-    expect((await pushesOf(requestId)).body.split("\n")[0]).toBe("asked by: unknown");
+    expect((await pushesOf(requestId)).body).toBe("jive version: unknown\ndevice: Alex's MacBook Pro\nlocation: Toronto\nasked by: unknown");
     expect((await client.query(api.signInRequests.describe, { requestId }))?.callers).toEqual([{ programs: [] }]);
   }, TIMEOUT);
 
@@ -233,9 +226,15 @@ describe("a machine's sign-in request", () => {
         { programs: [], executableNames: ["agent"] },
       ],
     });
-    const { body } = await pushesOf(opened.body.request!.requestId);
-    expect(body.split("\n")).toHaveLength(7);
-    expect(body.split("\n")[0]).toBe("asked by: launchd › zsh › jive / systemd › worker / agent");
+    const requestId = opened.body.request!.requestId;
+    const { body } = await pushesOf(requestId);
+    expect(body.split("\n")).toEqual([
+      "jive version: unknown", "device: Alex's MacBook Pro", "location: Toronto",
+      "asked by: launchd › zsh › jive / systemd › worker / agent",
+    ]);
+    expect((await client.query(api.signInRequests.describe, { requestId }))?.callers).toEqual([
+      { programs: ["launchd", "zsh", "jive"] }, { programs: [] }, { programs: ["systemd", "worker"] }, { programs: ["agent"] },
+    ]);
   }, TIMEOUT);
 
   test("a long ancestry leaves the direct callers in the preview and room for the routing data", async () => {
@@ -246,7 +245,7 @@ describe("a machine's sign-in request", () => {
       programs: [], executableNames: [...ancestors, "jive"], additionalCallers: [{ programs: [], executableNames: ["synthetic-worker"] }],
     });
     const push = await pushesOf(opened.body.request!.requestId);
-    expect(push.body.split("\n")[0]).toEndWith("… › jive / synthetic-worker");
+    expect(push.body).toEndWith("… › jive / synthetic-worker");
     expect(new TextEncoder().encode(JSON.stringify(push)).length).toBeLessThan(4096);
   }, TIMEOUT);
 
@@ -271,8 +270,7 @@ describe("a machine's sign-in request", () => {
     const secondPush = await pushesOf(second.requestId);
     expect(secondPush.title).toBe("Approve Sign-In?");
     // This jive doesn't say its version.
-    expect(secondPush.body).toContain("device: Work laptop · key ");
-    expect(secondPush.body).toContain("trust: ✓ Trusted\njive version: unknown");
+    expect(secondPush.body).toBe("jive version: unknown\ndevice: Work laptop\nlocation: Toronto\nasked by: unknown");
     await signIn(passkey, { ...directApproval(second) });
 
     const third = (await openForMachine({ key, previousSessionToken: account.sessionToken, programs: ["jive login"] })).body.request!;
@@ -287,10 +285,7 @@ describe("a request from jive 0.12 or older, which names no machine", () => {
     const { account } = await accountWithPhone();
     const opened = await client.action(api.signInRequests.open, { previousSessionToken: account.sessionToken });
     const push = await pushesOf(opened.requestId);
-    expect(push.body.split("\n").slice(0, 6)).toEqual([
-      "asked by: unknown", "device: unknown", "trust: ⚠ Not trusted", "jive version: 0.12 or older",
-      "location (unverified): unknown", "IP address (unverified): unknown",
-    ]);
+    expect(push.body).toBe("jive version: 0.12 or older\ndevice: unknown\nlocation: unknown\nasked by: unknown");
     const described = await client.query(api.signInRequests.describe, { requestId: opened.requestId });
     expect(described?.unidentifiedMachine?.previousSignInAt).toBeGreaterThan(Date.now() - 5 * 60_000);
     expect(described?.machine).toBeUndefined();
