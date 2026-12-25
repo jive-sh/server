@@ -1,11 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
+import { credentialFor } from "jive-connector-digitalocean";
 import { api, components, internal } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
 import accountKeysSchema from "../convex/components/accountKeys/schema";
-import computeSchema from "../node_modules/jive-connector-compute-digitalocean/src/component/schema";
+import computeSchema from "../node_modules/jive-connector-digitalocean/src/component/schema";
 
 const DEPLOYMENT = "https://new-deployment.example";
 const MANAGED_KEY = "fixture-managed-deploy-key";
@@ -17,6 +18,7 @@ const SESSION = "test-organization-bootstrap";
 const TOKEN = "fake-team-token";
 const CONVEX_FAKE = "https://convex-management.example";
 const DO_FAKE = "https://digitalocean.example";
+const WORKER_SCOPES = credentialFor({ requested: [{ provider: "compute", resourceType: "worker" }] }).request.scopes.join(" ");
 const previousFetch = globalThis.fetch;
 const originalEnvironment = new Map<string, string | undefined>();
 
@@ -43,7 +45,7 @@ async function fixture(options: { readonly moduleHashes?: unknown[]; readonly lo
     "../convex/organizationCreations.ts": () => import("../convex/organizationCreations"),
     "../convex/organizationBootstraps.ts": () => import("../convex/organizationBootstraps"),
   });
-  const component = "../node_modules/jive-connector-compute-digitalocean/src/component";
+  const component = "../node_modules/jive-connector-digitalocean/src/component";
   t.registerComponent("computeDigitalOcean", computeSchema, {
     "../compute/_generated/api.ts": () => import(`${component}/_generated/api`),
     "../compute/connection.ts": () => import(`${component}/connection`),
@@ -110,7 +112,7 @@ async function fixture(options: { readonly moduleHashes?: unknown[]; readonly lo
       return response({ moduleHashes: options.moduleHashes ?? [] });
     }
     if (url.origin === DO_FAKE) {
-      if (url.pathname === "/oauth/token") return response({ access_token: "fake-access-token", refresh_token: "fake-refresh-token", expires_in: 3600 });
+      if (url.pathname === "/oauth/token") return response({ access_token: "fake-access-token", refresh_token: "fake-refresh-token", expires_in: 3600, scope: WORKER_SCOPES });
       if (url.pathname === "/v2/account") return response({ account: { team: { uuid: "jive-compute", name: "Jive compute" } } });
       if (url.pathname === "/v2/sizes") return response({ sizes: [{ slug: "fixture", vcpus: 1, memory: 2048, price_hourly: 1, regions: ["atl1"], available: true }] });
       if (url.pathname === "/v2/tags") return response({});
@@ -133,6 +135,7 @@ async function fixture(options: { readonly moduleHashes?: unknown[]; readonly lo
   const computeOrganization = await t.run((ctx) => ctx.db.insert("organizations", { name: "jive-compute-fixture" }));
   const connected = await t.action(components.computeDigitalOcean.connection.connect, {
     organization: computeOrganization, reach: ["*"],
+    requested: [{ provider: "compute", resourceType: "worker" }],
     blob: JSON.stringify({ code: "fixture", verifier: "v".repeat(43), redirectUri: "https://report.example/callback", inputs: { region: "atl1" } }),
   });
   if (connected.status !== "connected") throw new Error(JSON.stringify(connected));

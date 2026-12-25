@@ -98,7 +98,16 @@ export const connect = action({
     const decided = await ctx.runMutation(internal.connections.mayConnect, { sessionToken });
     if (decided.status === "refused") return decided;
     if (!isOneTimeCode(blob)) return { status: "refused" as const, reason: "Only a system's one-time code can be connected." };
-    const answer = await ctx.runAction(components.gitHostGithub.connection.connectShared, { owner: decided.owner, uses: decided.uses, blob });
+    const answer = await ctx.runAction(components.gitHostGithub.connection.connectShared, {
+      owner: decided.owner,
+      uses: decided.uses,
+      blob,
+      requested: [
+        { provider: "git-host", resourceType: "organization" },
+        { provider: "git-host", resourceType: "repository" },
+        { provider: "static-site-host", resourceType: "site" },
+      ],
+    });
     if (answer.status === "refused") return { status: "refused" as const, reason: answer.reason };
     return {
       status: "connected" as const,
@@ -117,7 +126,12 @@ export const connectJira = action({
     if (organization === null) return { status: "refused" as const, reason: "This organization is unavailable for Jira sign-in." };
     if (!isJiraAuthorization(blob)) return { status: "refused" as const, reason: "Only Jira's one-time authorization can be connected." };
     // The connector exchanges the code, verifies the read scopes, and binds the credential to one Atlassian site.
-    const answer = await ctx.runAction(components.taskBoardJira.connection.connect, { organization, reach: ["*"], blob });
+    const answer = await ctx.runAction(components.taskBoardJira.connection.connect, {
+      organization,
+      reach: ["*"],
+      blob,
+      requested: [{ provider: "task-board", resourceType: "board" }, { provider: "task-board", resourceType: "task" }],
+    });
     if (answer.status === "refused") return answer;
     return {
       status: "connected" as const,

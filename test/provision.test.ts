@@ -7,7 +7,7 @@ import { api } from "../convex/_generated/api";
 import { sha256Hex } from "../convex/model/tokens";
 import { PLATFORM_ADMIN_FIXTURE, registerAccount, sessionOfPlatformAdmin } from "./support/accounts";
 import { createSoftwarePasskey } from "./support/softwareAuthenticator";
-import { LOCAL_ENV, SERVER_DIR, TEST_CONNECTION_KEY, TIMEOUT, convex, generateGithubActionsJwks, run, initLocalDeployment, startDevServer, type DevServer } from "./support/localBackend";
+import { SERVER_DIR, TEST_CONNECTION_KEY, TIMEOUT, convex, generateGithubActionsJwks, run, initLocalDeployment, startDevServer, type DevServer } from "./support/localBackend";
 
 /**
  * A pipeline signing in (`pipelineSessions:signIn`) and `packages:provision` end to end, inside Convex's runtime:
@@ -136,6 +136,17 @@ const packagesProvision = (sessionToken: string) => callAction("packages:provisi
 const configureNpm = (organizationName: string) => convex(["run", "seed:resourceImplementation", JSON.stringify({
   organizationName, kind: KIND, implementation: "jive-connector-package-registry-npm",
 })]);
+
+/** Connects a browser-signed-in npm session on `packageRegistryNpm`, which carries `sessionExpiresAt`. */
+const connectNpmSession = async (organization: string, expiresAt = Date.now() + 2 * 60 * 60 * 1000) => JSON.parse(await convex([
+  "run", "--component", "packageRegistryNpm", "connection:connect",
+  JSON.stringify({
+    organization,
+    reach: ["*"],
+    requested: [{ provider: "package-registry", resourceType: "organization" }, { provider: "package-registry", resourceType: "package" }],
+    blob: JSON.stringify({ token: NPM_TOKEN, endable: false, sessionExpiresAt: expiresAt }),
+  }),
+]));
 
 beforeAll(async () => {
   const trusted = await generateGithubActionsJwks();
@@ -295,17 +306,9 @@ beforeAll(async () => {
     await convex(["run", "organizations:recordConvexServer", JSON.stringify({ organizationId: JSON.parse(organizationId), convexServer: { hosting: "managed", url: deploymentUrl, team: CONVEX_TEAM } })]);
   }
 
-  // Connected the way a person does: `bun run connect-npm`, its hidden answer piped in, checking the token
-  // against the fake registry's /-/whoami.
-  const connect = Bun.spawn(["bun", "run", "connect-npm", "--", "--organization", "jive-test", "--npm-registry", `http://127.0.0.1:${registry.port}`], {
-    cwd: SERVER_DIR, env: LOCAL_ENV, stdin: "pipe", stdout: "pipe", stderr: "pipe",
-  });
-  connect.stdin.write(`${NPM_TOKEN}\n`);
-  connect.stdin.end();
-  const [connectOut, connectErr, connectExit] = await Promise.all([new Response(connect.stdout).text(), new Response(connect.stderr).text(), connect.exited]);
-  expect(connectExit, connectErr).toBe(0);
-  expect(`${connectOut}${connectErr}`).toContain("The token belongs to npm user jive-test-account");
-  expect(`${connectOut}${connectErr}`).not.toContain(NPM_TOKEN);
+  // Connected as a browser-signed-in npm session (`sessionExpiresAt` present), checking the token against the fake
+  // registry's /-/whoami.
+  expect(await connectNpmSession(seeded.organizationId)).toMatchObject({ status: "connected" });
   expect(npm.oneTimePasswords).toEqual([]);
 }, TIMEOUT);
 
@@ -427,9 +430,7 @@ describe("provisioning", () => {
       repository: repo, repository_id: repository.repositoryId, repository_owner_id: repository.repositoryOwnerId,
       workflow_ref: repo + "/.github/workflows/pipeline.yml@refs/heads/main",
     });
-    const connect = async (expiresAt: number) => JSON.parse(await convex(["run", "--component", "packageRegistryNpm", "connection:connect", JSON.stringify({
-      organization: organizationId, reach: ["*"], blob: JSON.stringify({ token: NPM_TOKEN, endable: false, sessionExpiresAt: expiresAt }),
-    })]));
+    const connect = (expiresAt: number) => connectNpmSession(organizationId, expiresAt);
     const packageName = PACKAGE + "-native";
     const previousTrust = npm.trust;
     npm.packages.set(packageName, { maintainers: ["jive-test-account"], publishedBy: ["trust-native"] });
@@ -571,10 +572,13 @@ describe("provisioning", () => {
     expect(await complete()).toMatchObject({ status: "error", errorMessage: expect.stringContaining("unknown, already used or expired") });
   }, TIMEOUT);
 
-  test("the npm token is stored sealed in accountKeys, never in the clear", async () => {
+  test("the npm token is stored sealed in accountKeys and packageRegistryNpm, never in the clear", async () => {
     const stored = await convex(["run", "--component", "accountKeys", "--inline-query", `return await ctx.db.query("npmConnections").collect()`]);
     expect(stored).toContain("sealedToken");
     expect(stored).not.toContain(NPM_TOKEN);
+    const storedSessions = await convex(["run", "--component", "packageRegistryNpm", "--inline-query", `return await ctx.db.query("connections").collect()`]);
+    expect(storedSessions).toContain("sealed");
+    expect(storedSessions).not.toContain(NPM_TOKEN);
   }, TIMEOUT);
 });
 
@@ -1023,6 +1027,7 @@ describe("organizations and their Convex servers", () => {
     const packageName = `@chaine.dance/tabs-${run}`;
     await importRows("resourceImplementations", [{ organizationId, kind: KIND, implementation: "jive-connector-package-registry-npm" }]);
     await convex(["run", "--component", "accountKeys", "npmConnection:save", JSON.stringify({ organizationId, token: NPM_TOKEN })]);
+    expect(await connectNpmSession(organizationId)).toMatchObject({ status: "connected" });
     npm.packages.set(packageName, { maintainers: ["jive-test-account"], publishedBy: ["trust-tabs"] });
     npm.trust = [{ id: "trust-tabs", type: "github", claims: { repository: `${name}/${name}-organization`, workflow_ref: { file: "pipeline.yml" }, environment: "latest" } }];
     expect((await provision(await deployJobOf(name, "tabs"), { instance: { packageName } })).body.value).toMatchObject({ status: "ready" });
@@ -1437,7 +1442,7 @@ describe("organizations and their Convex servers", () => {
     test("for an npm package the trusted publisher is the named pipeline's, its environment is required, and another account changes nothing on npm", async () => {
       const { name, repository } = await ownedOrganization("npm");
       await configureNpm(name);
-      await convex(["run", "npmConnection:save", JSON.stringify({ organizationId: await organizationIdOf(name), token: NPM_TOKEN }), "--component", "accountKeys"]);
+      expect(await connectNpmSession(await organizationIdOf(name))).toMatchObject({ status: "connected" });
       const packageName = `@chaine.dance/person-${run}`;
       const ask = (sessionToken: string, environment?: string) => provisionFor(sessionToken, { kind: KIND, instance: { packageName }, repository, ...(environment === undefined ? {} : { environment }) });
       npm.packages.set(packageName, { maintainers: ["jive-test-account"], publishedBy: ["trust-p"] });

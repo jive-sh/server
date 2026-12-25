@@ -72,6 +72,7 @@ export async function startSignIn(ctx: ActionCtx, { inputs, ...identity }: SignI
   if (!validConnectorInputs(driver.declaration, inputs)) return refused("Enter the requested connector inputs.");
   if (driver.kind === "device-code") {
     const result = await ctx.runAction(driver.start, { owner: auth.owner, organization: auth.organization,
+      requested: driver.requested.map(({ provider, resourceType }) => ({ provider, resourceType })),
       ...(Object.keys(inputs).length === 0 ? {} : { inputs }),
     });
     return result.status === "refused" ? result : showDevice(result);
@@ -206,6 +207,7 @@ export const receiveOAuth = internalAction({
       const context = target === undefined ? {} : { serverName: target.name, serverUrl: target.url, ownProject: "jive-server" };
       const answer = await ctx.runAction(installed.driver.connect, {
         organization: request.organization, reach: target === undefined ? ["*"] : [target.name],
+        requested: installed.driver.requested.map(({ provider, resourceType }) => ({ provider, resourceType })),
         blob: JSON.stringify({ code, verifier: verifier.plaintext, redirectUri: request.redirectUri, inputs: request.inputs, ...context }),
       }).catch(() => null);
       if (answer?.status === "connected") outcome = { status: "completed", connectionId: installed.mount + ":" + answer.connection };

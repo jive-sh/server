@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { compute } from "jive-abstract-connector-compute";
+import { compute } from "jive-abstract-resource-provider-compute";
 import { grant } from "jive-abstract-connector";
 import { components, internal } from "./_generated/api";
 import { action, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
@@ -136,22 +136,22 @@ export const remove = action({
   },
 });
 
-/** Makes a volume, a DigitalOcean network file share, which workers granted `mount` on it may mount. */
+/** Makes a filesystem (kept under the `createVolume` name for compatibility), a DigitalOcean network file share, which workers granted `mount` on it may mount. */
 export const createVolume = action({
-  args: { ...identity, spec: compute.resourceTypes.volume.spec },
+  args: { ...identity, spec: compute.resourceTypes.filesystem.spec },
   handler: async (ctx, { spec, ...input }) => {
     const found = await resolved(ctx, input);
     if (found.status !== "allowed") return found;
-    return await ctx.runAction(components.computeDigitalOcean.volumes.create, { connection: found.connection, caller: found.caller, spec });
+    return await ctx.runAction(components.computeDigitalOcean.filesystems.create, { connection: found.connection, caller: found.caller, spec });
   },
 });
 
-/** Removes a volume, and its share with it. */
+/** Removes a filesystem (kept under the `removeVolume` name for compatibility), and its share with it. */
 export const removeVolume = action({
   args: { ...identity, id: v.string() },
   handler: async (ctx, { id, ...input }) => {
     const found = await resolved(ctx, input);
     if (found.status !== "allowed") return found;
-    return await ctx.runAction(components.computeDigitalOcean.volumes.remove, { connection: found.connection, caller: found.caller, id });
+    return await ctx.runAction(components.computeDigitalOcean.filesystems.remove, { connection: found.connection, caller: found.caller, id });
   },
 });

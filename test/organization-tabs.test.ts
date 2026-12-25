@@ -4,8 +4,8 @@ import type { FunctionArgs } from "convex/server";
 import { internal, api } from "../convex/_generated/api";
 import schema from "../convex/schema";
 import accountKeysSchema from "../convex/components/accountKeys/schema";
-import packageRegistryNpmSchema from "../node_modules/jive-connector-package-registry-npm/src/component/schema";
-import gitHostGithubSchema from "../node_modules/jive-connector-git-host-github/src/component/schema";
+import packageRegistryNpmSchema from "../node_modules/jive-connector-npm/src/component/schema";
+import gitHostGithubSchema from "../node_modules/jive-connector-github/src/component/schema";
 import { billingOf } from "../convex/model/organizationBilling";
 import { sha256Hex } from "../convex/model/tokens";
 
@@ -30,13 +30,13 @@ const accountKeysModules = {
   "../convex/components/accountKeys/npmConnection.ts": () => import("../convex/components/accountKeys/npmConnection"),
 };
 const packageRegistryNpmModules = {
-  "../component/_generated/api.ts": () => import("../node_modules/jive-connector-package-registry-npm/src/component/_generated/api"),
-  "../component/resource.ts": () => import("../node_modules/jive-connector-package-registry-npm/src/component/resource"),
+  "../component/_generated/api.ts": () => import("../node_modules/jive-connector-npm/src/component/_generated/api"),
+  "../component/resource.ts": () => import("../node_modules/jive-connector-npm/src/component/resource"),
 };
 const gitHostGithubModules = {
-  "../github/_generated/api.ts": () => import("../node_modules/jive-connector-git-host-github/src/component/_generated/api"),
-  "../github/connection.ts": () => import("../node_modules/jive-connector-git-host-github/src/component/connection"),
-  "../github/deviceSignIn.ts": () => import("../node_modules/jive-connector-git-host-github/src/component/deviceSignIn"),
+  "../github/_generated/api.ts": () => import("../node_modules/jive-connector-github/src/component/_generated/api"),
+  "../github/connection.ts": () => import("../node_modules/jive-connector-github/src/component/connection"),
+  "../github/deviceSignIn.ts": () => import("../node_modules/jive-connector-github/src/component/deviceSignIn"),
 };
 
 async function fixture() {

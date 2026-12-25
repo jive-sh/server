@@ -55,7 +55,7 @@ export function invokeOrganizationBootstrap(ctx: Pick<ActionCtx, "runAction">, i
       },
       cpus: 1,
       memoryGib: 2,
-      volumes: [],
+      filesystems: [],
       network: { kind: "internet" },
       timeoutSeconds: 900,
     },
