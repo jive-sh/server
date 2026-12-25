@@ -2,24 +2,29 @@ import { expect, test } from "bun:test";
 import { actionGeneric } from "convex/server";
 import { v } from "convex/values";
 import { convexTest } from "convex-test";
-import { jiraIdentity } from "jive-connector-task-board-jira";
+import { jiraIdentity } from "jive-connector-jira";
 import { api, components } from "../convex/_generated/api";
 import schema from "../convex/schema";
 import { sha256Hex } from "../convex/model/tokens";
-import jiraSchema from "../node_modules/jive-connector-task-board-jira/src/component/schema";
+import jiraSchema from "../node_modules/jive-connector-jira/src/component/schema";
 
 test("only the selected organization's owner can forward an extension authorization to Jira", async () => {
   const t = convexTest(schema, {
     "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
     "../convex/connections.ts": () => import("../convex/connections"),
   });
-  const forwarded: Array<{ organization: string; reach: string[]; blob: string }> = [];
+  const forwarded: Array<{ organization: string; reach: string[]; blob: string; requested: Array<{ provider: string; resourceType: string }> }> = [];
   t.registerComponent("taskBoardJira", jiraSchema, {
-    "../jira/_generated/api.ts": () => import("../node_modules/jive-connector-task-board-jira/src/component/_generated/api"),
+    "../jira/_generated/api.ts": () => import("../node_modules/jive-connector-jira/src/component/_generated/api"),
     "../jira/connection.ts": async () => ({
-      types: (await import("../node_modules/jive-connector-task-board-jira/src/component/connection")).types,
+      types: (await import("../node_modules/jive-connector-jira/src/component/connection")).types,
       connect: actionGeneric({
-        args: { organization: v.string(), reach: v.array(v.string()), blob: v.string() },
+        args: {
+          organization: v.string(),
+          reach: v.array(v.string()),
+          blob: v.string(),
+          requested: v.array(v.object({ provider: v.string(), resourceType: v.string() })),
+        },
         handler: async (_ctx, args) => {
           forwarded.push(args);
           return { status: "connected", connection: "test-connection", account: { id: "test-account", name: "Jira account" } };
@@ -57,5 +62,10 @@ test("only the selected organization's owner can forward an extension authorizat
   expect(await connect(tokens[0], "selected-org", JSON.stringify({ accessToken: "fake-token" }))).toMatchObject({ status: "refused" });
   expect(forwarded).toEqual([]);
   expect(await connect(tokens[0], "selected-org")).toEqual({ status: "connected", account: "Jira account" });
-  expect(forwarded).toEqual([{ organization, reach: ["*"], blob }]);
+  expect(forwarded).toEqual([{
+    organization,
+    reach: ["*"],
+    blob,
+    requested: [{ provider: "task-board", resourceType: "board" }, { provider: "task-board", resourceType: "task" }],
+  }]);
 });

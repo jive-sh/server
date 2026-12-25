@@ -7,7 +7,5 @@ export const installedConnectors = {
   domainHostCloudflare: components.domainHostCloudflare,
   gitHostGithub: components.gitHostGithub,
   packageRegistryNpm: components.packageRegistryNpm,
-  npmConnector: components.npmConnector,
-  staticSiteHostGithubPages: components.staticSiteHostGithubPages,
   taskBoardJira: components.taskBoardJira,
 };

@@ -1,24 +1,25 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { convexTest, type TestConvex } from "convex-test";
+import { digitalOceanOAuth } from "jive-connector-digitalocean";
 import { api, components } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import schema from "../convex/schema";
 import { sha256Hex } from "../convex/model/tokens";
-import computeSchema from "../node_modules/jive-connector-compute-digitalocean/src/component/schema";
+import computeSchema from "../node_modules/jive-connector-digitalocean/src/component/schema";
 
 /**
  * `computeWorkers` in front of the real DigitalOcean component, whose gate checks every grant, and a fake DigitalOcean
  * on this machine for the few calls a refused worker makes before its grant is checked.
  */
 
-const COMPONENT = "../node_modules/jive-connector-compute-digitalocean/src/component";
+const COMPONENT = "../node_modules/jive-connector-digitalocean/src/component";
 const OWNER_TOKEN = "compute-test-owner";
 const MEMBER_TOKEN = "compute-test-member";
 const PIPELINE_TOKEN = "compute-test-pipeline";
 const OTHER_PIPELINE_TOKEN = "compute-test-other-pipeline";
 const SPEC = {
   pool: "jive-compute-test", name: "boot-none", image: "alpine:3.20", command: ["true"], environment: {},
-  cpus: 1, memoryGib: 1, volumes: [] as Array<{ volume: string; path: string }>, network: { kind: "none" as const }, timeoutSeconds: 600,
+  cpus: 1, memoryGib: 1, filesystems: [] as Array<{ filesystem: string; path: string }>, network: { kind: "none" as const }, timeoutSeconds: 600,
 };
 const ENVIRONMENT = ["CONNECTION_KEY", "WORKER_REPORT_URL", "DIGITALOCEAN_API_URL", "DIGITALOCEAN_OAUTH_URL"] as const;
 const before = new Map(ENVIRONMENT.map((name) => [name, process.env[name]]));
@@ -31,7 +32,7 @@ const fake = Bun.serve({
     const url = new URL(request.url);
     if (url.pathname === "/oauth/token") {
       const code = new URLSearchParams(await request.text()).get("code");
-      return Response.json({ access_token: `token-${code}`, refresh_token: `refresh-${code}`, expires_in: 3600 });
+      return Response.json({ access_token: `token-${code}`, refresh_token: `refresh-${code}`, expires_in: 3600, scope: digitalOceanOAuth.scopes.join(" ") });
     }
     const team = request.headers.get("authorization")?.replace("Bearer token-", "");
     if (url.pathname === "/v2/account") return Response.json({ account: { team: { uuid: `team-${team}`, name: `Team ${team}` } } });
@@ -47,7 +48,12 @@ let repository: Id<"codeRepositories">;
 
 const connect = async (code: string) => {
   const blob = JSON.stringify({ code, verifier: "v".repeat(43), redirectUri: "https://adventurous-viper-740.convex.site/connectors/oauth/callback", inputs: { region: "atl1" } });
-  const answer = await t.action(components.computeDigitalOcean.connection.connect, { organization, reach: ["*"], blob });
+  const answer = await t.action(components.computeDigitalOcean.connection.connect, {
+    organization,
+    reach: ["*"],
+    requested: [{ provider: "compute", resourceType: "worker" }, { provider: "compute", resourceType: "filesystem" }],
+    blob,
+  });
   if (answer.status !== "connected") throw new Error(JSON.stringify(answer));
   return answer.connection as string;
 };
@@ -80,7 +86,7 @@ beforeEach(async () => {
     "../compute/_generated/api.ts": () => import(`${COMPONENT}/_generated/api`),
     "../compute/connection.ts": () => import(`${COMPONENT}/connection`),
     "../compute/workers.ts": () => import(`${COMPONENT}/workers`),
-    "../compute/volumes.ts": () => import(`${COMPONENT}/volumes`),
+    "../compute/filesystems.ts": () => import(`${COMPONENT}/filesystems`),
     "../compute/records.ts": () => import(`${COMPONENT}/records`),
     "../compute/reports.ts": () => import(`${COMPONENT}/reports`),
   });
@@ -122,7 +128,7 @@ test("a pipeline of the organization's own repository runs nothing until an owne
 
 test("a worker call never writes a grant: what it sends doesn't let the next call through", async () => {
   await run(PIPELINE_TOKEN, { pool: "other-pool" });
-  await run(PIPELINE_TOKEN, { volumes: [{ volume: "jive-compute-test/cache", path: "/cache" }] });
+  await run(PIPELINE_TOKEN, { filesystems: [{ filesystem: "jive-compute-test/cache", path: "/cache" }] });
   expect(await run(PIPELINE_TOKEN)).toMatchObject({ status: "refused", reason: expect.stringContaining("no grant") });
 });
 
@@ -136,7 +142,7 @@ test("a pipeline may not grant, a member may not run, and another organization's
 test("a volume the worker wasn't granted to mount is refused", async () => {
   process.env["WORKER_REPORT_URL"] = "https://acme.convex.site/connectors/compute/digitalocean/worker-report";
   await allow(OWNER_TOKEN, { repository }, [RUN_POOL]);
-  expect(await run(PIPELINE_TOKEN, { volumes: [{ volume: "jive-compute-test/cache", path: "/cache" }] }))
+  expect(await run(PIPELINE_TOKEN, { filesystems: [{ filesystem: "jive-compute-test/cache", path: "/cache" }] }))
     .toMatchObject({ status: "refused", reason: expect.stringContaining("may not mount jive-compute-test/cache") });
 });
 

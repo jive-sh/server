@@ -3,7 +3,7 @@ import { actionGeneric } from "convex/server";
 import { v } from "convex/values";
 import { convexTest } from "convex-test";
 import schema from "../convex/schema";
-import computeSchema from "../node_modules/jive-connector-compute-digitalocean/src/component/schema";
+import computeSchema from "../node_modules/jive-connector-digitalocean/src/component/schema";
 
 /** The route a DigitalOcean worker's droplet posts its result to, in front of a compute component whose report is recorded. */
 const PATH = "/connectors/compute/digitalocean/worker-report";
@@ -16,7 +16,7 @@ function fixture(answer: "accepted" | "refused") {
   });
   const reported: Array<Record<string, unknown>> = [];
   t.registerComponent("computeDigitalOcean", computeSchema, {
-    "../compute/_generated/api.ts": () => import("../node_modules/jive-connector-compute-digitalocean/src/component/_generated/api"),
+    "../compute/_generated/api.ts": () => import("../node_modules/jive-connector-digitalocean/src/component/_generated/api"),
     "../compute/reports.ts": async () => ({
       report: actionGeneric({
         args: { worker: v.string(), secret: v.string(), exitCode: v.union(v.number(), v.null()), timedOut: v.boolean(), outputBase64: v.string() },

@@ -439,7 +439,9 @@ calls. It is `provision` for kind `connector-package-registry`, in its older sha
    - an organization with no implementation configured for the kind;
    - a configured implementation this server didn't install.
 3. **The implementation's standard call** (`convex/model/packageRegistryNpm.ts` for npm): it checks the instance is
-   `{ packageName }`, selects the organization's active npm connection and calls `packageRegistryNpm`.
+   `{ packageName }`, selects the organization's active npm connection and calls `packageRegistryNpm` (mounted with
+   `jive-connector-npm` under the existing component name, while keeping the persisted `resourceImplementations`
+   identifier `jive-connector-package-registry-npm`).
    The connector:
    - binds the package to the code repository that first provisioned it;
    - claims it, so two deploy jobs don't act at once;

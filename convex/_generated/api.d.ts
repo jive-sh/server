@@ -269,6 +269,11 @@ export declare const api: {
           command: Array<string>;
           cpus: number;
           environment: Record<string, string>;
+          filesystems: Array<{
+            filesystem: string;
+            path: string;
+            readOnly?: boolean;
+          }>;
           image: string;
           memoryGib: number;
           name: string;
@@ -282,7 +287,6 @@ export declare const api: {
             | { kind: "internet" };
           pool: string;
           timeoutSeconds: number;
-          volumes: Array<{ path: string; volume: string }>;
         };
       },
       any
@@ -2812,13 +2816,11 @@ export declare const internal: {
 };
 
 export declare const components: {
-  packageRegistryNpm: import("jive-connector-package-registry-npm/_generated/component.js").ComponentApi<"packageRegistryNpm">;
-  npmConnector: import("jive-connector-package-registry-npm/_generated/component.js").ComponentApi<"npmConnector">;
-  gitHostGithub: import("jive-connector-git-host-github/_generated/component.js").ComponentApi<"gitHostGithub">;
-  taskBoardJira: import("jive-connector-task-board-jira/_generated/component.js").ComponentApi<"taskBoardJira">;
-  staticSiteHostGithubPages: import("jive-connector-static-site-host-github-pages/_generated/component.js").ComponentApi<"staticSiteHostGithubPages">;
-  backendHostConvex: import("jive-connector-backend-host-convex/_generated/component.js").ComponentApi<"backendHostConvex">;
-  domainHostCloudflare: import("jive-connector-domain-host-cloudflare/_generated/component.js").ComponentApi<"domainHostCloudflare">;
-  computeDigitalOcean: import("jive-connector-compute-digitalocean/_generated/component.js").ComponentApi<"computeDigitalOcean">;
+  packageRegistryNpm: import("jive-connector-npm/_generated/component.js").ComponentApi<"packageRegistryNpm">;
+  gitHostGithub: import("jive-connector-github/_generated/component.js").ComponentApi<"gitHostGithub">;
+  taskBoardJira: import("jive-connector-jira/_generated/component.js").ComponentApi<"taskBoardJira">;
+  backendHostConvex: import("jive-connector-convex/_generated/component.js").ComponentApi<"backendHostConvex">;
+  domainHostCloudflare: import("jive-connector-cloudflare/_generated/component.js").ComponentApi<"domainHostCloudflare">;
+  computeDigitalOcean: import("jive-connector-digitalocean/_generated/component.js").ComponentApi<"computeDigitalOcean">;
   accountKeys: import("../components/accountKeys/_generated/component.js").ComponentApi<"accountKeys">;
 };

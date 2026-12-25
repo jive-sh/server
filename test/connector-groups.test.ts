@@ -9,8 +9,8 @@ import { NOT_SIGNED_IN } from "../convex/model/sessions";
 import { sha256Hex } from "../convex/model/tokens";
 import type { workflowCatalog } from "../convex/model/workflowCatalog";
 import schema from "../convex/schema";
-import digitalOceanSchema from "../node_modules/jive-connector-compute-digitalocean/src/component/schema";
-import jiraSchema from "../node_modules/jive-connector-task-board-jira/src/component/schema";
+import digitalOceanSchema from "../node_modules/jive-connector-digitalocean/src/component/schema";
+import jiraSchema from "../node_modules/jive-connector-jira/src/component/schema";
 
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
@@ -48,7 +48,7 @@ async function fixture(provider = "git-host", npm = false, legacyNpm = true) {
   const requestedOrganizations = new Set<string>();
   let cloudflareAuthorized = false;
   let npmAuthorized = false;
-  let computeConsent: { organization: string; reach: string[]; blob: string } | undefined;
+  let computeConsent: { organization: string; reach: string[]; blob: string; requested: Array<{ provider: string; resourceType: string }> } | undefined;
   const cloudflareRequest = () => ({
     status: "started" as const, requestId: "cloudflare-request", userCode: "DISPLAY-ONLY", verificationUrl: "https://dash.cloudflare.com/",
     verificationUrlComplete: "https://dash.cloudflare.com/?user_code=DISPLAY-ONLY", expiresAt: Date.now() + 60_000, pollAfterMs: 5000,
@@ -63,7 +63,9 @@ async function fixture(provider = "git-host", npm = false, legacyNpm = true) {
       "./connection.ts": async () => ({
         types: queryGeneric({ args: {}, handler: () => [{ provider, type, permissions: ["read"] }] }),
         ofOrganization: queryGeneric({ args: orgArg, handler: () => ambiguousConnection }),
-        connect: actionGeneric({ args: { ...orgArg, reach: v.array(v.string()), blob: v.string() }, handler: (_ctx, args) => {
+        connect: actionGeneric({
+          args: { ...orgArg, reach: v.array(v.string()), blob: v.string(), requested: v.array(v.object({ provider: v.string(), resourceType: v.string() })) },
+          handler: (_ctx, args) => {
           if (mount !== "computeDigitalOcean") throw new Error("unexpected OAuth exchange");
           computeConsent = args;
           return { status: "connected", connection: "compute-connection", account: { id: "team", name: "DigitalOcean team" } };
@@ -79,7 +81,10 @@ async function fixture(provider = "git-host", npm = false, legacyNpm = true) {
         }),
       }),
       "./deviceSignIn.ts": async () => ({
-        start: actionGeneric({ args: { ...orgArg, owner: v.string() }, handler: mount === "packageRegistryNpm" ? npmRequest : cloudflareRequest }),
+        start: actionGeneric({
+          args: { ...orgArg, owner: v.string(), requested: v.array(v.object({ provider: v.string(), resourceType: v.string() })) },
+          handler: mount === "packageRegistryNpm" ? npmRequest : cloudflareRequest,
+        }),
         present: queryGeneric({
           args: { ...orgArg, owner: v.string(), requestId: v.string() },
           handler: (_ctx, { organization, requestId }) => {
@@ -117,13 +122,11 @@ async function fixture(provider = "git-host", npm = false, legacyNpm = true) {
   register("backendHostConvex", "backend-host", "server", null);
   register("computeDigitalOcean", "compute", "worker", null);
   register("domainHostCloudflare", "domain-host", "zone", null);
-  register("staticSiteHostGithubPages", "static-site-host", "site", null);
   register("gitHostGithub", provider, "repository", "real-account");
   register("packageRegistryNpm", "package-registry", "package", npm ? "npm-account" : null);
-  register("npmConnector", "package-registry", "package", npm ? "npm-account" : null);
   t.registerComponent("taskBoardJira", jiraSchema, {
-    "./_generated/api.ts": () => import("../node_modules/jive-connector-task-board-jira/src/component/_generated/api"),
-    "./connection.ts": () => import("../node_modules/jive-connector-task-board-jira/src/component/connection"),
+    "./_generated/api.ts": () => import("../node_modules/jive-connector-jira/src/component/_generated/api"),
+    "./connection.ts": () => import("../node_modules/jive-connector-jira/src/component/connection"),
   });
   t.registerComponent("accountKeys", fakeComponent, {
     "./_generated/api.js": () => Promise.resolve({}),
@@ -160,7 +163,7 @@ test("membership is checked before looking at mounting or connections, and only 
 test("connectors use their declared provider, the real account name and only the member's resources", async () => {
   const { read, member, organization, requestedOrganizations } = await fixture("new-provider");
   const result = await read(member.sessionToken);
-  expect(result.categories.map(({ kind }) => kind)).toEqual(["backend-host", "compute", "domain-host", "new-provider", "package-registry", "static-site-host", "task-board"]);
+  expect(result.categories.map(({ kind }) => kind)).toEqual(["backend-host", "compute", "domain-host", "new-provider", "package-registry", "task-board"]);
   const provider = result.categories.find(({ kind }) => kind === "new-provider");
   expect(provider).toMatchObject({ kind: "new-provider", name: "New provider" });
   expect(provider).not.toHaveProperty("packageName");
@@ -263,14 +266,14 @@ test("DigitalOcean declares its region input and exchanges OAuth only for the or
   }
 });
 
-test("the installed DigitalOcean component declares compute workers and volumes", async () => {
+test("the installed DigitalOcean component declares compute workers and filesystems", async () => {
   const t = convexTest(schema, modules);
   t.registerComponent("computeDigitalOcean", digitalOceanSchema, {
-    "./_generated/api.ts": () => import("../node_modules/jive-connector-compute-digitalocean/src/component/_generated/api"),
-    "./connection.ts": () => import("../node_modules/jive-connector-compute-digitalocean/src/component/connection"),
+    "./_generated/api.ts": () => import("../node_modules/jive-connector-digitalocean/src/component/_generated/api"),
+    "./connection.ts": () => import("../node_modules/jive-connector-digitalocean/src/component/connection"),
   });
   const types = await t.query(components.computeDigitalOcean.connection.types, {});
-  expect(types.map(({ provider, type }) => provider + "/" + type).sort()).toEqual(["compute/volume", "compute/worker"]);
+  expect(types.map(({ provider, type }) => provider + "/" + type).sort()).toEqual(["compute/filesystem", "compute/worker"]);
 });
 
 test("npm opens browser approval for a new connection while preserving the existing npm credential path", async () => {
