@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { defineSchema, queryGeneric } from "convex/server";
 import { v } from "convex/values";
-import { Effect, Result } from "effect";
+import { Effect, Option, Result } from "effect";
 import { api } from "../convex/_generated/api";
 import { SHARED_PIPELINE_WORKFLOW_REF, authorizeSharedPipelineDeployJob } from "../convex/model/connectorPermissions";
 import { CALLBACK_PATH, oauthAuthorization } from "../convex/model/connectorOAuth";
@@ -129,7 +129,7 @@ test("an expired npm session isn't listed, and recorded packages and repositorie
         types: queryGeneric({ args: {}, handler: () => [{ provider, type }] }),
         forOrganization: queryGeneric({
           args: { organization: v.string() },
-          handler: () => [...(connections.get(mount) ?? [])].map((end, index) => ({ connection: `${mount}-${index}`, account: { id: `account-${index}`, name: `Account ${index}` }, expiresAt: encodeEnd(end) })),
+          handler: () => [...(Option.getOrElse(Option.fromNullishOr(connections.get(mount)), () => []))].map((end, index) => ({ connection: `${mount}-${index}`, account: { id: `account-${index}`, name: `Account ${index}` }, expiresAt: encodeEnd(end) })),
         }),
       }),
       "./resource.ts": () => Promise.resolve({ packagesOfCodeRepositories: queryGeneric({ args: { codeRepositoryIds: v.array(v.string()) }, handler: () => [] }) }),
@@ -155,12 +155,12 @@ test("an expired npm session isn't listed, and recorded packages and repositorie
   // A bound repository is shown by its name only when one connection could hold it.
   const boundTo = async () => {
     const { packages } = await t.query(api.organizations.workflowCatalog, { sessionToken: "session", name: "acme" });
-    return packages.flatMap(({ workflows }) => workflows.flatMap(({ resources }) => resources.map(({ binding }) => binding)));
+    return packages.flatMap(({ workflows }) => workflows.flatMap(({ resources }) => resources.map((resource) => Option.fromNullOr(resource.binding))));
   };
   const bound = { connectionId: "gitHostGithub:gitHostGithub-0", resourceId: ids.repository };
-  expect(await boundTo()).toEqual([{ ...bound, resourceName: ids.repository }]);
+  expect(await boundTo()).toEqual([Option.some({ ...bound, resourceName: ids.repository })]);
   connections.set("gitHostGithub", ["never"]);
-  expect(await boundTo()).toEqual([{ ...bound, resourceName: "acme/site" }]);
+  expect(await boundTo()).toEqual([Option.some({ ...bound, resourceName: "acme/site" })]);
 });
 
 test("a job is refused for a repository claim that isn't owner/name, and a deploy job for another event, each by its own step", () => {

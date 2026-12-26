@@ -1,11 +1,12 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
-import { ConvexError } from "convex/values";
 import type { Id } from "../convex/_generated/dataModel";
 import { api } from "../convex/_generated/api";
 import { NOT_SIGNED_IN, SESSION_MS } from "../convex/model/sessions";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
+import { maybe, present, refusal, type Row } from "./support/calls";
+import { Array as Arr, Option } from "effect";
 
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
@@ -19,12 +20,6 @@ const HOUR = 60 * 60 * 1000;
 afterEach(() => {
   setSystemTime();
 });
-
-async function refusal(call: Promise<unknown>) {
-  const result = await call.catch((error: unknown) => error);
-  expect(result).toBeInstanceOf(ConvexError);
-  return (result as ConvexError<string>).data;
-}
 
 async function fixture() {
   const t = convexTest(schema, modules);
@@ -40,65 +35,25 @@ async function fixture() {
       name: "app",
     });
 
-    const addSession = async (input: {
-      readonly accountId: Id<"accounts">;
-      readonly sessionToken: string;
-      readonly device?: { readonly kind: "phone" | "browser" | "computer" | "unknown"; readonly osName?: string; readonly nickname?: string };
-      readonly expiresAt?: number;
-      readonly revokedAt?: number;
-    }) => {
-      const deviceId = input.device === undefined ? undefined : await db.insert("linkedDevices", {
-        accountId: input.accountId,
-        kind: input.device.kind,
-        ...(input.device.osName === undefined ? {} : { osName: input.device.osName }),
-        ...(input.device.nickname === undefined ? {} : { nickname: input.device.nickname }),
-        trusted: false,
-        firstSeenAt: T0,
-        lastCheckInAt: T0,
-        secretHash: `secret-${input.sessionToken}`,
-      });
+    const addSession = async <Field extends keyof Row<"sessions">>(accountId: Id<"accounts">, sessionToken: string, fields: Pick<Row<"sessions">, Field>) => {
       const sessionId = await db.insert("sessions", {
-        accountId: input.accountId,
-        ...(deviceId === undefined ? {} : { deviceId }),
-        tokenHash: await sha256Hex(input.sessionToken),
-        origin: "browser",
-        createdAt: T0,
-        expiresAt: input.expiresAt ?? T0 + SESSION_MS,
-        ...(input.revokedAt === undefined ? {} : { revokedAt: input.revokedAt }),
+        accountId, tokenHash: await sha256Hex(sessionToken), origin: "browser", createdAt: T0, expiresAt: T0 + SESSION_MS, ...fields,
       });
-      return { sessionId, deviceId, sessionToken: input.sessionToken };
+      return { sessionId, sessionToken };
+    };
+    const addSessionOn = async <Field extends keyof Row<"linkedDevices">>(accountId: Id<"accounts">, sessionToken: string, device: Pick<Row<"linkedDevices">, Field>) => {
+      const deviceId = await db.insert("linkedDevices", {
+        accountId, kind: "phone", trusted: false, firstSeenAt: T0, lastCheckInAt: T0, secretHash: `secret-${sessionToken}`, ...device,
+      });
+      return { deviceId, ...await addSession(accountId, sessionToken, { deviceId }) };
     };
 
-    const phone = await addSession({
-      accountId: ownerId,
-      sessionToken: "owner-phone",
-      device: { kind: "phone", osName: "Pixel 10 Pro", nickname: "Alex's Phone" },
-    });
-    const browser = await addSession({
-      accountId: ownerId,
-      sessionToken: "owner-browser",
-      device: { kind: "browser", osName: "Chrome on macOS" },
-    });
-    const secondPhone = await addSession({
-      accountId: ownerId,
-      sessionToken: "owner-iphone",
-      device: { kind: "phone", osName: "iPhone 16" },
-    });
-    const stranger = await addSession({
-      accountId: otherId,
-      sessionToken: "stranger-phone",
-      device: { kind: "phone", osName: "Stranger Phone" },
-    });
-    const expired = await addSession({
-      accountId: ownerId,
-      sessionToken: "owner-expired",
-      expiresAt: T0 - 1,
-    });
-    const revoked = await addSession({
-      accountId: ownerId,
-      sessionToken: "owner-revoked",
-      revokedAt: T0,
-    });
+    const phone = await addSessionOn(ownerId, "owner-phone", { osName: "Pixel 10 Pro", nickname: "Alex's Phone" });
+    const browser = await addSessionOn(ownerId, "owner-browser", { kind: "browser", osName: "Chrome on macOS" });
+    const secondPhone = await addSessionOn(ownerId, "owner-iphone", { osName: "iPhone 16" });
+    const stranger = await addSessionOn(otherId, "stranger-phone", { osName: "Stranger Phone" });
+    const expired = await addSession(ownerId, "owner-expired", { expiresAt: T0 - 1 });
+    const revoked = await addSession(ownerId, "owner-revoked", { revokedAt: T0 });
     await db.insert("pipelineSessions", {
       codeRepositoryId: repoId,
       tokenHash: await sha256Hex("pipeline-token"),
@@ -130,7 +85,7 @@ test("reporting true and false updates only the caller's session, extends expiry
     expect("passkeyProviderEnabled" in device).toBe(false);
     expect("passkeyProviderUpdatedAt" in device).toBe(false);
   }
-  expect((await sessionOf(browser.sessionId))?.expiresAt).toBe(T0 + SESSION_MS);
+  expect((await present(sessionOf(browser.sessionId))).expiresAt).toBe(T0 + SESSION_MS);
 
   // Native phone reports passkey provider enabled.
   setSystemTime(T0 + 2 * HOUR);
@@ -144,15 +99,15 @@ test("reporting true and false updates only the caller's session, extends expiry
   const enabledAt = enabledReport.passkeyProviderUpdatedAt;
 
   // Only the caller's session row is patched and extended.
-  const phoneRow = await sessionOf(phone.sessionId);
-  const browserRow = await sessionOf(browser.sessionId);
-  expect(phoneRow?.passkeyProviderEnabled).toBe(true);
-  expect(phoneRow?.passkeyProviderUpdatedAt).toBe(enabledAt);
-  expect(phoneRow?.expiresAt).toBeGreaterThanOrEqual(enabledAt + SESSION_MS);
-  expect(phoneRow?.expiresAt).toBeLessThan(enabledAt + SESSION_MS + 1000);
-  expect(browserRow?.passkeyProviderEnabled).toBeUndefined();
-  expect(browserRow?.passkeyProviderUpdatedAt).toBeUndefined();
-  expect(browserRow?.expiresAt).toBe(T0 + SESSION_MS);
+  const phoneRow = await present(sessionOf(phone.sessionId));
+  const browserRow = await present(sessionOf(browser.sessionId));
+  expect(Option.getOrThrow(Option.fromNullishOr(phoneRow.passkeyProviderEnabled))).toBe(true);
+  expect(Option.getOrThrow(Option.fromNullishOr(phoneRow.passkeyProviderUpdatedAt))).toBe(enabledAt);
+  expect(phoneRow.expiresAt).toBeGreaterThanOrEqual(enabledAt + SESSION_MS);
+  expect(phoneRow.expiresAt).toBeLessThan(enabledAt + SESSION_MS + 1000);
+  expect(Option.flatMapNullishOr(Option.fromNullishOr(browserRow), (found) => found.passkeyProviderEnabled)).toEqual(Option.none());
+  expect(Option.flatMapNullishOr(Option.fromNullishOr(browserRow), (found) => found.passkeyProviderUpdatedAt)).toEqual(Option.none());
+  expect(browserRow.expiresAt).toBe(T0 + SESSION_MS);
 
   // Web session observes the ready device in both sessions:passkeyProviders and linkedDevices:list.
   expect(await t.query(api.sessions.passkeyProviders, { sessionToken: browser.sessionToken })).toEqual([
@@ -183,8 +138,8 @@ test("reporting true and false updates only the caller's session, extends expiry
   ]);
 
   const devicesAfterEnable = (await t.query(api.linkedDevices.list, { sessionToken: browser.sessionToken })).devices;
-  const listedPhone = devicesAfterEnable.find((device) => device.deviceId === phone.deviceId);
-  const listedBrowser = devicesAfterEnable.find((device) => device.deviceId === browser.deviceId);
+  const listedPhone = Option.getOrThrow(Arr.findFirst(devicesAfterEnable, (device) => device.deviceId === phone.deviceId));
+  const listedBrowser = Option.getOrThrow(Arr.findFirst(devicesAfterEnable, (device) => device.deviceId === browser.deviceId));
   expect(listedPhone).toMatchObject({
     deviceId: phone.deviceId,
     name: "Alex's Phone",
@@ -192,8 +147,8 @@ test("reporting true and false updates only the caller's session, extends expiry
     passkeyProviderUpdatedAt: enabledAt,
   });
   expect(listedBrowser).toBeDefined();
-  expect("passkeyProviderEnabled" in listedBrowser!).toBe(false);
-  expect("passkeyProviderUpdatedAt" in listedBrowser!).toBe(false);
+  expect("passkeyProviderEnabled" in listedBrowser).toBe(false);
+  expect("passkeyProviderUpdatedAt" in listedBrowser).toBe(false);
 
   // Native phone reports passkey provider disabled.
   setSystemTime(T0 + 3 * HOUR);
@@ -205,11 +160,10 @@ test("reporting true and false updates only the caller's session, extends expiry
   expect(disabledReport.passkeyProviderUpdatedAt).toBeGreaterThanOrEqual(T0 + 3 * HOUR);
   expect(disabledReport.passkeyProviderUpdatedAt).toBeLessThan(T0 + 3 * HOUR + 1000);
   const disabledAt = disabledReport.passkeyProviderUpdatedAt;
-  expect((await sessionOf(phone.sessionId))?.expiresAt).toBeGreaterThanOrEqual(disabledAt + SESSION_MS);
-  expect((await sessionOf(phone.sessionId))?.expiresAt).toBeLessThan(disabledAt + SESSION_MS + 1000);
+  expect((await present(sessionOf(phone.sessionId))).expiresAt).toBeGreaterThanOrEqual(disabledAt + SESSION_MS);
+  expect((await present(sessionOf(phone.sessionId))).expiresAt).toBeLessThan(disabledAt + SESSION_MS + 1000);
   expect(await t.query(api.sessions.passkeyProviders, { sessionToken: browser.sessionToken })).toEqual([]);
-  const phoneAfterDisable = (await t.query(api.linkedDevices.list, { sessionToken: browser.sessionToken })).devices
-    .find((device) => device.deviceId === phone.deviceId);
+  const phoneAfterDisable = Option.getOrThrow(Arr.findFirst((await t.query(api.linkedDevices.list, { sessionToken: browser.sessionToken })).devices, (device) => device.deviceId === phone.deviceId));
   expect(phoneAfterDisable).toMatchObject({
     passkeyProviderEnabled: false,
     passkeyProviderUpdatedAt: disabledAt,
@@ -227,10 +181,10 @@ test("multiple ready devices sort current device first then newest report, and l
   await t.mutation(api.sessions.reportPasskeyProvider, { sessionToken: secondPhone.sessionToken, enabled: true });
 
   const fromBrowser = await t.query(api.sessions.passkeyProviders, { sessionToken: browser.sessionToken });
-  expect(fromBrowser.map((entry) => entry.name)).toEqual(["iPhone 16", "Alex's Phone"]);
+  expect(fromBrowser).toMatchObject([{ name: "iPhone 16" }, { name: "Alex's Phone" }]);
 
   const fromFirstPhone = await t.query(api.sessions.passkeyProviders, { sessionToken: phone.sessionToken });
-  expect(fromFirstPhone.map((entry) => ({ name: entry.name, thisDevice: entry.thisDevice }))).toEqual([
+  expect(fromFirstPhone).toMatchObject([
     { name: "Alex's Phone", thisDevice: true },
     { name: "iPhone 16", thisDevice: false },
   ]);
@@ -249,8 +203,7 @@ test("multiple ready devices sort current device first then newest report, and l
   });
   setSystemTime(T0 + 3 * HOUR);
   const newerReport = await t.mutation(api.sessions.reportPasskeyProvider, { sessionToken: newerPhoneToken, enabled: false });
-  const listedPhone = (await t.query(api.linkedDevices.list, { sessionToken: browser.sessionToken })).devices
-    .find((device) => device.deviceId === phone.deviceId);
+  const listedPhone = Option.getOrThrow(Arr.findFirst((await t.query(api.linkedDevices.list, { sessionToken: browser.sessionToken })).devices, (device) => device.deviceId === phone.deviceId));
   expect(listedPhone).toMatchObject({
     passkeyProviderEnabled: false,
     passkeyProviderUpdatedAt: newerReport.passkeyProviderUpdatedAt,
@@ -267,24 +220,21 @@ test("signed-out and expired sessions leave passkeyProviders and stop surfacing 
 
   // Signing out the first phone removes it immediately.
   await t.mutation(api.sessions.signOut, { sessionToken: phone.sessionToken });
-  expect((await t.query(api.sessions.passkeyProviders, { sessionToken: browser.sessionToken })).map((entry) => entry.deviceId))
-    .toEqual([secondPhone.deviceId]);
-  const signedOutPhone = (await t.query(api.linkedDevices.list, { sessionToken: browser.sessionToken })).devices
-    .find((device) => device.deviceId === phone.deviceId);
-  expect(signedOutPhone?.signedIn).toBe(false);
-  expect("passkeyProviderEnabled" in signedOutPhone!).toBe(false);
-  expect("passkeyProviderUpdatedAt" in signedOutPhone!).toBe(false);
+  expect(await t.query(api.sessions.passkeyProviders, { sessionToken: browser.sessionToken })).toMatchObject([{ deviceId: secondPhone.deviceId }]);
+  const signedOutPhone = Option.getOrThrow(Arr.findFirst((await t.query(api.linkedDevices.list, { sessionToken: browser.sessionToken })).devices, (device) => device.deviceId === phone.deviceId));
+  expect(signedOutPhone.signedIn).toBe(false);
+  expect("passkeyProviderEnabled" in signedOutPhone).toBe(false);
+  expect("passkeyProviderUpdatedAt" in signedOutPhone).toBe(false);
 
   // Renew browser past secondPhone's expiry, then advance time so secondPhone expires.
   setSystemTime(T0 + 12 * HOUR);
   await t.mutation(api.sessions.renew, { sessionToken: browser.sessionToken });
   setSystemTime(T0 + HOUR + SESSION_MS + 1000);
   expect(await t.query(api.sessions.passkeyProviders, { sessionToken: browser.sessionToken })).toEqual([]);
-  const expiredPhone = (await t.query(api.linkedDevices.list, { sessionToken: browser.sessionToken })).devices
-    .find((device) => device.deviceId === secondPhone.deviceId);
-  expect(expiredPhone?.signedIn).toBe(false);
-  expect("passkeyProviderEnabled" in expiredPhone!).toBe(false);
-  expect("passkeyProviderUpdatedAt" in expiredPhone!).toBe(false);
+  const expiredPhone = Option.getOrThrow(Arr.findFirst((await t.query(api.linkedDevices.list, { sessionToken: browser.sessionToken })).devices, (device) => device.deviceId === secondPhone.deviceId));
+  expect(expiredPhone.signedIn).toBe(false);
+  expect("passkeyProviderEnabled" in expiredPhone).toBe(false);
+  expect("passkeyProviderUpdatedAt" in expiredPhone).toBe(false);
 });
 
 test("invalid, expired, signed-out, pipeline, orphaned, and other-account sessions are refused or isolated", async () => {
@@ -295,15 +245,10 @@ test("invalid, expired, signed-out, pipeline, orphaned, and other-account sessio
 
   // Stranger account cannot read owner's passkey provider sessions or mutate them.
   expect(await t.query(api.sessions.passkeyProviders, { sessionToken: stranger.sessionToken })).toEqual([]);
-  await expect(t.mutation(api.sessions.reportPasskeyProvider, {
-    sessionToken: stranger.sessionToken,
-    enabled: false,
-    sessionId: phone.sessionId,
-  } as { sessionToken: string; enabled: boolean })).rejects.toThrow();
-  await expect(t.query(api.sessions.passkeyProviders, {
-    sessionToken: stranger.sessionToken,
-    accountId: ownerId,
-  } as { sessionToken: string })).rejects.toThrow();
+  const namingAnother: { sessionToken: string; enabled: boolean } = Object.assign({ sessionId: phone.sessionId }, { sessionToken: stranger.sessionToken, enabled: false });
+  await expect(t.mutation(api.sessions.reportPasskeyProvider, namingAnother)).rejects.toThrow();
+  const readingAnother: { sessionToken: string } = Object.assign({ accountId: ownerId }, { sessionToken: stranger.sessionToken });
+  await expect(t.query(api.sessions.passkeyProviders, readingAnother)).rejects.toThrow();
 
   await t.mutation(api.sessions.reportPasskeyProvider, { sessionToken: stranger.sessionToken, enabled: true });
   expect((await t.query(api.sessions.passkeyProviders, { sessionToken: browser.sessionToken })).map((entry) => entry.sessionId))
@@ -316,8 +261,8 @@ test("invalid, expired, signed-out, pipeline, orphaned, and other-account sessio
     expect(await refusal(t.mutation(api.sessions.reportPasskeyProvider, { sessionToken: badToken, enabled: true }))).toBe(NOT_SIGNED_IN);
     expect(await refusal(t.query(api.sessions.passkeyProviders, { sessionToken: badToken }))).toBe(NOT_SIGNED_IN);
   }
-  expect((await sessionOf(expired.sessionId))?.passkeyProviderEnabled).toBeUndefined();
-  expect((await sessionOf(revoked.sessionId))?.passkeyProviderEnabled).toBeUndefined();
+  expect(Option.flatMapNullishOr(await maybe(sessionOf(expired.sessionId)), (found) => found.passkeyProviderEnabled)).toEqual(Option.none());
+  expect(Option.flatMapNullishOr(await maybe(sessionOf(revoked.sessionId)), (found) => found.passkeyProviderEnabled)).toEqual(Option.none());
 
   // An orphaned session whose account no longer exists is refused.
   await t.run(async ({ db }) => {

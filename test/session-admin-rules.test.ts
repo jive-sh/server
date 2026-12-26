@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { ConvexError } from "convex/values";
-import type { WithoutSystemFields } from "convex/server";
-import type { Doc } from "../convex/_generated/dataModel";
 import { api, internal } from "../convex/_generated/api";
 import { NO_LINKED_DEVICE } from "../convex/model/sessionAdmins";
 import { UNUSABLE_SIGN_IN_REQUEST } from "../convex/model/signInRequests";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
+import { present, type Row } from "./support/calls";
+import { Option, Schema } from "effect";
 
 /** What a session admin's device may decide, and which devices can hold that role or be forgotten. */
 
@@ -20,8 +20,8 @@ async function setUp() {
     "../convex/signInRequests.ts": () => import("../convex/signInRequests"),
   });
   const accountId = await t.run(({ db }) => db.insert("accounts", { username: "owner", webAuthnUserId: "owner", createdAt: 1 }));
-  const deviceWith = (fields: Pick<WithoutSystemFields<Doc<"linkedDevices">>, "kind"> & Partial<WithoutSystemFields<Doc<"linkedDevices">>>) =>
-    t.run(({ db }) => db.insert("linkedDevices", { accountId, trusted: false, firstSeenAt: 1, sessionAdmin: false, ...fields }));
+  const deviceWith = <Field extends keyof Row<"linkedDevices">>(fields: Pick<Row<"linkedDevices">, Field>) =>
+    t.run(({ db }) => db.insert("linkedDevices", { accountId, kind: "browser", trusted: false, firstSeenAt: 1, sessionAdmin: false, ...fields }));
   const sessionOn = async (deviceId: Awaited<ReturnType<typeof deviceWith>>) => {
     const sessionToken = crypto.randomUUID();
     const tokenHash = await sha256Hex(sessionToken);
@@ -41,13 +41,14 @@ test("a session admin decides only a request that still waits, and a computer ne
   const { t, accountId, deviceWith, sessionOn } = await setUp();
   const sessionToken = await sessionOn(await deviceWith({ kind: "computer", publicKey: "own key", sessionAdmin: true }));
   const machineWith = (publicKey: string) => ({ machine: { publicKey, osName: "A computer", keyStorage: "file" } });
-  const refuse = async (fields: Partial<WithoutSystemFields<Doc<"signInRequests">>>) => {
+  const refuse = async <Field extends keyof Row<"signInRequests">>(fields: Pick<Row<"signInRequests">, Field>) => {
     const requestId = await t.run(({ db }) => db.insert("signInRequests", { claimSecretHash: "claim", forAccountId: accountId, expiresAt: LATER, ...fields }));
-    return await t.mutation(api.signInRequests.refuse, { sessionToken, requestId });
+    await t.mutation(api.signInRequests.refuse, { sessionToken, requestId });
   };
-  for (const decided of [{ expiresAt: 1 }, { refusedAt: 1 }, { claimedAt: 1 }, { approvedAccountId: accountId }, machineWith("own key")]) {
-    expect(await refusal(refuse(decided))).toBe(UNUSABLE_SIGN_IN_REQUEST);
-  }
+  for (const refuseDecided of [
+    () => refuse({ expiresAt: 1 }), () => refuse({ refusedAt: 1 }), () => refuse({ claimedAt: 1 }), () => refuse({ approvedAccountId: accountId }),
+    () => refuse(machineWith("own key")),
+  ]) expect(await refusal(refuseDecided())).toBe(UNUSABLE_SIGN_IN_REQUEST);
   await refuse({});
   await refuse(machineWith("another key"));
 });
@@ -70,17 +71,19 @@ test("a phone that takes over its earlier registration is a session admin only i
     const sessionToken = await sessionOn(phone);
     expect(await t.mutation(internal.linkedDevices.checkIn, { sessionToken, device: { kind: "phone", secretHash: name, osName: "Phone", expoPushToken } })).toEqual({ status: "recorded" });
     const rows = await t.run(({ db }) => db.query("approvalDevices").withIndex("by_expo_push_token", (q) => q.eq("expoPushToken", expoPushToken)).collect());
-    expect(rows.map(({ deviceId }) => deviceId)).toEqual([phone]);
-    return (await t.run(({ db }) => db.query("linkedDevices").collect())).some(({ _id, sessionAdmin }) => _id === phone && sessionAdmin === true);
+    expect(rows.map((row) => Option.fromUndefinedOr(row.deviceId))).toEqual([Option.some(phone)]);
+    return Option.contains(Option.fromUndefinedOr((await present(t.run(({ db }) => db.get(phone)))).sessionAdmin), true);
   };
   expect(await isAdminAfterTaking("off", false)).toBe(false);
   expect(await isAdminAfterTaking("on", true)).toBe(true);
 });
 
+const encodePage = Schema.encodeSync(Schema.Struct({ before: Schema.Number, cursor: Schema.OptionFromNullOr(Schema.String) }));
+
 test("the daily cleaning forgets only a device nothing can recognise and nobody named", async () => {
   const { t, deviceWith } = await setUp();
   const kept = [await deviceWith({ kind: "phone", secretHash: "secret" }), await deviceWith({ kind: "computer", publicKey: "key" }), await deviceWith({ kind: "browser", nickname: "Mine" })];
   await deviceWith({ kind: "browser" });
-  await t.mutation(internal.linkedDevices.prune, { page: { before: LATER, cursor: null } });
+  await t.mutation(internal.linkedDevices.prune, { page: encodePage({ before: LATER, cursor: Option.none() }) });
   expect((await t.run(({ db }) => db.query("linkedDevices").collect())).map(({ _id }) => _id)).toEqual(kept);
 });

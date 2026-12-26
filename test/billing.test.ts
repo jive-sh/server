@@ -9,6 +9,8 @@ import { BILLING_STATUS_AUDIENCE, BILLING_STATUS_TOKEN_TYPE, ORGANIZATION_JWKS_P
 import { JIVE_TOKEN_ISSUER } from "../convex/model/es256Jwt";
 import { parseConnectionKey, seal } from "../convex/model/sealing";
 import { fromBase64Url, sha256Hex, toBase64Url } from "../convex/model/tokens";
+import { answerRequests, emptyResponse, firstOf, nthOf, present } from "./support/calls";
+import { publicCoordinatesOf } from "./support/publicCoordinates";
 
 /**
  * Billing details before a managed organization (`model/billing.ts`): off by default, so only a platform admin creates a
@@ -29,7 +31,7 @@ const BILLING_SITE = "https://billing-org-1.convex.site";
 async function setUp() {
   const t = convexTest(schema, modules);
   const now = Date.now();
-  const [admin, person] = await t.run(async (ctx) => {
+  const listed = await t.run(async (ctx) => {
     await ctx.db.insert("organizations", { name: "jive-sh", convexServer: { hosting: "managed", url: BILLING_SERVER, team: 1 } });
     return await Promise.all(["admin", "person"].map(async (username) => {
       const accountId = await ctx.db.insert("accounts", { username, webAuthnUserId: `${username}-handle`, createdAt: now, ...(username === "admin" ? { platformRole: "admin" as const } : {}) });
@@ -38,7 +40,9 @@ async function setUp() {
       return { accountId, sessionToken };
     }));
   });
-  return { t, admin: admin!, person: person! };
+  const admin = firstOf(listed);
+  const person = nthOf(listed, 1);
+  return { t, admin: admin, person: person };
 }
 
 type Fixture = Awaited<ReturnType<typeof setUp>>;
@@ -51,31 +55,27 @@ const requireBilling = (t: Fixture["t"], required: boolean) => t.mutation(intern
 /** A P-256 key pair standing in for the billing organization's `WORKER_SIGNING_KEY`, and its published key set. */
 async function billingKey(kid = "worker-test") {
   const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
-  const publicJwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
-  const jwks = { keys: [{ kty: "EC", crv: "P-256", x: publicJwk.x, y: publicJwk.y, kid, alg: "ES256", use: "sig" }] };
-  const sign = async (input: { readonly header?: Record<string, unknown>; readonly claims: Record<string, unknown> }) => {
+  const jwks = { keys: [{ kty: "EC", crv: "P-256", ...await publicCoordinatesOf(pair.publicKey), kid, alg: "ES256", use: "sig" }] };
+  const signWith = async (header: Readonly<Record<string, unknown>>, claims: Readonly<Record<string, unknown>>) => {
     const encode = (value: unknown) => toBase64Url(new TextEncoder().encode(JSON.stringify(value)));
-    const unsigned = `${encode({ alg: "ES256", typ: BILLING_STATUS_TOKEN_TYPE, kid, ...input.header })}.${encode(input.claims)}`;
+    const unsigned = `${encode({ alg: "ES256", typ: BILLING_STATUS_TOKEN_TYPE, kid, ...header })}.${encode(claims)}`;
     const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(unsigned));
     return `${unsigned}.${toBase64Url(new Uint8Array(signature))}`;
   };
-  return { jwks, sign };
+  return { jwks, signWith, sign: ({ claims }: { readonly claims: Readonly<Record<string, unknown>> }) => signWith({}, claims) };
 }
 
-const statusClaims = (input: { readonly account: string; readonly status?: string; readonly changedAt?: number; readonly now?: number }) => {
-  const iat = Math.floor((input.now ?? Date.now()) / 1000);
-  return { iss: BILLING_SITE, aud: BILLING_STATUS_AUDIENCE, sub: input.account, iat, exp: iat + 120, status: input.status ?? "cardOnFile", changedAt: input.changedAt ?? Date.now() };
+const statusClaims = ({ account, ...claims }: Readonly<Record<string, unknown>> & { readonly account: string }, now = Date.now()) => {
+  const iat = Math.floor(now / 1000);
+  return { iss: BILLING_SITE, aud: BILLING_STATUS_AUDIENCE, sub: account, iat, exp: iat + 120, status: "cardOnFile", changedAt: Date.now(), ...claims };
 };
 
-const realFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = realFetch; });
+let restoreFetch = () => {};
+afterEach(() => { restoreFetch(); });
 
 /** Serves `jwks` as the billing organization's published key set, and nothing else. */
 const serveJwks = (jwks: unknown) => {
-  globalThis.fetch = (async (input: string | URL | Request) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    return url === BILLING_SITE + ORGANIZATION_JWKS_PATH ? Response.json(jwks) : new Response(null, { status: 404 });
-  }) as typeof fetch;
+  restoreFetch = answerRequests(({ url }) => (url === BILLING_SITE + ORGANIZATION_JWKS_PATH ? Response.json(jwks) : emptyResponse(404)));
 };
 
 describe("the managed creation gate", () => {
@@ -120,7 +120,7 @@ describe("the managed creation gate", () => {
     const { t, person } = await setUp();
     expect(await t.mutation(internal.billing.recordStatus, { account: person.accountId, status: "cardOnFile", changedAt: 200 })).toBe("recorded");
     expect(await t.mutation(internal.billing.recordStatus, { account: person.accountId, status: "none", changedAt: 100 })).toBe("stale");
-    expect(await t.run(async (ctx) => (await ctx.db.get(person.accountId))?.billing)).toEqual({ status: "cardOnFile", changedAt: 200 });
+    expect(await present(t.run(async (ctx) => Option.getOrThrow(Option.fromNullishOr((await present(ctx.db.get(person.accountId))).billing))))).toEqual({ status: "cardOnFile", changedAt: 200 });
     expect(await t.mutation(internal.billing.recordStatus, { account: "not-an-account", status: "none", changedAt: 300 })).toBe("refused");
   });
 });
@@ -138,14 +138,14 @@ describe("billing status reports", () => {
       await other.sign({ claims: statusClaims({ account: person.accountId }) }),
       await billing.sign({ claims: { ...statusClaims({ account: person.accountId }), iss: "https://elsewhere.convex.site" } }),
       await billing.sign({ claims: { ...statusClaims({ account: person.accountId }), aud: "jive-organization-worker:jive-sh" } }),
-      await billing.sign({ header: { typ: "JWT" }, claims: statusClaims({ account: person.accountId }) }),
-      await billing.sign({ claims: statusClaims({ account: person.accountId, now: Date.now() - 600_000 }) }),
+      await billing.signWith({ typ: "JWT" }, statusClaims({ account: person.accountId })),
+      await billing.sign({ claims: statusClaims({ account: person.accountId }, Date.now() - 600_000) }),
       await billing.sign({ claims: { ...statusClaims({ account: person.accountId }), exp: Math.floor(Date.now() / 1000) + 3600 } }),
       await billing.sign({ claims: statusClaims({ account: person.accountId, status: "comped" }) }),
       "not.a.token",
     ];
     for (const token of refused) expect(await receive(token)).toBe("refused");
-    expect(await t.run(async (ctx) => (await ctx.db.get(person.accountId))?.billing ?? null)).toBeNull();
+    expect(await present(t.run((ctx) => ctx.db.get(person.accountId)))).not.toHaveProperty("billing");
 
     expect(await receive(await billing.sign({ claims: statusClaims({ account: person.accountId, changedAt: 500 }) }))).toBe("recorded");
     expect((await t.query(api.billing.mine, { sessionToken: person.sessionToken })).managed).toEqual({ status: "allowed" });
@@ -173,7 +173,9 @@ test("a billing access token names only the account, for the billing audience, a
   const signingKey = { keyId: "access-1", keyVersion: sealingKey.version, sealed: await Effect.runPromise(seal(sealingKey, JSON.stringify({ keyId: "access-1", privateKey }))) };
   const now = Date.now();
   const { token, expiresAt } = await Effect.runPromise(signBillingAccessToken({ signingKey, sealingKey, organization: "jive-sh", account: "account-1", now, sessionExpiresAt: now + 120_000 }));
-  const [header, claims] = token.split(".").slice(0, 2).map((part) => JSON.parse(new TextDecoder().decode(fromBase64Url(part))));
+  const listed2 = token.split(".").slice(0, 2).map((part) => JSON.parse(new TextDecoder().decode(fromBase64Url(part))));
+  const header = firstOf(listed2);
+  const claims = nthOf(listed2, 1);
   expect(header).toEqual({ alg: "ES256", typ: BILLING_ACCESS_TOKEN_TYPE, kid: "access-1" });
   expect(claims).toEqual({ iss: JIVE_TOKEN_ISSUER, aud: billingAccessAudience("jive-sh"), sub: "account-1", iat: Math.floor(now / 1000), exp: Math.floor((now + 120_000) / 1000) });
   expect(expiresAt).toBe(Math.floor((now + 120_000) / 1000) * 1000);
@@ -224,7 +226,10 @@ test("two statuses recorded at the same moment keep the first; the same one agai
 test("a post that can't be a billing status token is refused without fetching any key", async () => {
   const { t, person } = await setUp();
   let fetches = 0;
-  globalThis.fetch = (async () => { fetches += 1; return Response.json({ keys: [] }); }) as unknown as typeof fetch;
+  restoreFetch = answerRequests(() => {
+    fetches += 1;
+    return Response.json({ keys: [] });
+  });
   const billing = await billingKey();
   expect(await t.action(internal.billing.receiveStatus, { token: "junk" })).toBe("refused");
   expect(await t.action(internal.billing.receiveStatus, { token: await billing.sign({ claims: { ...statusClaims({ account: person.accountId }), iss: "https://elsewhere.convex.site" } }) })).toBe("refused");

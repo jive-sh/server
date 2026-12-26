@@ -2,6 +2,8 @@ import { expect, mock, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { api, internal } from "../convex/_generated/api";
 import schema from "../convex/schema";
+import { Array as Arr, Option } from "effect";
+import { answerRequests, printedText } from "./support/calls";
 
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
@@ -22,26 +24,26 @@ async function fixture() {
   };
 }
 
-function fakeNpm(names: string[], missingCursor?: string) {
+/** npm's names, but for `unpublished`, which are cursors to pages that no longer start with themselves. */
+function fakeNpm(names: string[], unpublished: ReadonlyArray<string> = []) {
   const starts: string[] = [];
-  const get = mock(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-    const url = new URL(String(input));
+  const get = mock(async (request: Request) => {
+    const url = new URL(request.url);
     expect(url.origin + url.pathname).toBe("https://replicate.npmjs.com/registry/_all_docs");
-    expect(new Headers(init?.headers).get("npm-replication-opt-in")).toBe("true");
-    expect(url.searchParams.get("inclusive_end")).toBe("false");
+    expect(Option.fromNullOr(request.headers.get("npm-replication-opt-in"))).toEqual(Option.some("true"));
+    expect(Option.fromNullOr(url.searchParams.get("inclusive_end"))).toEqual(Option.some("false"));
     expect(url.searchParams.has("include_docs")).toBe(false);
-    const start = JSON.parse(url.searchParams.get("startkey")!) as string;
-    const end = JSON.parse(url.searchParams.get("endkey")!) as string;
+    const bound = (name: string) => printedText(Option.getOrThrow(Option.fromNullOr(url.searchParams.get(name))));
+    const start = bound("startkey");
+    const end = bound("endkey");
     expect(start).not.toContain("@");
     expect(end).not.toContain("@");
     starts.push(start);
     // Return short pages and simulate one unpublished cursor to exercise inclusive paging.
-    const ids = names.filter((name) => name >= start && name < end && !(name === start && start === missingCursor)).sort().slice(0, 2);
+    const ids = names.filter((name) => name >= start && name < end && !(name === start && unpublished.includes(name))).sort().slice(0, 2);
     return Response.json({ rows: ids.map((id) => ({ id })) });
   });
-  const original = globalThis.fetch;
-  globalThis.fetch = Object.assign(get, { preconnect: original.preconnect });
-  return { starts, requests: get.mock.calls, restore: () => { globalThis.fetch = original; } };
+  return { starts, requests: get.mock.calls, restore: answerRequests(get) };
 }
 
 test("each minute adds new names from every convention and preserves existing names and first-seen times", async () => {
@@ -60,7 +62,7 @@ test("each minute adds new names from every convention and preserves existing na
     ...Object.keys(kinds), "@jive-team/agentic-workflow-hidden", "jive-agentic-workflow-", "jive-resource-provider-",
     "unrelated-package", "example-tool-x", "jive-chat-x", "jive-abstract", "jive-connector", "jive-resource-provider",
   ];
-  const npm = fakeNpm(names, "jive-agentic-workflow-alpha");
+  const npm = fakeNpm(names, ["jive-agentic-workflow-alpha"]);
   try {
     const { refresh, entries, list, workflows } = await fixture();
     expect(await workflows()).toEqual([]);
@@ -91,7 +93,7 @@ test("each minute adds new names from every convention and preserves existing na
     expect(await refresh()).toBe(1);
     expect(await refresh()).toBe(0);
     const second = await entries();
-    expect(second.find(({ name }) => name === newName)).toMatchObject({ kind: "workflow", firstSeenAt: secondMinute });
+    expect(Option.getOrThrow(Arr.findFirst(second, ({ name }) => name === newName))).toMatchObject({ kind: "workflow", firstSeenAt: secondMinute });
     expect(second.filter(({ name }) => name !== newName)).toEqual(first);
   } finally {
     npm.restore();

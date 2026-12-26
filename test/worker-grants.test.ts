@@ -1,17 +1,19 @@
 import { expect, test } from "bun:test";
 import { convexTest } from "convex-test";
-import { componentsGeneric, makeFunctionReference } from "convex/server";
 import type { FunctionReference } from "convex/server";
 import { v } from "convex/values";
+import { api } from "../convex/_generated/api";
 import schema from "../convex/schema";
 import accountKeysSchema from "../convex/components/accountKeys/schema";
 import { mutation } from "../convex/components/accountKeys/_generated/server";
 import { workerRequestMessage } from "../convex/model/workerGrants";
-import { fromBase64Url, sha256Hex, toBase64Url } from "../convex/model/tokens";
+import { sha256Hex, toBase64Url } from "../convex/model/tokens";
 import { workerSigningFixture } from "./worker-signing-fixture";
+import { componentFunction, present, rememberVariables, tokenParts } from "./support/calls";
 
-const issue = makeFunctionReference<"action">("organizations:workerToken");
-const fixtureStore = componentsGeneric().accountKeys.fixture!.seed as unknown as FunctionReference<"mutation", "internal">;
+const issue = api.organizations.workerToken;
+const fixtureStore: FunctionReference<"mutation", "internal"> = componentFunction("accountKeys", "fixture", "seed");
+const withdraw: FunctionReference<"mutation", "internal"> = componentFunction("accountKeys", "fixture", "withdraw");
 const fixtureModule = {
   seed: mutation({
     args: { value: v.any() },
@@ -20,8 +22,8 @@ const fixtureModule = {
   withdraw: mutation({
     args: { organizationId: v.string() },
     handler: async (ctx, { organizationId }) => {
-      const key = await ctx.db.query("workerSigningKeys").withIndex("by_organization", q => q.eq("organizationId", organizationId)).unique();
-      if (key !== null) await ctx.db.delete(key._id);
+      const key = await present(ctx.db.query("workerSigningKeys").withIndex("by_organization", q => q.eq("organizationId", organizationId)).unique());
+      await ctx.db.delete(key._id);
     },
   }),
 };
@@ -51,7 +53,7 @@ test("worker grants require a live owner session, its linked machine signature, 
     return { deviceId, session, organizationId, membership };
   });
   const signed = async (signedAt: number, purpose: "work" | "intake" = "work") => {
-    const organization = "jive-sh";
+    const organization = "jive-sh" as const;
     const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(
       workerRequestMessage({ organization, purpose, signedAt, sessionHash: tokenHash }),
     ));
@@ -64,19 +66,17 @@ test("worker grants require a live owner session, its linked machine signature, 
   const key = { version: 1, key: crypto.getRandomValues(new Uint8Array(32)) };
   const active = await workerSigningFixture("jive-sh", key);
   await t.run(async (ctx) => { await ctx.runMutation(fixtureStore, { value: { ...active, organizationId: setup.organizationId } }); });
-  const previous = process.env["CONNECTION_KEY"];
+  const restoreVariables = rememberVariables(["CONNECTION_KEY"]);
   process.env["CONNECTION_KEY"] = "1:" + btoa(String.fromCharCode(...key.key));
   try {
-    for (const bad of [{ ...valid, signature: "swapped" }, { ...valid, purpose: "intake" }, { ...valid, sessionToken: "another-session" }, await signed(now - 360_000)]) {
+    for (const bad of [{ ...valid, signature: "swapped" }, { ...valid, purpose: "intake" as const }, { ...valid, sessionToken: "another-session" }, await signed(now - 360_000)]) {
       await expect(t.action(issue, bad)).rejects.toThrow(refused);
     }
     const grant = await t.action(issue, valid);
     expect(grant.deployment).toBe("https://fixture.convex.cloud");
     expect(grant.expiresAt).toBeLessThanOrEqual(now + 180_000);
-    const payload = JSON.parse(new TextDecoder().decode(fromBase64Url(grant.token.split(".")[1])));
-    expect(payload).toMatchObject({ organization: "jive-sh", purpose: "work", device: setup.deviceId, workflows: ["skillRefinement", "skillRefinementRetries"] });
+    expect(tokenParts(grant.token).claims).toMatchObject({ organization: "jive-sh", purpose: "work", device: setup.deviceId, workflows: ["skillRefinement", "skillRefinementRetries"] });
     expect(await (await t.fetch("/.well-known/jwks.json")).json()).toEqual({ keys: [active.publicKey] });
-    const withdraw = componentsGeneric().accountKeys.fixture!.withdraw as unknown as FunctionReference<"mutation", "internal">;
     await t.run(async (ctx) => { await ctx.runMutation(withdraw, { organizationId: setup.organizationId }); });
     await expect(t.action(issue, valid)).rejects.toThrow(refused);
     expect(await (await t.fetch("/.well-known/jwks.json")).json()).toEqual({ keys: [] });
@@ -93,7 +93,6 @@ test("worker grants require a live owner session, its linked machine signature, 
     await t.run(ctx => ctx.db.patch(setup.deviceId, { signedOutAt: Date.now() }));
     await expect(t.action(issue, valid)).rejects.toThrow(refused);
   } finally {
-    if (previous === undefined) delete process.env["CONNECTION_KEY"];
-    else process.env["CONNECTION_KEY"] = previous;
+    restoreVariables();
   }
 });

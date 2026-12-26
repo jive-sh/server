@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import { Data, Effect, Schema, pipe } from "effect";
+import { Data, Effect, Option, Schema, pipe } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { HiddenPrompts } from "./hiddenPrompt";
 
@@ -48,16 +48,18 @@ function convexRun(args: ReadonlyArray<string>): Effect.Effect<string, ConnectNp
       if (exitCode !== 0) throw new Error(stderr.trim().split("\n").slice(-3).join("\n"));
       return stdout;
     },
-    catch: (cause) => new ConnectNpmFailed({ reason: `convex run ${args[0]} failed: ${cause instanceof Error ? cause.message : String(cause)}` }),
+    catch: (cause) => new ConnectNpmFailed({ reason: `convex run ${args.slice(0, 1).join("")} failed: ${cause instanceof Error ? cause.message : String(cause)}` }),
   });
 }
 
 const program = Effect.gen(function* () {
-  const organization = options.organization;
-  if (organization === undefined) return yield* new ConnectNpmFailed({ reason: "pass --organization <name>, the Jive organization the npm account belongs to" });
-  const deploymentArgs = options.deployment === undefined ? [] : ["--deployment", options.deployment];
+  const maybeOrganization = Option.fromUndefinedOr(options.organization);
+  if (Option.isNone(maybeOrganization)) return yield* new ConnectNpmFailed({ reason: "pass --organization <name>, the Jive organization the npm account belongs to" });
+  const organization = maybeOrganization.value;
+  const maybeDeployment = Option.fromUndefinedOr(options.deployment);
+  const deploymentArgs = Option.match(maybeDeployment, { onNone: () => [], onSome: (deployment) => ["--deployment", deployment] });
   const registry = options["npm-registry"].replace(/\/+$/, "");
-  yield* Effect.logInfo(`Connecting an npm account to organization ${organization} on deployment ${options.deployment ?? "(this checkout's configured one)"}`);
+  yield* Effect.logInfo(`Connecting an npm account to organization ${organization} on deployment ${Option.getOrElse(maybeDeployment, () => "(this checkout's configured one)")}`);
 
   const prompts = new HiddenPrompts();
   const token = (yield* prompts.ask("npm access token (hidden): ")).trim();

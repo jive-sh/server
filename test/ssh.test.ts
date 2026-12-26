@@ -3,12 +3,13 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
-import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
 import { organizationOwnedBy, registerAccount, sessionOfAccountNamed } from "./support/accounts";
-import { SERVER_DIR, TEST_CONNECTION_KEY, TIMEOUT, convex, generateGithubActionsJwks, initLocalDeployment, startDevServer, type DevServer } from "./support/localBackend";
+import { SERVER_DIR, TEST_CONNECTION_KEY, TIMEOUT, convex, generateGithubActionsJwks, initLocalDeployment, startDevServer, stopDevServers } from "./support/localBackend";
 import { createSoftwarePasskey } from "./support/softwareAuthenticator";
 import { concat, gitSignedData, keyBlobOf, runInDirectory, sshString, text, verifyGitSignature } from "./support/sshSignature";
+import { nthOf, printedFields, printedRows, refusal } from "./support/calls";
+import { Array as Arr, Option, Schema } from "effect";
 
 /**
  * Signing with the account's SSH key, end to end on the local backend: an account has its key from sign-up, and
@@ -20,18 +21,16 @@ import { concat, gitSignedData, keyBlobOf, runInDirectory, sshString, text, veri
 /** Where this test writes the files it hands ssh-keygen; gitignored and deleted afterwards. */
 const SCRATCH_DIR = resolve(SERVER_DIR, ".test-ssh");
 
-let devServer: DevServer | undefined;
 let client: ConvexHttpClient;
 
 beforeAll(async () => {
   await initLocalDeployment({ GITHUB_ACTIONS_JWKS: (await generateGithubActionsJwks()).jwks, WEBSITE_DOMAIN: "jive.sh", CONNECTION_KEY: TEST_CONNECTION_KEY });
-  devServer = await startDevServer();
-  client = new ConvexHttpClient(devServer.url);
+  client = new ConvexHttpClient((await startDevServer()).url);
   mkdirSync(SCRATCH_DIR, { recursive: true });
 }, TIMEOUT);
 
 afterAll(async () => {
-  await devServer?.stop();
+  await stopDevServers();
   rmSync(SCRATCH_DIR, { recursive: true, force: true });
 });
 
@@ -43,12 +42,6 @@ async function sign(sessionToken: string, data: Uint8Array): Promise<Uint8Array>
 }
 
 const run = (command: ReadonlyArray<string>) => runInDirectory({ directory: SCRATCH_DIR, command });
-
-async function refusal(call: Promise<unknown>): Promise<string> {
-  const error = await call.then(() => undefined, (cause: unknown) => cause);
-  expect(error).toBeInstanceOf(ConvexError);
-  return String((error as ConvexError<string>).data);
-}
 
 describe("the account's SSH key", () => {
   test("exists as soon as sign-up returns, as an ed25519 OpenSSH public key that ssh-keygen reads", async () => {
@@ -62,16 +55,18 @@ describe("the account's SSH key", () => {
     expect(fingerprint.output).toContain("(ED25519)");
 
     const other = await client.query(api.ssh.publicKey, { sessionToken: await signedIn() });
-    expect(other.publicKey.split(" ")[1]).not.toBe(publicKey.split(" ")[1]);
+    expect(nthOf(other.publicKey.split(" "), 1)).not.toBe(nthOf(publicKey.split(" "), 1));
   }, TIMEOUT);
+
+  const decodeSealedKey = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ sealed: Schema.Struct({ keyVersion: Schema.Number, sealedPrivateKey: Schema.String }) })));
 
   test("is stored sealed under CONNECTION_KEY", async () => {
     const sessionToken = await signedIn();
-    const stored = JSON.parse(await convex(["run", "ssh:sealedKey", JSON.stringify({ sessionToken })]));
-    expect(stored.sealed.keyVersion).toBe(1);
-    expect(stored.sealed.sealedPrivateKey).toMatch(/^[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]+$/);
+    const { sealed } = decodeSealedKey(await convex(["run", "ssh:sealedKey", JSON.stringify({ sessionToken })]));
+    expect(sealed.keyVersion).toBe(1);
+    expect(sealed.sealedPrivateKey).toMatch(/^[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]+$/);
     // A PKCS#8 Ed25519 key in the clear starts with this DER prefix, base64 "MC4CAQAwBQYDK2Vw".
-    expect(stored.sealed.sealedPrivateKey).not.toContain("MC4CAQAwBQYDK2Vw");
+    expect(sealed.sealedPrivateKey).not.toContain("MC4CAQAwBQYDK2Vw");
   }, TIMEOUT);
 });
 
@@ -124,27 +119,25 @@ describe("signing", () => {
 describe("every account has its key", () => {
   test("an account the seed command creates gets its key too", async () => {
     const webAuthnUserId = crypto.randomUUID();
-    const seeded = JSON.parse(await convex(["run", "seed:accountWithPasskey", JSON.stringify({
+    const seeded = printedFields(await convex(["run", "seed:accountWithPasskey", JSON.stringify({
       webAuthnUserId, credentialId: `seeded-${webAuthnUserId}`, publicKey: "not-used-here", passkeyCreatedAt: 1,
-    })])) as { username: string; created: boolean };
-    expect(seeded.created).toBe(true);
-    const accounts = async () => JSON.parse(await convex(["run", "ssh:accounts", "{}"])) as Array<{ accountId: string; username: string }>;
-    const seededAccount = (await accounts()).find((account) => account.username === seeded.username)!;
+    })]));
+    expect(seeded["created"]).toBe(true);
+    const accounts = printedRows(await convex(["run", "ssh:accounts", "{}"]));
+    const { accountId } = Option.getOrThrow(Arr.findFirst(accounts, (account) => account["username"] === seeded["username"]));
     // The seed is a mutation, so the key is made by the action it schedules; wait for it.
-    let key = null;
-    for (let attempt = 0; attempt < 20 && key === null; attempt += 1) {
-      key = JSON.parse(await convex(["run", "--component", "accountKeys", "ssh:publicKey", JSON.stringify({ accountId: seededAccount.accountId })]));
-      if (key === null) await Bun.sleep(500);
-    }
-    expect(key).toMatchObject({ publicKey: expect.stringMatching(new RegExp(`^ssh-ed25519 \\S+ jive\\.sh$`)) });
+    const readKey = async () => (await convex(["run", "--component", "accountKeys", "ssh:publicKey", JSON.stringify({ accountId })])).trim();
+    const isMissing = (printed: string) => printed === "" || printed === "null";
+    for (let attempt = 0; attempt < 20 && isMissing(await readKey()); attempt += 1) await Bun.sleep(500);
+    expect(printedFields(await readKey())).toMatchObject({ publicKey: expect.stringMatching(new RegExp(`^ssh-ed25519 \\S+ jive\\.sh$`)) });
   }, TIMEOUT);
 
   test("the deploy's after-deploy step finds every account with a key, and creates none twice", async () => {
     const args = JSON.stringify({ sourceCommitSha: "after-deploy-test", environment: "latest" });
-    const first = JSON.parse(await convex(["run", "ssh:afterDeploy", args])) as { accounts: number; created: number };
-    expect(first.accounts).toBeGreaterThan(0);
-    const second = JSON.parse(await convex(["run", "ssh:afterDeploy", args])) as { accounts: number; created: number };
-    expect(second).toEqual({ accounts: first.accounts, created: 0 });
+    const first = printedFields(await convex(["run", "ssh:afterDeploy", args]));
+    expect(Number(first["accounts"])).toBeGreaterThan(0);
+    const second = printedFields(await convex(["run", "ssh:afterDeploy", args]));
+    expect(second).toEqual({ accounts: first["accounts"], created: 0 });
   }, TIMEOUT);
 });
 
@@ -222,7 +215,7 @@ describe("the organization's npm connection", () => {
     const args = { sessionToken: await signedIn(), repositoryOwner: seeded.repositoryOwner, repositoryName: seeded.repositoryName };
     await saveToken(seeded.organizationId);
     for (const { path, extra } of [{ path: "npmSessions:token", extra: {} }, { path: "npmSessions:save", extra: { token: "attacker-token" } }]) {
-      const failed = await client.action(makeFunctionReference<"action">(path), { ...args, ...extra }).then(() => undefined, (cause: unknown) => String(cause));
+      const failed = await client.action(makeFunctionReference<"action">(path), { ...args, ...extra }).then(() => "it answered", (cause: unknown) => String(cause));
       expect(failed).toContain("Could not find public function");
     }
     const fromComponent = JSON.parse(await convex(["run", "npmConnection:token", JSON.stringify({ organizationId: seeded.organizationId }), "--component", "accountKeys"]));

@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { ConvexError } from "convex/values";
-import type { WithoutSystemFields } from "convex/server";
-import type { Doc } from "../convex/_generated/dataModel";
 import { internal } from "../convex/_generated/api";
 import { MANAGED_REFUSALS } from "../convex/model/billing";
 import { UNUSABLE_SIGN_IN_REQUEST } from "../convex/model/signInRequests";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
+import { type Row, withNulls } from "./support/calls";
+import { Option } from "effect";
 
 /** Approving a program's request by its link, and finishing a managed organization's creation: who may, and once. */
 
@@ -30,7 +30,7 @@ async function setUp() {
     };
   });
   /** Opens a request like one a program made, and answers how its link approves it. */
-  const requestLike = async (fields: Partial<WithoutSystemFields<Doc<"signInRequests">>>) => {
+  const requestLike = async <Field extends keyof Row<"signInRequests">>(fields: Pick<Row<"signInRequests">, Field>) => {
     const requestId = await t.run(({ db }) => db.insert("signInRequests", { claimSecretHash: "claim", expiresAt: now + 60_000, approvalLinkHash, ...fields }));
     const approve = () => t.mutation(internal.auth.openSession, {
       accountId: ids.accountId, passkeyId: ids.passkeyId, tokenHash: crypto.randomUUID(), signInRequestId: requestId, approvalLinkSecret: LINK,
@@ -49,12 +49,15 @@ async function refusal(call: Promise<unknown>): Promise<unknown> {
 
 test("a link approves neither a request that ended, was claimed or refused, nor one somebody approved", async () => {
   const { requestLike, now, otherId } = await setUp();
-  const unusable = [{ expiresAt: now - 1 }, { claimedAt: 1 }, { refusedAt: 1 }, { approvedAccountId: otherId, approvedAt: 1 }];
-  for (const fields of unusable) {
+  const refuses = async <Field extends keyof Row<"signInRequests">>(fields: Pick<Row<"signInRequests">, Field>) => {
     const { approve, stored } = await requestLike(fields);
     expect(await refusal(approve())).toBe(UNUSABLE_SIGN_IN_REQUEST);
     expect(await stored()).toEqual([expect.objectContaining(fields)]);
-  }
+  };
+  await refuses({ expiresAt: now - 1 });
+  await refuses({ claimedAt: 1 });
+  await refuses({ refusedAt: 1 });
+  await refuses({ approvedAccountId: otherId, approvedAt: 1 });
 });
 
 test("approving by the link uses it up", async () => {
@@ -87,8 +90,8 @@ test("only the account whose project was claimed finishes a managed creation wit
     await db.insert("organizationCreations", { name: "unclaimed", accountId, projectRequested: false, deploymentRequested: false });
     await db.insert("organizationCreations", { name: "others", accountId: otherId, projectRequested: true, deploymentRequested: false });
   });
-  const refusalFor = (name: string) => t.query(internal.organizations.creator, { sessionToken: "owner-session", name });
-  expect(await refusalFor("mine")).toEqual({ status: "signedIn", accountId, managedRefusal: null });
+  const refusalFor = async (name: string): Promise<unknown> => await t.query(internal.organizations.creator, { sessionToken: "owner-session", name });
+  expect(await refusalFor("mine")).toEqual({ status: "signedIn", accountId, ...withNulls({ managedRefusal: Option.none() }) });
   for (const name of ["unclaimed", "others", "new"]) {
     expect(await refusalFor(name)).toEqual({ status: "signedIn", accountId, managedRefusal: MANAGED_REFUSALS.needsBilling });
   }

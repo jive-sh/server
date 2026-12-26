@@ -1,9 +1,23 @@
 import { Data, Effect } from "effect";
 
-export class PromptCancelled extends Data.TaggedError("PromptCancelled")<{}> {
+export class PromptCancelled extends Data.TaggedError("PromptCancelled") {
   override get message(): string {
     return "cancelled";
   }
+}
+
+const noPromptWaits = () => {};
+
+/** What prompts read: a terminal, or a pipe, which has no raw mode to turn on. */
+export interface PromptInput {
+  readonly isTTY: boolean;
+  setEncoding(encoding: "utf8"): unknown;
+  on(event: "data", listener: (chunk: string) => void): unknown;
+  off(event: "data", listener: (chunk: string) => void): unknown;
+  once(event: "end", listener: () => void): unknown;
+  pause(): unknown;
+  resume(): unknown;
+  setRawMode(isRaw: boolean): unknown;
 }
 
 /**
@@ -15,14 +29,14 @@ export class PromptCancelled extends Data.TaggedError("PromptCancelled")<{}> {
 export class HiddenPrompts {
   private pending = "";
   private ended = false;
-  /** Re-checks the waiting prompt; set while one waits. */
-  private recheck: (() => void) | undefined;
+  /** Re-checks the waiting prompt; does nothing while none waits. */
+  private recheck: () => void = noPromptWaits;
 
-  constructor(private readonly stdin: NodeJS.ReadStream = process.stdin) {
+  constructor(private readonly stdin: PromptInput = process.stdin) {
     // Listened to for the object's whole life: a pipe can end while no prompt is waiting.
     stdin.once("end", () => {
       this.ended = true;
-      this.recheck?.();
+      this.recheck();
     });
   }
 
@@ -30,7 +44,7 @@ export class HiddenPrompts {
   ask(question: string): Effect.Effect<string, PromptCancelled> {
     return Effect.callback<string, PromptCancelled>((resume) => {
       const { stdin } = this;
-      const terminal = stdin.isTTY === true;
+      const terminal = stdin.isTTY;
       // Raw mode before the prompt appears: anything typed in between would otherwise be echoed by the terminal.
       if (terminal) stdin.setRawMode(true);
       process.stderr.write(question);
@@ -43,7 +57,7 @@ export class HiddenPrompts {
       };
       const done = (outcome: Effect.Effect<string, PromptCancelled>) => {
         stdin.off("data", onData);
-        this.recheck = undefined;
+        this.recheck = noPromptWaits;
         if (terminal) stdin.setRawMode(false);
         stdin.pause();
         process.stderr.write("\n");
@@ -74,7 +88,7 @@ export class HiddenPrompts {
         return false;
       };
       if (takeLine()) return;
-      this.recheck = () => void takeLine();
+      this.recheck = () => { takeLine(); };
       stdin.setEncoding("utf8");
       stdin.on("data", onData);
       stdin.resume();

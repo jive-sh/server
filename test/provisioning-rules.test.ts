@@ -9,33 +9,34 @@ import { CONVEX_DEPLOYMENT_IMPLEMENTATION, mintableDeployment } from "../convex/
 import { insertPipelineSession } from "../convex/model/pipelineSessions";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
+import { Option, Schema } from "effect";
+import { answerRequests, lastOf, maybe, present, rememberVariables } from "./support/calls";
 
 /** What a pipeline or a person gets for an organization's server and npm account, one rule at a time. */
 
-const realFetch = globalThis.fetch;
-const variables = ["CONNECTION_KEY", "CONVEX_TEAM_ID", "CONVEX_TEAM_ACCESS_TOKEN", "CONVEX_MANAGEMENT_API_URL"];
-const before = Object.fromEntries(Object.entries(process.env).filter(([name]) => variables.includes(name)));
+const restoreVariables = rememberVariables(["CONNECTION_KEY", "CONVEX_TEAM_ID", "CONVEX_TEAM_ACCESS_TOKEN", "CONVEX_MANAGEMENT_API_URL"]);
+const restores: Array<() => void> = [];
 beforeEach(() => {
   Object.assign(process.env, { CONNECTION_KEY: `1:${btoa("k".repeat(32))}`, CONVEX_TEAM_ID: "7", CONVEX_TEAM_ACCESS_TOKEN: "team-token", CONVEX_MANAGEMENT_API_URL: "https://management.example" });
 });
 afterEach(() => {
-  globalThis.fetch = realFetch;
-  for (const name of variables) delete process.env[name];
-  Object.assign(process.env, before);
+  for (const restore of restores.splice(0).reverse()) restore();
+  restoreVariables();
 });
 
 const SERVER = "https://acme.convex.cloud";
 const PRODUCTION = { name: "acme-1", deploymentUrl: SERVER, deploymentType: "prod", kind: "cloud" };
 const API = { url: "https://management.example", token: "team-token" };
 
+const decodeKeyRequest = Schema.decodeUnknownSync(Schema.Struct({ allowedActions: Schema.Array(Schema.String) }));
+
 /** Convex's Management API with these deployments in the organization's project. Answers the deploy keys asked for. */
 function fakeConvex(deployments: ReadonlyArray<typeof PRODUCTION>, meanwhile: () => Promise<unknown> = () => Promise.resolve()) {
   const keys: Array<{ readonly allowedActions: ReadonlyArray<string> }> = [];
-  const answer = async (input: string | URL | Request, init?: RequestInit) => {
-    const request = new Request(input, init);
+  restores.push(answerRequests(async (request) => {
     const { pathname } = new URL(request.url);
     if (pathname.endsWith("/create_deploy_key")) {
-      keys.push(await request.json());
+      keys.push(decodeKeyRequest(await request.json()));
       return Response.json({ deployKey: "deploy-key" });
     }
     if (pathname.endsWith("/create_project")) return Response.json({ id: 3, slug: "acme-2" });
@@ -44,8 +45,7 @@ function fakeConvex(deployments: ReadonlyArray<typeof PRODUCTION>, meanwhile: ()
     if (pathname.startsWith("/projects/1/")) return Response.json([{ ...PRODUCTION, name: "own-1", deploymentUrl: "https://own.convex.cloud" }]);
     await meanwhile();
     return Response.json(deployments);
-  };
-  globalThis.fetch = Object.assign(answer, { preconnect: realFetch.preconnect });
+  }));
   return keys;
 }
 
@@ -85,11 +85,11 @@ test("a pipeline's session opens nothing once it expired, or when it lacks its j
   const open = async (sessionToken: string, fields: Pick<WithoutSystemFields<Doc<"pipelineSessions">>, "expiresAt" | "job">) => {
     const tokenHash = await sha256Hex(sessionToken);
     await t.run(({ db }) => db.insert("pipelineSessions", { ...row, tokenHash, ...fields }));
-    return await t.query(internal.pipelineSessions.pipeline, { sessionToken });
+    return await maybe(t.query(internal.pipelineSessions.pipeline, { sessionToken }));
   };
-  expect(await open("live", { expiresAt: now + 60_000, job: JOB })).toMatchObject({ codeRepositoryId: repository, environment: "latest" });
-  expect(await open("expired", { expiresAt: now, job: JOB })).toBeNull();
-  expect(await open("without claims", { expiresAt: now + 60_000 })).toBeNull();
+  expect(await open("live", { expiresAt: now + 60_000, job: JOB })).toMatchObject(Option.some({ codeRepositoryId: repository, environment: "latest" }));
+  expect(await open("expired", { expiresAt: now, job: JOB })).toEqual(Option.none());
+  expect(await open("without claims", { expiresAt: now + 60_000 })).toEqual(Option.none());
 });
 
 test("a pipeline's repository is found by both of GitHub's ids, so one whose owner changed is another", async () => {
@@ -138,7 +138,7 @@ test("a new project counts only under the name asked for, and a key changes the 
   await expect(createProject(API, { team: 7, slug: "acme" })).rejects.toThrow(`Convex created project "acme" as "acme-2"`);
   for (const mayManageEnvironment of [false, true]) {
     await createDeployKey(API, { deployment: PRODUCTION, name: "key", now: 1, mayManageEnvironment });
-    expect(keys.map(({ allowedActions }) => allowedActions.includes("deployment:env:write")).at(-1)).toBe(mayManageEnvironment);
+    expect(lastOf(keys.map(({ allowedActions }) => allowedActions.includes("deployment:env:write")))).toBe(mayManageEnvironment);
   }
 });
 
@@ -166,7 +166,7 @@ test("an organization's later npm token replaces the first, and one sealed under
   const read = () => t.action(npmConnection.token, { organizationId: "acme" });
   for (const token of ["first", "second"]) {
     await t.action(npmConnection.save, { organizationId: "acme", token });
-    expect(await read()).toEqual({ token });
+    expect(await present(read())).toEqual({ token });
   }
   process.env["CONNECTION_KEY"] = `2:${btoa("k".repeat(32))}`;
   await expect(read()).rejects.toThrow("sealed under CONNECTION_KEY version 1, but the deployment holds version 2");

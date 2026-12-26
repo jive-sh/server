@@ -2,11 +2,11 @@ import { expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { ConvexError } from "convex/values";
 import { Array as Arr, Option } from "effect";
-import type { WithoutSystemFields } from "convex/server";
 import type { Doc, Id } from "../convex/_generated/dataModel";
 import { approvalRegistrations, registerApproval } from "../convex/model/approvalDevices";
 import { forgetDevice, joinDevices } from "../convex/model/linkedDevices";
 import schema from "../convex/schema";
+import { present, type Row } from "./support/calls";
 
 /** What joining, forgetting and registering a device keep, move and delete, row by row. */
 
@@ -21,13 +21,13 @@ async function twoAccounts() {
     other: await db.insert("accounts", { username: "other", webAuthnUserId: "other", createdAt: 1 }),
   }));
   /** Adds a device and answers its row as stored. */
-  const deviceOf = (accountId: Id<"accounts">, fields: Partial<WithoutSystemFields<Doc<"linkedDevices">>>) => t.run(async ({ db }) => {
+  const deviceOf = <Field extends keyof Row<"linkedDevices">>(accountId: Id<"accounts">, fields: Pick<Row<"linkedDevices">, Field>) => t.run(async ({ db }) => {
     const deviceId = await db.insert("linkedDevices", { accountId, kind: "phone", trusted: false, firstSeenAt: 1, ...fields });
-    return Option.getOrThrow(Option.fromNullOr(await db.get(deviceId)));
+    return await present(db.get(deviceId));
   });
-  const sessionOn = (device: Doc<"linkedDevices">, fields: Partial<WithoutSystemFields<Doc<"sessions">>>) => t.run(async ({ db }) => {
+  const sessionOn = <Field extends keyof Row<"sessions">>(device: Doc<"linkedDevices">, fields: Pick<Row<"sessions">, Field>) => t.run(async ({ db }) => {
     const sessionId = await db.insert("sessions", { accountId: device.accountId, deviceId: device._id, tokenHash: crypto.randomUUID(), origin: "browser", createdAt: 1, expiresAt: LATER, ...fields });
-    return Option.getOrThrow(Option.fromNullOr(await db.get(sessionId)));
+    return await present(db.get(sessionId));
   });
   return { t, deviceOf, sessionOn, ...ids };
 }
@@ -91,7 +91,7 @@ test("only a phone registers a push token, and a device it moves away from is no
   const phone = await deviceOf(owner, { secretHash: "phone", sessionAdmin: true });
   await registerOn(await sessionOn(phone, {}));
   const devices = await t.run(({ db }) => db.query("linkedDevices").collect());
-  expect(devices.filter(({ sessionAdmin }) => sessionAdmin === true).map(({ _id }) => _id)).toEqual([phone._id]);
+  expect(devices.filter((device) => Option.contains(Option.fromUndefinedOr(device.sessionAdmin), true)).map(({ _id }) => _id)).toEqual([phone._id]);
 });
 
 test("a request is pushed only to the account's own devices that are session admins", async () => {

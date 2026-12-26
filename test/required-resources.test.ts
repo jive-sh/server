@@ -11,6 +11,7 @@ import { Effect, Option } from "effect";
 import { NOT_SIGNED_IN } from "../convex/model/sessions";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
+import { answerRequests, firstOf, maybe, present, rememberVariables } from "./support/calls";
 
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
@@ -52,21 +53,20 @@ async function fixture() {
     await db.insert("organizationMemberships", { organizationId: registered, accountId: owner, role: "owner" });
     return { organization, other, registered };
   });
-  const choose = (sessionToken: string, overrides: Partial<{ name: string; verifiedServer: typeof verifiedServer }> = {}) =>
+  const choose = (sessionToken: string, overrides: { readonly name: string } | { readonly verifiedServer: typeof verifiedServer } | Record<string, never> = {}) =>
     t.mutation(internal.organizations.recordRequiredResource, {
       sessionToken, name: "ozyman42", resource: "infrastructureRepository", verifiedServer, repository: verifiedRepository, ...overrides,
     });
   return { t, ...rows, choose };
 }
 
-const pipelineCaller = (overrides: Partial<{ repositoryId: string; repositoryOwnerId: string }> = {}) => ({
+const pipelineCaller = (repositoryOwnerId: string = OZYMAN42_REPOSITORY.ownerImmutableId) => ({
   repositoryId: OZYMAN42_REPOSITORY.immutableId,
-  repositoryOwnerId: OZYMAN42_REPOSITORY.ownerImmutableId,
+  repositoryOwnerId,
   repository: { owner: "ozyman42", name: "jive-organization" },
   environment: "latest",
   workflowFile: "pipeline.yml",
   job: { ref: "refs/heads/main", refProtected: false, eventName: "push" as const, jobWorkflowRef: SHARED_PIPELINE },
-  ...overrides,
 });
 
 test("an organization requires its infrastructure repository, from its own git host connector", async () => {
@@ -87,12 +87,12 @@ test("the owner records the verified repository by both of GitHub's ids", async 
   const { t, organization, choose } = await fixture();
   expect(await choose("owner")).toEqual({ status: "recorded", repository: { owner: "ozyman42", name: "jive-organization" } });
   const recorded = await t.run(async ({ db }) => {
-    const row = await db.query("codeRepositories").withIndex("by_organization", (q) => q.eq("organizationId", organization)).unique();
-    return { row, server: (await db.get(organization))?.convexServer };
+    const row = await present(db.query("codeRepositories").withIndex("by_organization", (q) => q.eq("organizationId", organization)).unique());
+    return { row, server: Option.getOrThrow(Option.fromNullishOr((await present(db.get(organization))).convexServer)) };
   });
-  expect(recorded.row).toMatchObject({ repositoryId: "1492064573", repositoryOwnerId: "5025138", owner: "ozyman42", name: "jive-organization" });
-  expect(recorded.server?.codeRepositoryId).toBe(recorded.row!._id);
-  expect((await t.query(api.organizations.requiredResources, { sessionToken: "owner", name: "ozyman42" }))[0]?.chosen).toBe(true);
+  expect(Option.getOrThrow(Option.fromNullishOr(recorded.row))).toMatchObject({ repositoryId: "1492064573", repositoryOwnerId: "5025138", owner: "ozyman42", name: "jive-organization" });
+  expect(Option.getOrThrow(Option.fromNullishOr(Option.getOrThrow(Option.fromNullishOr(recorded.server)).codeRepositoryId))).toBe(Option.getOrThrow(Option.fromNullishOr(recorded.row))._id);
+  expect(firstOf((await t.query(api.organizations.requiredResources, { sessionToken: "owner", name: "ozyman42" }))).chosen).toBe(true);
 });
 
 test("choosing the same repository again changes nothing; choosing another is refused", async () => {
@@ -102,7 +102,7 @@ test("choosing the same repository again changes nothing; choosing another is re
   await t.run(async ({ db }) => {
     const chosen = await db.query("organizationRequiredResources").withIndex("by_organization_and_name", (q) => q.eq("organizationId", organization)).collect();
     expect(chosen).toHaveLength(1);
-    await db.patch(chosen[0]!.codeRepositoryId, { repositoryId: "999" });
+    await db.patch(firstOf(chosen).codeRepositoryId, { repositoryId: "999" });
   });
   expect(await choose("owner")).toEqual({ status: "refused", reason: "ozyman42's infrastructure repository is already chosen." });
 });
@@ -129,7 +129,7 @@ test("a server already deployed by another repository is refused", async () => {
   const { t, organization, choose } = await fixture();
   await t.run(async ({ db }) => {
     const codeRepositoryId = await db.insert("codeRepositories", { organizationId: organization, repositoryId: "7", repositoryOwnerId: "5025138", owner: "ozyman42", name: "older" });
-    const server = (await db.get(organization))!.convexServer!;
+    const server = Option.getOrThrow(Option.fromNullishOr((await present(db.get(organization))).convexServer));
     await db.patch(organization, { convexServer: { ...server, codeRepositoryId } });
   });
   expect(await choose("owner")).toEqual({ status: "refused", reason: "ozyman42's Convex server is already deployed by another repository." });
@@ -140,8 +140,8 @@ test("after the choice, the repository's deploy job signs in by both ids; the sa
   expect(await t.mutation(internal.pipelineSessions.open, { caller: pipelineCaller(), tokenHash: "before" })).toMatchObject({ status: "unregistered" });
   await choose("owner");
   expect(await t.mutation(internal.pipelineSessions.open, { caller: pipelineCaller(), tokenHash: "after" })).toMatchObject({ status: "opened", joinedOrganization: false });
-  expect(await t.mutation(internal.pipelineSessions.open, { caller: pipelineCaller({ repositoryOwnerId: "666" }), tokenHash: "transferred" })).toMatchObject({ status: "unregistered" });
-  const codeRepositoryId = (await t.run(({ db }) => db.query("codeRepositories").withIndex("by_organization", (q) => q.eq("organizationId", organization)).unique()))!._id;
+  expect(await t.mutation(internal.pipelineSessions.open, { caller: pipelineCaller("666"), tokenHash: "transferred" })).toMatchObject({ status: "unregistered" });
+  const codeRepositoryId = (await present(t.run(({ db }) => db.query("codeRepositories").withIndex("by_organization", (q) => q.eq("organizationId", organization)).unique())))._id;
   expect(await t.query(internal.organizations.deployTarget, { organizationId: organization, codeRepositoryId })).toMatchObject({ status: "allowed", mayManageEnvironment: true });
 });
 
@@ -163,18 +163,18 @@ test("a registered organization (seeded open-empires) can't choose: its registra
   expect(await choose("owner", { name: "open-empires" })).toEqual({
     status: "refused", reason: "open-empires is registered with Jive, so its repositories come from its registration.",
   });
-  expect((await t.run(({ db }) => db.get(registered)))?.convexServer?.codeRepositoryId).toBeUndefined();
+  expect(Option.flatMapNullishOr(Option.flatMapNullishOr(await maybe(t.run(({ db }) => db.get(registered))), (found) => found.convexServer), (found) => found.codeRepositoryId)).toEqual(Option.none());
 });
 
 test("a chosen repository verifies its owner only where no registration or bound GitHub account decides", async () => {
   const { t, registered } = await fixture();
   const decided = await t.run(async ({ db }) => {
     const repository = await db.insert("codeRepositories", { organizationId: registered, repositoryId: "1475377365", repositoryOwnerId: "999", owner: "open-empires", name: "open-empires-organization" });
-    const organization = (await db.get(registered))!;
-    await db.patch(registered, { convexServer: { ...organization.convexServer!, codeRepositoryId: repository } });
+    const organization = await present(db.get(registered));
+    await db.patch(registered, { convexServer: { ...Option.getOrThrow(Option.fromNullishOr(organization.convexServer)), codeRepositoryId: repository } });
     return deployTargetOf({
-      maybeOrganization: Option.fromNullOr(await db.get(registered)), maybeRepository: Option.fromNullOr(await db.get(repository)),
-      maybeBoundRepository: Option.fromNullOr(await db.get(repository)), chosenAsRequired: true,
+      maybeOrganization: Option.fromNullOr(await present(db.get(registered))), maybeRepository: Option.fromNullOr(await present(db.get(repository))),
+      maybeBoundRepository: Option.fromNullOr(await present(db.get(repository))), chosenAsRequired: true,
     });
   });
   expect(decided).toMatchObject({ status: "allowed", mayManageEnvironment: false });
@@ -208,23 +208,21 @@ test("a self-hosted server cannot vouch for a repository from its own deployment
 });
 
 test("Jive verifies the repository at the recorded production deployment without forwarding a team credential", async () => {
-  const previousFetch = globalThis.fetch;
   const management = "https://management.example.test";
   const env = {
     CONVEX_TEAM_ID: String(verifiedServer.team),
     CONVEX_TEAM_ACCESS_TOKEN: "fake-team-token",
     CONVEX_MANAGEMENT_API_URL: management,
   };
-  const previousEnv = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  const restoreVariables = rememberVariables(Object.keys(env));
   Object.assign(process.env, env);
   const choice = { resource: "infrastructureRepository", connection: "github:fixture", instance: OZYMAN42_REPOSITORY.id };
   const deployments = (name: string, deploymentUrl: string) => [{ name, deploymentUrl, deploymentType: "prod", kind: "cloud" }];
   let checkedChoices = 0;
-  globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const request = new Request(input, init);
+  const restoreFetch = answerRequests(async (request) => {
     const url = new URL(request.url);
     if (url.origin === management) {
-      expect(request.headers.get("authorization")).toBe("Bearer fake-team-token");
+      expect(Option.fromNullOr(request.headers.get("authorization"))).toEqual(Option.some("Bearer fake-team-token"));
       switch (url.pathname) {
         case "/teams/551884/projects/ozyman42": return Response.json({ id: 1, slug: "ozyman42" });
         case "/teams/551884/projects/jive-server": return Response.json({ id: 2, slug: "jive-server" });
@@ -234,11 +232,11 @@ test("Jive verifies the repository at the recorded production deployment without
     }
     if (url.href !== `${verifiedServer.url}/api/action`) throw new Error("Unexpected test request");
     expect(request.redirect).toBe("error");
-    expect(request.headers.get("authorization")).toBe("Bearer fake-owner-token");
+    expect(Option.fromNullOr(request.headers.get("authorization"))).toEqual(Option.some("Bearer fake-owner-token"));
     expect(await request.json()).toEqual({ path: "connectors:verifyRepositoryChoice", args: choice, format: "json" });
     checkedChoices++;
     return Response.json({ status: "success", value: { status: "verified", repository: verifiedRepository } });
-  }, { preconnect: previousFetch.preconnect });
+  });
   try {
     expect(await verifyRequiredRepository({ organization: "ozyman42", server: verifiedServer, ownerToken: "fake-owner-token", choice }))
       .toEqual({ status: "verified", repository: verifiedRepository });
@@ -247,10 +245,7 @@ test("Jive verifies the repository at the recorded production deployment without
     })).toMatchObject({ status: "refused" });
     expect(checkedChoices).toBe(1);
   } finally {
-    globalThis.fetch = previousFetch;
-    for (const [key, value] of Object.entries(previousEnv)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
+    restoreFetch();
+    restoreVariables();
   }
 });

@@ -1,6 +1,8 @@
 import { expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { Option, pipe, Record, Stream, String as Str } from "effect";
+import { firstOf } from "./calls";
 
 /**
  * This package pushed to an anonymous local Convex backend (no Convex account), for tests that call its functions
@@ -14,7 +16,7 @@ export const SERVER_DIR = resolve(import.meta.dir, "../..");
  * deployment's `CONVEX_DEPLOY_KEY`.
  */
 export const LOCAL_ENV = {
-  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("CONVEX_"))),
+  ...Record.filter(Record.map(process.env, String), (_, name) => !name.startsWith("CONVEX_")),
   CONVEX_AGENT_MODE: "anonymous",
 };
 export const TIMEOUT = 3 * 60 * 1000;
@@ -30,9 +32,17 @@ export async function run(command: ReadonlyArray<string>) {
 
 export async function convex(args: ReadonlyArray<string>) {
   const result = await run(["bunx", "convex", ...args]);
-  expect(result.exitCode, `convex ${args[0]}: ${result.stderr}`).toBe(0);
+  expect(result.exitCode, `convex ${firstOf(args)}: ${result.stderr}`).toBe(0);
   return result.stdout;
 }
+
+/** A variable the Convex CLI wrote into `.env.local`, or "(none)", which no check below accepts. */
+const localVariable = (directory: string, name: string): string =>
+  pipe(
+    Str.match(new RegExp(`^${name}=(.*)$`, "m"))(readFileSync(resolve(directory, ".env.local"), "utf8")),
+    Option.flatMapNullishOr((found) => found[1]),
+    Option.match({ onNone: () => "(none)", onSome: Str.trim }),
+  );
 
 /**
  * The URL of the deployment the Convex CLI acts on here, read from the `.env.local` it selects by when no `CONVEX_*`
@@ -40,9 +50,8 @@ export async function convex(args: ReadonlyArray<string>) {
  * nowhere else.
  */
 export function localDeploymentUrl(directory: string = SERVER_DIR): string {
-  const envLocal = readFileSync(resolve(directory, ".env.local"), "utf8");
-  const deployment = envLocal.match(/^CONVEX_DEPLOYMENT=(.*)$/m)?.[1]?.trim() ?? "(none)";
-  const url = envLocal.match(/^CONVEX_URL=(.*)$/m)?.[1]?.trim() ?? "(none)";
+  const deployment = localVariable(directory, "CONVEX_DEPLOYMENT");
+  const url = localVariable(directory, "CONVEX_URL");
   if (!deployment.startsWith("anonymous:") || !url.startsWith("http://127.0.0.1:")) {
     throw new Error(`refusing to run against ${deployment} at ${url}: this test only acts on an anonymous local deployment`);
   }
@@ -52,8 +61,7 @@ export function localDeploymentUrl(directory: string = SERVER_DIR): string {
 /** The local deployment's HTTP actions origin (`CONVEX_SITE_URL`), on this machine only, as `localDeploymentUrl` checks. */
 export function localSiteUrl(directory: string = SERVER_DIR): string {
   localDeploymentUrl(directory);
-  const envLocal = readFileSync(resolve(directory, ".env.local"), "utf8");
-  const url = envLocal.match(/^CONVEX_SITE_URL=(.*)$/m)?.[1]?.trim() ?? "(none)";
+  const url = localVariable(directory, "CONVEX_SITE_URL");
   if (!url.startsWith("http://127.0.0.1:")) throw new Error(`refusing HTTP actions at ${url}: not on this machine`);
   return url;
 }
@@ -86,31 +94,34 @@ export interface DevServer {
   stop(): Promise<void>;
 }
 
+const started: DevServer[] = [];
+
+/** Stops every server this test file started, none when none got ready. */
+export async function stopDevServers(): Promise<void> {
+  for (const server of started.splice(0)) await server.stop();
+}
+
 /** `convex dev` pushes the Convex project in `directory` and keeps its local backend up for HTTP calls until `stop`. */
 export async function startDevServer(directory: string = SERVER_DIR): Promise<DevServer> {
   const devServer = Bun.spawn(["bunx", "convex", "dev", "--tail-logs", "disable", "--typecheck", "disable"], {
     cwd: directory, env: LOCAL_ENV, stdout: "ignore", stderr: "pipe",
   });
-  const decoder = new TextDecoder();
   let printed = "";
-  const ready = (async () => {
-    const reader = (devServer.stderr as ReadableStream<Uint8Array>).getReader();
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      printed += decoder.decode(value);
-      if (/Convex functions ready/.test(printed)) {
-        // Keep draining so a full pipe never blocks convex dev.
-        void (async () => { while (!(await reader.read()).done); })();
-        return;
+  const ready = new Promise<void>((resolveReady, reject) => {
+    // Read to its end, so a full pipe never blocks convex dev.
+    const read = async () => {
+      for await (const text of Stream.toAsyncIterable(Stream.decodeText(Stream.fromReadableStream({ evaluate: () => devServer.stderr, onError: String })))) {
+        printed += text;
+        if (/Convex functions ready/.test(printed)) resolveReady();
       }
-    }
-    throw new Error(`convex dev stopped before the functions were ready:\n${printed}`);
-  })();
+      reject(new Error(`convex dev stopped before the functions were ready:\n${printed}`));
+    };
+    read().catch(reject);
+  });
   const stop = async () => {
     devServer.kill("SIGINT");
-    await Promise.race([devServer.exited, Bun.sleep(20_000)]);
-    if (devServer.exitCode === null) devServer.kill("SIGKILL");
+    const hasExited = await Promise.race([devServer.exited.then(() => true), Bun.sleep(20_000).then(() => false)]);
+    if (!hasExited) devServer.kill("SIGKILL");
   };
   try {
     await Promise.race([ready, Bun.sleep(TIMEOUT - 30_000).then(() => { throw new Error(`convex dev did not get ready:\n${printed}`); })]);
@@ -119,5 +130,7 @@ export async function startDevServer(directory: string = SERVER_DIR): Promise<De
     await stop();
     throw cause;
   }
-  return { url: localDeploymentUrl(directory), stop };
+  const server = { url: localDeploymentUrl(directory), stop };
+  started.push(server);
+  return server;
 }

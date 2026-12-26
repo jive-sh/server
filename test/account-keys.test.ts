@@ -7,7 +7,8 @@ import accountKeysSchema from "../convex/components/accountKeys/schema";
 import { allowedOrigins } from "../convex/model/androidApps";
 import { openWithDeploymentKey, sealWithDeploymentKey } from "../convex/model/sealing";
 import schema from "../convex/schema";
-import { createSoftwarePasskey } from "./support/softwareAuthenticator";
+import { challengeIn, createSoftwarePasskey } from "./support/softwareAuthenticator";
+import { present } from "./support/calls";
 
 /** An account's SSH key is the first one stored, and a passkey opens a session only when it verified the person. */
 
@@ -51,7 +52,7 @@ test("an account keeps the first SSH key stored for it, whether made here or cop
   expect(await copy(key)).toBe("copied");
   expect(await copy(key)).toBe("alreadyPresent");
   expect(await refusal(copy(other))).toBe("This account already has a different SSH key in accountKeys.");
-  expect(await t.run((ctx) => ctx.runQuery(components.accountKeys.ssh.publicKey, { accountId: "one" }))).toEqual({ publicKey: key.publicKey });
+  expect(await present(t.run((ctx) => ctx.runQuery(components.accountKeys.ssh.publicKey, { accountId: "one" })))).toEqual({ publicKey: key.publicKey });
   const created = await Promise.all([t.action(components.accountKeys.ssh.createKey, { accountId: "two" }), t.action(components.accountKeys.ssh.createKey, { accountId: "two" })]);
   expect(new Set(created.map(({ publicKey }) => publicKey)).size).toBe(1);
 });
@@ -65,15 +66,15 @@ test("a passkey that didn't verify the person makes no account and opens no sess
   const t = setUp();
   const unverified = await createSoftwarePasskey("jive.sh", { verifiesPerson: false });
   const { options } = await t.action(api.auth.registrationOptions, {});
-  expect(await refusal(t.action(api.auth.register, { challenge: options.challenge, response: await unverified.register(options) }))).toContain("could not be verified");
+  expect(await refusal(t.action(api.auth.register, { challenge: challengeIn(options), response: await unverified.register(options) }))).toContain("could not be verified");
   expect(await t.run(({ db }) => db.query("accounts").collect())).toEqual([]);
 
   await t.run(async ({ db }) => {
-    const accountId = await db.insert("accounts", { username: "owner", webAuthnUserId: options.user.id, createdAt: 1 });
+    const accountId = await db.insert("accounts", { username: "owner", webAuthnUserId: "owner", createdAt: 1 });
     await db.insert("passkeys", { accountId, credentialId: unverified.credentialId, publicKey: unverified.publicKey, createdAt: 1 });
   });
   const signIn = await t.action(api.auth.signInOptions, {});
-  expect(await refusal(t.action(api.auth.signIn, { challenge: signIn.options.challenge, response: await unverified.signIn(signIn.options) }))).toContain("could not be verified");
+  expect(await refusal(t.action(api.auth.signIn, { challenge: challengeIn(signIn.options), response: await unverified.signIn(signIn.options) }))).toContain("could not be verified");
   expect(await t.run(({ db }) => db.query("sessions").collect())).toEqual([]);
 });
 

@@ -5,6 +5,7 @@ import { internal } from "../convex/_generated/api";
 import { oauthAuthorization, oauthCallbackOf } from "../convex/model/connectorOAuth";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
+import { present } from "./support/calls";
 
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
@@ -20,9 +21,9 @@ test("OAuth uses the fixed HTTPS callback and S256, and refuses ambiguous provid
   });
   const authorization = new URL(result.authorizationUrl);
   expect(result.redirectUri).toBe("https://jive-test.convex.site/connectors/oauth/callback");
-  expect(authorization.searchParams.get("redirect_uri")).toBe(result.redirectUri);
-  expect(authorization.searchParams.get("code_challenge_method")).toBe("S256");
-  expect(authorization.searchParams.get("code_challenge")).toBe("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+  expect(Option.fromNullOr(authorization.searchParams.get("redirect_uri"))).toEqual(Option.some(result.redirectUri));
+  expect(Option.fromNullOr(authorization.searchParams.get("code_challenge_method"))).toEqual(Option.some("S256"));
+  expect(Option.fromNullOr(authorization.searchParams.get("code_challenge"))).toEqual(Option.some("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"));
   const callback = new URL(result.redirectUri);
   callback.search = new URLSearchParams({ state, code: "one-code" }).toString();
   expect(oauthCallbackOf(callback)).toEqual(Option.some({ state, maybeCode: Option.some("one-code") }));
@@ -50,17 +51,17 @@ test("only an active owner session can complete the OAuth state, and the verifie
     authorization: { sealed: "fixture-protected-url", keyVersion: 1 }, redirectUri: "https://jive-test.convex.site/connectors/oauth/callback",
     verifier: { sealed: "fixture-protected-value", keyVersion: 1 },
   });
-  expect(await t.mutation(internal.connectorSignIns.claimOAuth, { stateHash: "wrong" })).toBeNull();
+  expect(Option.fromNullishOr(await t.mutation(internal.connectorSignIns.claimOAuth, { stateHash: "wrong" }))).toEqual(Option.none());
   await t.run(({ db }) => db.patch(membership, { role: "member" }));
-  expect(await t.mutation(internal.connectorSignIns.claimOAuth, { stateHash })).toBeNull();
+  expect(Option.fromNullishOr(await t.mutation(internal.connectorSignIns.claimOAuth, { stateHash }))).toEqual(Option.none());
   await t.run(({ db }) => db.patch(membership, { role: "owner" }));
   const [one, two] = await Promise.all([
     t.mutation(internal.connectorSignIns.claimOAuth, { stateHash }),
     t.mutation(internal.connectorSignIns.claimOAuth, { stateHash }),
   ]);
-  expect([one, two].filter((request) => request !== null)).toHaveLength(1);
-  const row = await t.run(({ db }) => db.query("connectorOAuthRequests").unique());
-  expect(row?.state).toEqual({ status: "exchanging" });
+  expect([one, two].filter((request) => Option.isSome(Option.fromNullishOr(request)))).toHaveLength(1);
+  const row = await present(t.run(({ db }) => db.query("connectorOAuthRequests").unique()));
+  expect(row.state).toEqual({ status: "exchanging" });
 });
 
 test("Convex OAuth refuses a callback if the organization's recorded managed target changed", async () => {
@@ -81,7 +82,7 @@ test("Convex OAuth refuses a callback if the organization's recorded managed tar
     verifier: { sealed: "fixture-protected-value", keyVersion: 1 },
   })).toMatchObject({ status: "waiting" });
   await t.run(({ db }) => db.patch(intent.organization, { convexServer: { hosting: "managed", url: "https://different.convex.cloud", team: 1 } }));
-  expect(await t.mutation(internal.connectorSignIns.claimOAuth, { stateHash })).toBeNull();
+  expect(Option.fromNullishOr(await t.mutation(internal.connectorSignIns.claimOAuth, { stateHash }))).toEqual(Option.none());
   await t.run(({ db }) => db.patch(intent.organization, { convexServer: { hosting: "managed", url: managedTarget.url, team: 1 } }));
   expect(await t.mutation(internal.connectorSignIns.claimOAuth, { stateHash })).toMatchObject({ managedTarget });
 });

@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { Array as Arr, Option } from "effect";
 
 /**
  * A git commit signature built the way `ssh-keygen -Y sign` builds one over an SSH agent (PROTOCOL.sshsig), and
@@ -18,7 +19,7 @@ export const text = (value: string) => new TextEncoder().encode(value);
 export const concat = (...parts: ReadonlyArray<Uint8Array>) => Uint8Array.from(parts.flatMap((part) => [...part]));
 
 /** The key blob in an OpenSSH public key line. */
-export const keyBlobOf = (publicKey: string) => new Uint8Array(Buffer.from(publicKey.split(" ")[1]!, "base64"));
+export const keyBlobOf = (publicKey: string) => new Uint8Array(Buffer.from(Option.getOrThrow(Arr.get(publicKey.split(" "), 1)), "base64"));
 
 const NAMESPACE = text("git");
 
@@ -34,16 +35,13 @@ function armoredGitSignature(input: { readonly publicKey: string; readonly signa
     text("SSHSIG"), Uint8Array.from([0, 0, 0, 1]), sshString(keyBlobOf(input.publicKey)), sshString(NAMESPACE),
     sshString(new Uint8Array()), sshString(text("sha512")), sshString(input.signature),
   );
-  const lines = Buffer.from(armored).toString("base64").match(/.{1,70}/g)!;
+  const lines = [...Buffer.from(armored).toString("base64").matchAll(/.{1,70}/g)].map(([line]) => line);
   return `-----BEGIN SSH SIGNATURE-----\n${lines.join("\n")}\n-----END SSH SIGNATURE-----\n`;
 }
 
-export async function runInDirectory(input: { readonly directory: string; readonly command: ReadonlyArray<string>; readonly stdin?: Uint8Array }) {
-  const child = Bun.spawn([...input.command], { cwd: input.directory, stdin: input.stdin === undefined ? "ignore" : "pipe", stdout: "pipe", stderr: "pipe" });
-  if (input.stdin !== undefined && typeof child.stdin !== "number" && child.stdin !== undefined) {
-    child.stdin.write(input.stdin);
-    child.stdin.end();
-  }
+/** Runs a command in a folder, with `stdin` as its input: nothing unless some is given. */
+export async function runInDirectory({ directory, command }: { readonly directory: string; readonly command: ReadonlyArray<string> }, stdin = new Uint8Array()) {
+  const child = Bun.spawn([...command], { cwd: directory, stdin, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   return { exitCode, output: `${stdout}${stderr}` };
 }
@@ -63,6 +61,5 @@ export async function verifyGitSignature(input: {
   return await runInDirectory({
     directory: input.directory,
     command: ["ssh-keygen", "-Y", "verify", "-f", "allowed_signers", "-I", "alex@jive.sh", "-n", "git", "-s", "commit.sig"],
-    stdin: input.message,
-  });
+  }, new Uint8Array(input.message));
 }

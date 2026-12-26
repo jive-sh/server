@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { convexTest } from "convex-test";
-import { ConvexError } from "convex/values";
 import { APPEARANCE_CHOICES, LOOK_NAMES, TAB_STYLES } from "../client-exports";
 import { api } from "../convex/_generated/api";
 import { NOT_SIGNED_IN } from "../convex/model/sessions";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
+import { present, refusal } from "./support/calls";
 
 const owner = { sessionToken: "owner" };
 const sameAccount = { sessionToken: "owner-second-session" };
@@ -29,13 +29,13 @@ async function fixture() {
     await establish({ sessionToken: "expired" }, ownerId, 0);
     return { ownerSession, ownerId };
   });
-  return { t, ownerId, expiresAt, ownerExpiry: () => t.run(async ({ db }) => (await db.get(ownerSession))?.expiresAt) };
+  return { t, ownerId, expiresAt, ownerExpiry: () => t.run(async ({ db }) => (await present(db.get(ownerSession))).expiresAt) };
 }
 
 test("each exported choice is accepted, and partial writes keep the account's other choices", async () => {
   const { t, expiresAt, ownerExpiry } = await fixture();
   expect(await t.query(api.accounts.preferences, owner)).toEqual({});
-  expect(await ownerExpiry()).toBe(expiresAt);
+  expect(await present(ownerExpiry())).toBe(expiresAt);
 
   for (const appearance of APPEARANCE_CHOICES) {
     expect(await t.mutation(api.accounts.setPreferences, { ...owner, appearance })).toEqual({ appearance });
@@ -49,7 +49,7 @@ test("each exported choice is accepted, and partial writes keep the account's ot
     expect(await t.mutation(api.accounts.setPreferences, { ...owner, tabStyle })).toEqual({ appearance: "dark", theme: "bold", tabStyle });
     expect(await t.query(api.accounts.preferences, sameAccount)).toEqual({ appearance: "dark", theme: "bold", tabStyle });
   }
-  expect(await ownerExpiry()).toBeGreaterThan(expiresAt);
+  expect(await present(ownerExpiry())).toBeGreaterThan(expiresAt);
 });
 
 test("preferences are isolated by account and never accept a caller-selected account", async () => {
@@ -57,8 +57,9 @@ test("preferences are isolated by account and never accept a caller-selected acc
   const chosen = { appearance: "dark", theme: "ink", tabStyle: "boxed" } as const;
   await t.mutation(api.accounts.setPreferences, { ...owner, ...chosen });
   expect(await t.query(api.accounts.preferences, other)).toEqual({});
-  await expect(t.query(api.accounts.preferences, { ...other, accountId: ownerId } as typeof other)).rejects.toThrow();
-  await expect(t.mutation(api.accounts.setPreferences, { ...other, accountId: ownerId, appearance: "light" } as typeof other)).rejects.toThrow();
+  const chosenByCaller: typeof other = Object.assign({ accountId: ownerId }, other);
+  await expect(t.query(api.accounts.preferences, chosenByCaller)).rejects.toThrow();
+  await expect(t.mutation(api.accounts.setPreferences, { ...chosenByCaller, appearance: "light" })).rejects.toThrow();
   expect(await t.mutation(api.accounts.setPreferences, { ...other, theme: "slate" })).toEqual({ theme: "slate" });
   expect(await t.query(api.accounts.preferences, other)).toEqual({ theme: "slate" });
   expect(await t.query(api.accounts.preferences, owner)).toEqual(chosen);
@@ -80,9 +81,7 @@ test("unknown and expired sessions are refused by both calls", async () => {
       () => t.query(api.accounts.preferences, { sessionToken }),
       () => t.mutation(api.accounts.setPreferences, { sessionToken, appearance: "light" }),
     ]) {
-      const failure = await call().catch((error: unknown) => error);
-      expect(failure).toBeInstanceOf(ConvexError);
-      expect((failure as ConvexError<string>).data).toBe(NOT_SIGNED_IN);
+      expect(await refusal(call())).toBe(NOT_SIGNED_IN);
     }
   }
 });

@@ -3,6 +3,8 @@ import { convexTest } from "convex-test";
 import { api, internal } from "../convex/_generated/api";
 import schema from "../convex/schema";
 import { sha256Hex } from "../convex/model/tokens";
+import { Array as Arr, Option } from "effect";
+import { refusal } from "./support/calls";
 
 /**
  * An organization's users (`convex/organizationMemberships.ts`): who may read the list, who may change it, that an account
@@ -33,9 +35,9 @@ async function fixture() {
     }
     const acme = await ctx.db.insert("organizations", { name: "acme", seeded: true, membershipsInitialized: true });
     const other = await ctx.db.insert("organizations", { name: "other", seeded: true, membershipsInitialized: true });
-    await ctx.db.insert("organizationMemberships", { organizationId: acme, accountId: ids["owner"]!, role: "owner" });
-    await ctx.db.insert("organizationMemberships", { organizationId: acme, accountId: ids["member"]!, role: "member" });
-    await ctx.db.insert("organizationMemberships", { organizationId: other, accountId: ids["outsider"]!, role: "owner" });
+    await ctx.db.insert("organizationMemberships", { organizationId: acme, accountId: Option.getOrThrow(Option.fromNullishOr(ids["owner"])), role: "owner" });
+    await ctx.db.insert("organizationMemberships", { organizationId: acme, accountId: Option.getOrThrow(Option.fromNullishOr(ids["member"])), role: "member" });
+    await ctx.db.insert("organizationMemberships", { organizationId: other, accountId: Option.getOrThrow(Option.fromNullishOr(ids["outsider"])), role: "owner" });
   });
   const as = (username: string) => ({
     list: (name = "acme") => t.query(api.organizationMemberships.list, { sessionToken: token(username), name }),
@@ -48,14 +50,6 @@ async function fixture() {
   return { t, as, rows, token };
 }
 
-const refusal = async (call: Promise<unknown>): Promise<string> => {
-  try {
-    await call;
-  } catch (cause) {
-    return (cause as { data?: unknown }).data as string;
-  }
-  return "answered";
-};
 
 describe("who reads the list", () => {
   test("a member and an owner read it, owners first, each told their own role and which row is them", async () => {
@@ -120,7 +114,7 @@ describe("who changes it", () => {
   test("a user already in it is refused, and their role isn't changed by adding them again", async () => {
     const { as } = await fixture();
     expect(await refusal(as("owner").add("member", "owner"))).toBe("member is already a user of this organization.");
-    expect((await as("owner").list()).users.find(({ username }) => username === "member")?.role).toBe("member");
+    expect(Option.getOrThrow(Arr.findFirst((await as("owner").list()).users, ({ username }) => username === "member")).role).toBe("member");
   });
 
   test("an owner's change of role and removal act on the user named; someone who isn't a user is refused", async () => {

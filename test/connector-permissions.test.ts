@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { Effect, Option, Result } from "effect";
-import type { Id } from "../convex/_generated/dataModel";
+import { Array as Arr, Effect, Option, Result, Struct } from "effect";
 import { SHARED_PIPELINE_WORKFLOW_REF, authorizeSharedPipelineCiJob, authorizeSharedPipelineDeployJob } from "../convex/model/connectorPermissions";
 import { connectorProviding } from "../convex/model/connectors";
 import { authorizePipelineCaller, authorizePipelineCiIdentity } from "../convex/model/pipelineCaller";
 import { repositoryRegistrationOf } from "../convex/model/pipelineSessions";
+import { idOf } from "./support/calls";
 
 /**
  * The rules that decide whether a pipeline job is handed a connector's credential (npm's token), from the claims of
@@ -14,7 +14,7 @@ import { repositoryRegistrationOf } from "../convex/model/pipelineSessions";
  */
 
 const JIVE_SH_OWNER_ID = "214628231";
-const REGISTERED_ORGANIZATION = "organization-jive-sh" as Id<"organizations">;
+const REGISTERED_ORGANIZATION = idOf("organizations", "organization-jive-sh");
 
 /** The deploy job of jive-sh/jive-abstract-organization's shared pipeline, pushed to main. */
 const deployJob = {
@@ -36,7 +36,7 @@ type Decision = { readonly allowed: true } | { readonly allowed: false; readonly
 
 /** Whether npm's token goes to the job with these claims, when the GitHub account `organizationOwnerId` is bound to a registered organization. */
 function npmDecision(claims: Record<string, unknown>, organizationOwnerId: string = JIVE_SH_OWNER_ID): Decision {
-  const presentClaims = Object.fromEntries(Object.entries(claims).filter((entry) => entry[1] !== undefined));
+  const presentClaims = Object.fromEntries(Object.entries(claims).filter((entry) => Option.isSome(Arr.get(entry, 1))));
   const caller = Effect.runSync(Effect.result(authorizePipelineCaller(presentClaims)));
   if (Result.isFailure(caller)) return { allowed: false, reason: caller.failure.reason };
   const registration = repositoryRegistrationOf({
@@ -106,7 +106,7 @@ describe("npm's token goes to a pipeline job", () => {
     },
     {
       name: "the build job, which runs in no environment",
-      claims: { environment: undefined },
+      claims: { environment: "" },
       reason: "the job runs in no GitHub Actions environment",
     },
     {
@@ -120,14 +120,15 @@ describe("npm's token goes to a pipeline job", () => {
       reason: "self-hosted runner",
     },
   ])("is refused for $name", ({ claims, reason }) => {
-    const decision = npmDecision({ ...deployJob, ...claims });
+    // An empty claim stands for one the job lacks.
+    const decision = npmDecision(Object.fromEntries(Object.entries({ ...deployJob, ...claims }).filter(([, claim]) => claim !== "")));
     expect(decision.allowed).toBe(false);
     if (!decision.allowed) expect(decision.reason).toContain(reason);
   });
 
   test("a repository registered by hand signs in whatever its owner, and keeps its registration", () => {
     const caller = Effect.runSync(authorizePipelineCaller({ ...deployJob, repository_owner_id: "999" }));
-    const registered = "repository-1" as Id<"codeRepositories">;
+    const registered = idOf("codeRepositories", "repository-1");
     expect(repositoryRegistrationOf({ caller, maybeRegisteredRepositoryId: Option.some(registered), maybeOwnerOrganizationId: Option.some(REGISTERED_ORGANIZATION) }))
       .toEqual({ _tag: "Registered", codeRepositoryId: registered });
     expect(repositoryRegistrationOf({ caller, maybeRegisteredRepositoryId: Option.none(), maybeOwnerOrganizationId: Option.some(REGISTERED_ORGANIZATION) }))
@@ -136,7 +137,7 @@ describe("npm's token goes to a pipeline job", () => {
 });
 
 function ciUrlDecision(claims: Record<string, unknown>): Decision {
-  const presentClaims = Object.fromEntries(Object.entries(claims).filter((entry) => entry[1] !== undefined));
+  const presentClaims = Object.fromEntries(Object.entries(claims).filter((entry) => Option.isSome(Arr.get(entry, 1))));
   const caller = Effect.runSync(Effect.result(authorizePipelineCiIdentity(presentClaims)));
   if (Result.isFailure(caller)) return { allowed: false, reason: caller.failure.reason };
   const allowed = Effect.runSync(Effect.result(authorizeSharedPipelineCiJob(caller.success.job)));
@@ -144,7 +145,7 @@ function ciUrlDecision(claims: Record<string, unknown>): Decision {
 }
 
 describe("narrow shared-pipeline CI job gate (authenticatedUrl)", () => {
-  const buildJob = { ...deployJob, environment: undefined };
+  const buildJob = Struct.omit(deployJob, ["environment"]);
 
   test.each([
     { name: "a push to main without an environment", claims: {} },

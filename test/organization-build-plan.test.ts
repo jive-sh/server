@@ -1,14 +1,17 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
+import { api } from "../convex/_generated/api";
 import { SHARED_PIPELINE_WORKFLOW_REF } from "../convex/model/connectorPermissions";
-import { convex, generateGithubActionsJwks, initLocalDeployment, startDevServer, TIMEOUT, type DevServer } from "./support/localBackend";
+import { convex, generateGithubActionsJwks, initLocalDeployment, startDevServer, stopDevServers, TIMEOUT, type DevServer } from "./support/localBackend";
+import { Option } from "effect";
+import { firstOf, maybe, present, printedFields } from "./support/calls";
 
-let backend: DevServer | undefined;
+let backend: DevServer;
 let key: CryptoKey;
 let otherKey: CryptoKey;
-const authenticatedUrl = makeFunctionReference<"query", { name: string }, string | null>("organizationBuildPlan:authenticatedUrl");
-const authenticatedConnections = makeFunctionReference<"query", { name: string }>("organizationBuildPlan:authenticatedConnections");
+const authenticatedUrl = api.organizationBuildPlan.authenticatedUrl;
+const authenticatedConnections = api.organizationBuildPlan.authenticatedConnections;
 const pipelineSignIn = makeFunctionReference<"action", Record<string, never>, { status: "signedIn"; sessionToken: string; expiresAt: number } | { status: "refused"; reason: string }>("pipelineSessions:signIn");
 const issueConnectorCredentials = makeFunctionReference<"action", { sessionToken: string; variables: Array<string> }, { issued: Record<string, string>; refused: Array<{ variable: string; reason: string }> }>("connectorCredentials:issue");
 const acme = {
@@ -33,17 +36,13 @@ function repositoryClaims(repository: typeof acme.repository) {
   };
 }
 
-function read(input: { readonly name: string; readonly token?: string }) {
-  const client = new ConvexHttpClient(backend!.url);
-  if (input.token !== undefined) client.setAuth(input.token);
-  return client.query(authenticatedUrl, { name: input.name });
-}
-
-function readConnections(name: string, bearer?: string) {
-  const client = new ConvexHttpClient(backend!.url);
-  if (bearer !== undefined) client.setAuth(bearer);
-  return client.query(authenticatedConnections, { name });
-}
+const clientWith = (bearer: string) => {
+  const client = new ConvexHttpClient(backend.url);
+  client.setAuth(bearer);
+  return client;
+};
+const read = (input: { readonly name: string; readonly token: string }) => clientWith(input.token).query(authenticatedUrl, { name: input.name });
+const readConnections = (name: string, bearer: string) => clientWith(bearer).query(authenticatedConnections, { name });
 
 async function token(changes: Record<string, unknown> = {}, signingKey = key) {
   const now = Math.floor(Date.now() / 1000);
@@ -64,31 +63,31 @@ beforeAll(async () => {
   await initLocalDeployment({ GITHUB_ACTIONS_JWKS: trusted.jwks });
   backend = await startDevServer();
   for (const { name, repository, url } of [acme, globex]) {
-    const { organizationId } = JSON.parse(await convex(["run", "seed:organizationWithRepository", JSON.stringify({ organizationName: name, repository })]));
+    const { organizationId } = printedFields(await convex(["run", "seed:organizationWithRepository", JSON.stringify({ organizationName: name, repository })]));
     await convex(["run", "organizations:recordConvexServer", JSON.stringify({ organizationId, convexServer: { hosting: "managed", team: 4242, url } })]);
   }
 }, TIMEOUT);
-afterAll(async () => { await backend?.stop(); });
+afterAll(stopDevServers);
 
 test("authenticated build plan reads only the registered organization's existing URL for narrow shared-pipeline CI jobs, without a deploy environment or session", async () => {
   const state = () => convex(["run", "--inline-query", 'return {sessions: await ctx.db.query("pipelineSessions").collect(), repositories: await ctx.db.query("codeRepositories").collect(), organizations: await ctx.db.query("organizations").collect()};']);
   const before = await state();
-  expect(await read({ name: acme.name })).toBeNull();
+  expect(await maybe(new ConvexHttpClient(backend.url).query(authenticatedUrl, { name: acme.name }))).toEqual(Option.none());
   for (const event_name of ["push", "workflow_dispatch"]) {
-    expect(await read({ name: acme.name, token: await token({ event_name }) })).toBe(acme.url);
-    expect(await read({ name: acme.name, token: await token({ event_name, ref: "refs/heads/feature/obs", workflow_ref: "acme/organization/.github/workflows/pipeline.yml@refs/heads/feature/obs" }) })).toBe(acme.url);
+    expect(await present(read({ name: acme.name, token: await token({ event_name }) }))).toBe(acme.url);
+    expect(await present(read({ name: acme.name, token: await token({ event_name, ref: "refs/heads/feature/obs", workflow_ref: "acme/organization/.github/workflows/pipeline.yml@refs/heads/feature/obs" }) }))).toBe(acme.url);
   }
   const prClaims = {
     event_name: "pull_request",
     ref: "refs/pull/9/merge",
     workflow_ref: "acme/organization/.github/workflows/pipeline.yml@refs/pull/9/merge",
   };
-  expect(await read({ name: acme.name, token: await token(prClaims) })).toBe(acme.url);
-  expect(await read({ name: globex.name, token: await token(repositoryClaims(globex.repository)) })).toBe(globex.url);
+  expect(await present(read({ name: acme.name, token: await token(prClaims) }))).toBe(acme.url);
+  expect(await present(read({ name: globex.name, token: await token(repositoryClaims(globex.repository)) }))).toBe(globex.url);
   // Cross-org isolation holds across main, feature branch, and pull_request CI jobs.
-  expect(await read({ name: globex.name, token: await token() })).toBeNull();
-  expect(await read({ name: globex.name, token: await token({ ref: "refs/heads/feature/obs" }) })).toBeNull();
-  expect(await read({ name: globex.name, token: await token(prClaims) })).toBeNull();
+  expect(await maybe(read({ name: globex.name, token: await token() }))).toEqual(Option.none());
+  expect(await maybe(read({ name: globex.name, token: await token({ ref: "refs/heads/feature/obs" }) }))).toEqual(Option.none());
+  expect(await maybe(read({ name: globex.name, token: await token(prClaims) }))).toEqual(Option.none());
   expect(await state()).toBe(before);
 }, TIMEOUT);
 
@@ -110,7 +109,7 @@ test("authenticated build plan rejects foreign immutable identities and untruste
     { ref: "refs/tags/v1.0.0" }, { ref: "refs/pull/9/merge" },
     { event_name: "pull_request" }, { event_name: "pull_request", ref: "refs/pull/9/head" },
     { event_name: "pull_request_target" }, { event_name: "schedule" }, { runner_environment: "self-hosted" },
-  ]) expect(await read({ name: acme.name, token: await token(changes) })).toBeNull();
+  ]) expect(await maybe(read({ name: acme.name, token: await token(changes) }))).toEqual(Option.none());
 }, TIMEOUT);
 
 test("deploy-only endpoints keep strict main deploy-job checks while authenticatedUrl admits PR and non-main CI jobs", async () => {
@@ -125,18 +124,18 @@ test("deploy-only endpoints keep strict main deploy-job checks while authenticat
     workflow_ref: "acme/organization/.github/workflows/pipeline.yml@refs/heads/feature/obs",
   };
   // Workflow connection catalog still requires a main deploy job with an environment.
-  expect(await readConnections(acme.name, await token(deployment))).toEqual({ url: acme.url, connections: [] });
-  expect(await readConnections(acme.name)).toBeNull();
-  expect(await readConnections(acme.name, await token())).toBeNull();
-  expect(await readConnections(acme.name, await token({ ...prClaims, ...deployment }))).toBeNull();
-  expect(await readConnections(acme.name, await token({ ...featureClaims, ...deployment }))).toBeNull();
-  expect(await readConnections(globex.name, await token(deployment))).toBeNull();
-  expect(await readConnections(acme.name, await token({ ...deployment, repository_owner_id: "foreign" }))).toBeNull();
+  expect(await maybe(readConnections(acme.name, await token(deployment)))).toEqual(Option.some({ url: acme.url, connections: [] }));
+  expect(await maybe(new ConvexHttpClient(backend.url).query(authenticatedConnections, { name: acme.name }))).toEqual(Option.none());
+  expect(Option.fromNullishOr(await readConnections(acme.name, await token()))).toEqual(Option.none());
+  expect(Option.fromNullishOr(await readConnections(acme.name, await token({ ...prClaims, ...deployment })))).toEqual(Option.none());
+  expect(Option.fromNullishOr(await readConnections(acme.name, await token({ ...featureClaims, ...deployment })))).toEqual(Option.none());
+  expect(Option.fromNullishOr(await readConnections(globex.name, await token(deployment)))).toEqual(Option.none());
+  expect(Option.fromNullishOr(await readConnections(acme.name, await token({ ...deployment, repository_owner_id: "foreign" })))).toEqual(Option.none());
   await expect(readConnections(acme.name, await token(deployment, otherKey))).rejects.toThrow();
 
   // Pipeline sign-in refuses pull_request jobs (even with an environment) and build/audit jobs without an environment.
   const signInWith = async (changes: Record<string, unknown>) => {
-    const client = new ConvexHttpClient(backend!.url);
+    const client = new ConvexHttpClient(backend.url);
     client.setAuth(await token(changes));
     return client.action(pipelineSignIn, {});
   };
@@ -147,10 +146,10 @@ test("deploy-only endpoints keep strict main deploy-job checks while authenticat
   const featureSession = await signInWith({ ...featureClaims, ...deployment });
   expect(featureSession.status).toBe("signedIn");
   if (featureSession.status === "signedIn") {
-    const client = new ConvexHttpClient(backend!.url);
+    const client = new ConvexHttpClient(backend.url);
     const issued = await client.action(issueConnectorCredentials, { sessionToken: featureSession.sessionToken, variables: ["NPM_TOKEN"] });
     expect(issued.issued).toEqual({});
     expect(issued.refused).toHaveLength(1);
-    expect(issued.refused[0]!.reason).toContain("only a job on the default branch, refs/heads/main, may hold it");
+    expect(firstOf(issued.refused).reason).toContain("only a job on the default branch, refs/heads/main, may hold it");
   }
 }, TIMEOUT);

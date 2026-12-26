@@ -6,6 +6,8 @@ import { api, components, internal } from "../convex/_generated/api";
 import accountKeysSchema from "../convex/components/accountKeys/schema";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
+import { Array as Arr, Option } from "effect";
+import { maybe } from "./support/calls";
 
 /** When a signed-in account gets a token for the billing organization's server, and which reports of that server count. */
 
@@ -34,9 +36,9 @@ async function setUp(keyAfterSigning: "same" | "replaced" | "sealed again") {
       const active = queryGeneric({
         args: {},
         handler: async (ctx) => {
-          const [key] = await ctx.db.query("accessTokenSigningKeys").collect();
-          if (key === undefined) return null;
-          const { keyId, keyVersion, sealed, publicKey } = key;
+          const maybeKey = Arr.head(await ctx.db.query("accessTokenSigningKeys").collect());
+          if (Option.isNone(maybeKey)) return;
+          const { keyId, keyVersion, sealed, publicKey } = maybeKey.value;
           const kept = { keyId, keyVersion, sealed, publicKey };
           return keyAfterSigning === "same" ? kept : keyAfterSigning === "replaced" ? { ...kept, keyId: "another" } : { ...kept, sealed: "another" };
         },
@@ -66,7 +68,7 @@ test("a billing token is given only while billing details are required", async (
   const { t, requireBilling, token } = await setUp("same");
   expect(await refusal(token())).toBe(UNAVAILABLE);
   // Refused before a key is made for it.
-  expect(await t.query(components.accountKeys.accessTokenSigningKey.active, {})).toBeNull();
+  expect(await maybe(t.query(components.accountKeys.accessTokenSigningKey.active, {}))).toEqual(Option.none());
   await requireBilling(true);
   expect(await token()).toMatchObject({ server: "https://billing.convex.cloud" });
   await requireBilling(false);

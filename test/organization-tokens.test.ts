@@ -3,12 +3,13 @@ import { convexTest } from "convex-test";
 import { queryGeneric } from "convex/server";
 import { ConvexError } from "convex/values";
 import { api, internal } from "../convex/_generated/api";
-import type { Doc } from "../convex/_generated/dataModel";
 import accountKeysSchema from "../convex/components/accountKeys/schema";
 import { sha256Hex, toBase64Url } from "../convex/model/tokens";
 import { workerRequestMessage } from "../convex/model/workerGrants";
 import schema from "../convex/schema";
 import { workerSigningFixture } from "./worker-signing-fixture";
+import { Array as Arr, Option } from "effect";
+import type { Row } from "./support/calls";
 
 /** What makes a token refused although it is already signed: its caller, their role or the key changed meanwhile. */
 
@@ -56,9 +57,9 @@ async function setUp({ active, workerOrganization }: { readonly active: Active; 
       active: queryGeneric({
         args: {},
         handler: async (ctx) => {
-          const [key] = await ctx.db.query("accessTokenSigningKeys").collect();
-          if (key === undefined) return null;
-          const { keyId, keyVersion, sealed, publicKey } = key;
+          const maybeKey = Arr.head(await ctx.db.query("accessTokenSigningKeys").collect());
+          if (Option.isNone(maybeKey)) return;
+          const { keyId, keyVersion, sealed, publicKey } = maybeKey.value;
           return changedKey({ keyId: String(keyId), keyVersion, sealed: String(sealed), publicKey }, active);
         },
       }),
@@ -87,7 +88,7 @@ async function setUp({ active, workerOrganization }: { readonly active: Active; 
     const session = await db.insert("sessions", { accountId: account, deviceId: device, tokenHash, origin: "browser", createdAt: now, expiresAt: now + 60_000 });
     return { account, other, organization, membership, session, twin: await computerOf(account), others: await computerOf(other) };
   });
-  const setServer = (convexServer: Doc<"organizations">["convexServer"]) => t.run(({ db }) => db.patch(ids.organization, { convexServer }));
+  const setServer = (server: Pick<Row<"organizations">, "convexServer">) => t.run(({ db }) => db.patch(ids.organization, server));
   const workerToken = async () => {
     const signedAt = Date.now();
     const message = new TextEncoder().encode(workerRequestMessage({ organization: "jive-sh", purpose: "work", signedAt, sessionHash: tokenHash }));
@@ -137,17 +138,17 @@ test("a computer's own token names only a managed server at Convex's cloud addre
   const token = () => t.action(api.organizations.accessToken, { sessionToken, organization: "jive-sh", deviceBound: true });
   expect(await token()).toMatchObject({ workerDeployment: SERVER });
   for (const url of ["https://elsewhere.example", "http://jive-sh.convex.cloud", `${SERVER}/path`]) {
-    await setServer({ hosting: "managed", url, team: 1 });
+    await setServer({ convexServer: { hosting: "managed", url, team: 1 } });
     expect(await refusal(token()), url).toBe("This organization has no managed worker deployment.");
   }
-  await setServer({ hosting: "selfHosted", url: SERVER });
+  await setServer({ convexServer: { hosting: "selfHosted", url: SERVER } });
   expect(await refusal(token())).toBe("This organization has no managed worker deployment.");
 });
 
 test("worker keys are published only for a managed server, and only under the organization's own name", async () => {
   const own = await setUp({ active: "same", workerOrganization: "jive-sh" });
   expect(await own.t.query(internal.organizations.workerPublicKeys, {})).toEqual([own.workerKey.publicKey]);
-  await own.setServer({ hosting: "selfHosted", url: SERVER });
+  await own.setServer({ convexServer: { hosting: "selfHosted", url: SERVER } });
   expect(await own.t.query(internal.organizations.workerPublicKeys, {})).toEqual([]);
   const anothers = await setUp({ active: "same", workerOrganization: "another" });
   expect(await anothers.t.query(internal.organizations.workerPublicKeys, {})).toEqual([]);

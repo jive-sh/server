@@ -4,6 +4,8 @@ import { api, internal } from "../convex/_generated/api";
 import { SESSION_MS } from "../convex/model/sessions";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
+import { Option } from "effect";
+import { maybe, present } from "./support/calls";
 
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
@@ -30,15 +32,15 @@ test("a person who only reads and opens daily stays signed in", async () => {
   setSystemTime(T0);
   try {
     const { t } = await fixture();
-    const opened = await t.mutation(api.sessions.renew, args);
-    expect(opened?.username).toBe("viewer");
-    expect(opened?.sessionExpiresAt).toBeGreaterThanOrEqual(T0 + SESSION_MS);
+    const opened = await present(t.mutation(api.sessions.renew, args));
+    expect(opened.username).toBe("viewer");
+    expect(opened.sessionExpiresAt).toBeGreaterThanOrEqual(T0 + SESSION_MS);
     for (const elapsed of [6 * hour, 23 * hour, 46 * hour, 69 * hour]) {
       setSystemTime(T0 + elapsed);
-      expect((await t.query(api.accounts.me, args))?.username).toBe("viewer");
-      const renewed = await t.mutation(api.sessions.renew, args);
-      expect(renewed?.sessionExpiresAt).toBeGreaterThanOrEqual(T0 + elapsed + SESSION_MS);
-      expect(renewed?.sessionExpiresAt).toBeLessThan(T0 + elapsed + SESSION_MS + 1000);
+      expect((await present(t.query(api.accounts.me, args))).username).toBe("viewer");
+      const renewed = await present(t.mutation(api.sessions.renew, args));
+      expect(renewed.sessionExpiresAt).toBeGreaterThanOrEqual(T0 + elapsed + SESSION_MS);
+      expect(renewed.sessionExpiresAt).toBeLessThan(T0 + elapsed + SESSION_MS + 1000);
     }
   } finally {
     setSystemTime();
@@ -50,13 +52,13 @@ test("a day of background reads alone leaves a session expired", async () => {
   try {
     const { t, session } = await fixture();
     setSystemTime(T0 + 23 * hour);
-    expect((await t.query(api.accounts.me, args))?.sessionExpiresAt).toBe(T0 + SESSION_MS);
-    expect((await session())?.expiresAt).toBe(T0 + SESSION_MS);
+    expect((await present(t.query(api.accounts.me, args))).sessionExpiresAt).toBe(T0 + SESSION_MS);
+    expect((await present(session())).expiresAt).toBe(T0 + SESSION_MS);
     setSystemTime(T0 + SESSION_MS);
-    expect(await t.query(api.accounts.me, args)).toBeNull();
-    expect(await t.mutation(api.sessions.renew, args)).toBeNull();
+    expect(await maybe(t.query(api.accounts.me, args))).toEqual(Option.none());
+    expect(await maybe(t.mutation(api.sessions.renew, args))).toEqual(Option.none());
     expect(await t.mutation(internal.linkedDevices.checkIn, { ...args, device: computer })).toMatchObject({ status: "refused" });
-    expect((await session())?.expiresAt).toBe(T0 + SESSION_MS);
+    expect((await present(session())).expiresAt).toBe(T0 + SESSION_MS);
   } finally {
     setSystemTime();
   }
@@ -68,17 +70,17 @@ test("a periodic signed computer check-in renews only its live session, and sign
     const { t, session } = await fixture();
     setSystemTime(T0 + 20 * hour);
     expect(await t.mutation(internal.linkedDevices.checkIn, { ...args, device: computer })).toEqual({ status: "recorded" });
-    const renewed = (await session())?.expiresAt;
+    const renewed = (await present(session())).expiresAt;
     expect(renewed).toBeGreaterThanOrEqual(T0 + 20 * hour + SESSION_MS);
     setSystemTime(T0 + 21 * hour);
     expect(await t.mutation(internal.linkedDevices.checkIn, { ...args, device: { ...computer, publicKey: "another" } })).toMatchObject({ status: "refused" });
-    expect((await session())?.expiresAt).toBe(renewed);
+    expect((await present(session())).expiresAt).toBe(renewed);
     await t.mutation(api.sessions.signOut, args);
-    const revoked = await session();
-    expect(revoked?.revokedAt).toBeGreaterThanOrEqual(T0 + 21 * hour);
-    expect(await t.mutation(api.sessions.renew, args)).toBeNull();
+    const revoked = await present(session());
+    expect(Option.getOrThrow(Option.fromNullishOr(revoked.revokedAt))).toBeGreaterThanOrEqual(T0 + 21 * hour);
+    expect(await maybe(t.mutation(api.sessions.renew, args))).toEqual(Option.none());
     expect(await t.mutation(internal.linkedDevices.checkIn, { ...args, device: computer })).toMatchObject({ status: "refused" });
-    expect(await session()).toEqual(revoked);
+    expect(await present(session())).toEqual(revoked);
   } finally {
     setSystemTime();
   }
@@ -93,7 +95,7 @@ test("phone and browser check-ins renew as well", async () => {
       expect(await t.mutation(internal.linkedDevices.checkIn, {
         ...args, device: { kind, osName: kind, secretHash: "app-secret" },
       })).toEqual({ status: "recorded" });
-      expect((await session())?.expiresAt).toBeGreaterThanOrEqual(T0 + 23 * hour + SESSION_MS);
+      expect((await present(session())).expiresAt).toBeGreaterThanOrEqual(T0 + 23 * hour + SESSION_MS);
     }
   } finally {
     setSystemTime();

@@ -3,7 +3,9 @@ import { actionGeneric } from "convex/server";
 import { v } from "convex/values";
 import { convexTest } from "convex-test";
 import schema from "../convex/schema";
-import computeSchema from "../node_modules/jive-connector-digitalocean/src/component/schema";
+import computeSchema from "../node_modules/jive-connector-digitalocean/dist/component/schema";
+import { Option, Struct } from "effect";
+import { withNulls } from "./support/calls";
 
 /** The route a DigitalOcean worker's droplet posts its result to, in front of a compute component whose report is recorded. */
 const PATH = "/connectors/compute/digitalocean/worker-report";
@@ -16,7 +18,7 @@ function fixture(answer: "accepted" | "refused") {
   });
   const reported: Array<Record<string, unknown>> = [];
   t.registerComponent("computeDigitalOcean", computeSchema, {
-    "../compute/_generated/api.ts": () => import("../node_modules/jive-connector-digitalocean/src/component/_generated/api"),
+    "../compute/_generated/api.ts": () => import("../node_modules/jive-connector-digitalocean/dist/component/_generated/api"),
     "../compute/reports.ts": async () => ({
       report: actionGeneric({
         args: { worker: v.string(), secret: v.string(), exitCode: v.union(v.number(), v.null()), timedOut: v.boolean(), outputBase64: v.string() },
@@ -39,14 +41,14 @@ test("a droplet's report goes to the compute component as it was sent, and a tak
 
 test("a report the component refuses is answered 403, saying nothing more", async () => {
   const { t } = fixture("refused");
-  const response = await post(t, JSON.stringify({ ...REPORT, exitCode: null, timedOut: true }));
+  const response = await post(t, JSON.stringify({ ...REPORT, ...withNulls({ exitCode: Option.none() }), timedOut: true }));
   expect(response.status).toBe(403);
   expect(await response.text()).toBe("");
 });
 
 test.each([
   { name: "a body that isn't JSON", body: "worker=jive-worker-0123abcd" },
-  { name: "a report with no secret", body: JSON.stringify({ ...REPORT, secret: undefined }) },
+  { name: "a report with no secret", body: JSON.stringify(Struct.omit(REPORT, ["secret"])) },
   { name: "an exit code that isn't a number", body: JSON.stringify({ ...REPORT, exitCode: "0" }) },
 ] satisfies ReadonlyArray<{ name: string; body: string }>)("$name is refused 400 before the component is asked", async ({ body }) => {
   const { t, reported } = fixture("accepted");

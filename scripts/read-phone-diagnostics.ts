@@ -1,10 +1,12 @@
 import { createCipheriv, createPublicKey, publicEncrypt, randomBytes } from "node:crypto";
+import { Option } from "effect";
 
-const recipient = process.env.REPORT_PUBLIC_KEY;
-const username = process.env.REPORT_USERNAME;
-if (recipient === undefined || username === undefined) throw new Error("Supply a public key and an account handle.");
+const maybeAsked = Option.all({ recipient: Option.fromUndefinedOr(process.env["REPORT_PUBLIC_KEY"]), username: Option.fromUndefinedOr(process.env["REPORT_USERNAME"]) });
+const { recipient, username } = Option.getOrThrowWith(maybeAsked, () => new Error("Supply a public key and an account handle."));
 const publicKey = createPublicKey(Buffer.from(recipient, "base64"));
-if (publicKey.asymmetricKeyType !== "rsa" || (publicKey.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) {
+const isRsa = Option.contains(Option.fromUndefinedOr(publicKey.asymmetricKeyType), "rsa");
+const maybeBits = Option.flatMapNullishOr(Option.fromUndefinedOr(publicKey.asymmetricKeyDetails), (details) => details.modulusLength);
+if (!isRsa || !Option.exists(maybeBits, (bits) => bits >= 2048)) {
   throw new Error("Supply an RSA key of at least 2048 bits.");
 }
 

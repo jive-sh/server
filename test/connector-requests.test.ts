@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { convexTest } from "convex-test";
-import type { WithoutSystemFields } from "convex/server";
 import { api, internal } from "../convex/_generated/api";
 import type { Doc } from "../convex/_generated/dataModel";
 import { expired, unavailable } from "../convex/model/connectorSignInContract";
 import { NOT_SIGNED_IN } from "../convex/model/sessions";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
+import { Option } from "effect";
+import type { Row } from "./support/calls";
 
 /** Who may connect a provider's account to an organization, and what becomes of each sign-in request. */
 
@@ -27,10 +28,10 @@ async function setUp() {
     await db.insert("organizationMemberships", { organizationId: unbound, accountId: other, role: "owner" });
     return { owner, other, organization };
   });
-  const sessionOf = async (accountId: typeof ids.owner, fields: Partial<WithoutSystemFields<Doc<"sessions">>> = {}) => {
+  const sessionOf = async (accountId: typeof ids.owner, end: { readonly expiresAt: number } | { readonly revokedAt: number } | Record<string, never> = {}) => {
     const sessionToken = crypto.randomUUID();
     const tokenHash = await sha256Hex(sessionToken);
-    const session = await t.run(({ db }) => db.insert("sessions", { accountId, tokenHash, origin: "browser", createdAt: 1, expiresAt: LATER, ...fields }));
+    const session = await t.run(({ db }) => db.insert("sessions", { accountId, tokenHash, origin: "browser", createdAt: 1, expiresAt: LATER, ...end }));
     return { sessionToken, session };
   };
   return { t, sessionOf, ...ids };
@@ -104,13 +105,13 @@ test("a provider's callback finishes only a request that waits and was claimed, 
   const { t, sessionOf, owner, organization } = await setUp();
   const { session } = await sessionOf(owner);
   const stateHash = await sha256Hex("state");
-  const add = (requestId: string, fields: Partial<WithoutSystemFields<Doc<"connectorOAuthRequests">>>) => {
+  const add = <Field extends keyof Row<"connectorOAuthRequests">>(requestId: string, fields: Pick<Row<"connectorOAuthRequests">, Field>) => {
     const { verifier, ...row } = requestOf({ owner, session, organization }, requestId);
     return t.run(({ db }) => db.insert("connectorOAuthRequests", { ...row, state: { status: "waiting", verifier }, ...fields }));
   };
   const stateOf = async (requestId: string) => (await t.run(({ db }) => db.query("connectorOAuthRequests").collect())).filter((row) => row.requestId === requestId).map(({ state }) => state);
   const ended = await add("ended", { expiresAt: 1 });
-  expect(await t.mutation(internal.connectorSignIns.claimOAuth, { stateHash: "state of ended" }) ?? "nothing").toBe("nothing");
+  expect(Option.fromNullishOr(await t.mutation(internal.connectorSignIns.claimOAuth, { stateHash: "state of ended" }))).toEqual(Option.none());
   const outcome = { status: "completed" as const, connectionId: "connection" };
   await t.mutation(internal.connectorSignIns.finishOAuth, { id: ended, requestId: "ended", outcome });
   expect(await stateOf("ended")).toMatchObject([{ status: "waiting" }]);

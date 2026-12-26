@@ -27,7 +27,7 @@ describe("opening a session", () => {
     for await (const file of new Glob("**/*.ts").scan(CONVEX_DIR)) {
       if (file.startsWith("_generated/")) continue;
       const source = await Bun.file(resolve(CONVEX_DIR, file)).text();
-      for (const match of source.matchAll(SESSION_INSERT)) inserts.push(`${match[1]} in ${file}`);
+      for (const match of source.matchAll(SESSION_INSERT)) inserts.push(`${match.slice(1).join("")} in ${file}`);
     }
     expect(inserts.sort()).toEqual(Object.entries(WRITERS).map(([table, file]) => `${table} in ${file}`).sort());
   });

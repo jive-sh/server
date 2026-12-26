@@ -3,22 +3,21 @@ import { ConvexHttpClient } from "convex/browser";
 import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
 import { registerAccount } from "./support/accounts";
-import { TEST_CONNECTION_KEY, TIMEOUT, convex, generateGithubActionsJwks, initLocalDeployment, startDevServer, type DevServer } from "./support/localBackend";
-import { createSoftwarePasskey } from "./support/softwareAuthenticator";
+import { TEST_CONNECTION_KEY, TIMEOUT, convex, generateGithubActionsJwks, initLocalDeployment, startDevServer, stopDevServers } from "./support/localBackend";
+import { challengeIn, createSoftwarePasskey } from "./support/softwareAuthenticator";
+import { firstOf, present } from "./support/calls";
 
 /** An account's username: what it is shown as, which its owner sets, apart from the name it was given at sign-up. */
 
-let devServer: DevServer | undefined;
 let client: ConvexHttpClient;
 
 beforeAll(async () => {
   await initLocalDeployment({ GITHUB_ACTIONS_JWKS: (await generateGithubActionsJwks()).jwks, WEBSITE_DOMAIN: "jive.sh", CONNECTION_KEY: TEST_CONNECTION_KEY });
-  devServer = await startDevServer();
-  client = new ConvexHttpClient(devServer.url);
+  client = new ConvexHttpClient((await startDevServer()).url);
 }, TIMEOUT);
 
 afterAll(async () => {
-  await devServer?.stop();
+  await stopDevServers();
 });
 
 const TAKEN = "That username is taken.";
@@ -30,22 +29,22 @@ async function newAccount() {
 }
 const set = async (sessionToken: string, username: string) =>
   await client.mutation(api.accounts.setUsername, { sessionToken, username }).then(({ username: now }) => now, (error: unknown) => error instanceof ConvexError ? String(error.data) : String(error));
-const shown = async (sessionToken: string) => (await client.query(api.accounts.me, { sessionToken }))?.username;
+const shown = async (sessionToken: string) => (await present(client.query(api.accounts.me, { sessionToken }))).username;
 
 test("is what the account is shown as everywhere once set, and changes neither its SSH key, its passkeys nor its sign-up name", async () => {
   const account = await newAccount();
-  expect(await shown(account.sessionToken)).toBe(account.username);
+  expect(await present(shown(account.sessionToken))).toBe(account.username);
   const before = await client.query(api.keychain.list, { sessionToken: account.sessionToken });
   const chosen = fresh();
   expect(await set(account.sessionToken, chosen)).toBe(chosen);
-  expect(await shown(account.sessionToken)).toBe(chosen);
+  expect(await present(shown(account.sessionToken))).toBe(chosen);
   const { options } = await client.action(api.auth.signInOptions, {});
-  const signedIn = await client.action(api.auth.signIn, { challenge: options.challenge, response: await account.passkey.signIn(options) });
+  const signedIn = await client.action(api.auth.signIn, { challenge: challengeIn(options), response: await account.passkey.signIn(options) });
   expect(signedIn.username).toBe(chosen);
-  expect(await client.query(api.keychain.list, { sessionToken: account.sessionToken })).toEqual({ ...before, passkeys: before.passkeys.map((passkey) => ({ ...passkey, lastUsedAt: expect.any(Number) as unknown as number })) });
+  expect<unknown>(await client.query(api.keychain.list, { sessionToken: account.sessionToken })).toEqual({ ...before, passkeys: before.passkeys.map((passkey) => ({ ...passkey, lastUsedAt: expect.any(Number) })) });
   const { options: asked } = await client.action(api.keychain.addPasskeyChallenge, { sessionToken: account.sessionToken });
-  const { options: creation } = await client.action(api.keychain.authorizeAddPasskey, { sessionToken: account.sessionToken, challenge: asked.challenge, response: await account.passkey.signIn(asked) });
-  expect(creation.user.name).toBe(chosen);
+  const { options: creation } = await client.action(api.keychain.authorizeAddPasskey, { sessionToken: account.sessionToken, challenge: challengeIn(asked), response: await account.passkey.signIn(asked) });
+  expect(creation).toMatchObject({ user: { name: chosen } });
   // The server's own rules name an account by its sign-up name (who may create an organization), so it stays.
   const row = await convex(["run", "--inline-query", `return (await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", "${account.username}")).unique()).chosenUsername`]);
   expect(JSON.parse(row)).toBe(chosen);
@@ -62,7 +61,7 @@ test("is unique ignoring case, and neither another's given-up name nor the name 
   expect(await set(owner.sessionToken, second)).toBe(second);
   expect(await set(other.sessionToken, first)).toBe(TAKEN);
   expect(await set(other.sessionToken, owner.username)).toBe(TAKEN);
-  expect(await shown(other.sessionToken)).toBe(other.username);
+  expect(await present(shown(other.sessionToken))).toBe(other.username);
   // What it gave up stays its own, its sign-up name included.
   expect(await set(owner.sessionToken, first)).toBe(first);
   expect(await set(owner.sessionToken, owner.username)).toBe(owner.username);
@@ -81,7 +80,7 @@ test("two accounts asking for one name at once: one gets it", async () => {
 test("is 3 to 32 letters, digits and inner hyphens, and takes a live session", async () => {
   const account = await newAccount();
   for (const username of ["", "ab", "-abc", "abc-", "a".repeat(33), "a b", "a_b", "a.b", "аlex", "abc\n"]) expect(await set(account.sessionToken, username)).toBe(RULE);
-  expect(await shown(account.sessionToken)).toBe(account.username);
+  expect(await present(shown(account.sessionToken))).toBe(account.username);
   expect(await set("jive_unknown", fresh())).toContain("no live session");
   await client.mutation(api.sessions.signOut, { sessionToken: account.sessionToken });
   expect(await set(account.sessionToken, fresh())).toContain("no live session");
@@ -92,5 +91,5 @@ test("an account holds at most ten names, so nobody collects them", async () => 
   const names = Array.from({ length: 10 }, fresh);
   for (const name of names) expect(await set(account.sessionToken, name)).toBe(name);
   expect(await set(account.sessionToken, fresh())).toBe("An account keeps every username it had, and holds ten at most. Choose one it had before.");
-  expect(await set(account.sessionToken, names[0]!)).toBe(names[0]!);
+  expect(await set(account.sessionToken, firstOf(names))).toBe(firstOf(names));
 }, TIMEOUT);

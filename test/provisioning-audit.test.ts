@@ -3,6 +3,7 @@ import { convexTest } from "convex-test";
 import { internal } from "../convex/_generated/api";
 import { RESOURCE_KINDS } from "../convex/model/resourceKinds";
 import schema from "../convex/schema";
+import { Array as Arr, Option } from "effect";
 
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
@@ -33,8 +34,8 @@ test("the deploy audit reports zero stray rows when all provisioning settings ar
 });
 
 test("the deploy audit counts and names all stray rows across pages without changing them", async () => {
-  const npm = installed.find(({ kind }) => kind === "connector-package-registry")!;
-  const convex = installed.find(({ kind }) => kind === "convex-deployment")!;
+  const npm = Option.getOrThrow(Arr.findFirst(installed, ({ kind }) => kind === "connector-package-registry"));
+  const convex = Option.getOrThrow(Arr.findFirst(installed, ({ kind }) => kind === "convex-deployment"));
   const wrongKind = { kind: convex.kind, implementation: npm.implementation };
   const unknownPackage = { kind: npm.kind, implementation: "fixture-uninstalled" };
   const rows = [

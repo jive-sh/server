@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { ConvexHttpClient } from "convex/browser";
-import { ConvexError } from "convex/values";
 import { api } from "../convex/_generated/api";
 import { toBase64Url } from "../convex/model/tokens";
 import { androidOriginOfFingerprint } from "../convex/model/androidApps";
 import { enableSessionAdmin, registerAccount } from "./support/accounts";
-import { TEST_CONNECTION_KEY, TIMEOUT, generateGithubActionsJwks, initLocalDeployment, localSiteUrl, startDevServer, type DevServer } from "./support/localBackend";
-import { createSoftwarePasskey, type SoftwarePasskey } from "./support/softwareAuthenticator";
+import { TEST_CONNECTION_KEY, TIMEOUT, generateGithubActionsJwks, initLocalDeployment, localSiteUrl, startDevServer, stopDevServers } from "./support/localBackend";
+import { challengeIn, createSoftwarePasskey, type SoftwarePasskey } from "./support/softwareAuthenticator";
+import { fieldsOf, firstOf, present, refusal } from "./support/calls";
+import { Schema } from "effect";
 
 /**
  * Phone approval end to end, inside Convex's runtime: a person registers on the website, the Jive app on their
@@ -21,21 +22,22 @@ const APP_FINGERPRINT = Array.from({ length: 32 }, (_, index) => index.toString(
 const APP_ORIGIN = androidOriginOfFingerprint(APP_FINGERPRINT);
 const OTHER_APP_ORIGIN = androidOriginOfFingerprint(Array.from({ length: 32 }, () => "AB").join(":"));
 
-interface PushMessage {
-  readonly to: string;
-  readonly title: string;
-  readonly body: string;
-  readonly data: { readonly kind: string; readonly requestId: string };
-  readonly priority: string;
-  readonly ttl: number;
-  readonly channelId: string;
-}
+const PushMessage = Schema.Struct({
+  to: Schema.String,
+  title: Schema.String,
+  body: Schema.String,
+  data: Schema.Struct({ kind: Schema.String, requestId: Schema.String }),
+  priority: Schema.String,
+  ttl: Schema.Number,
+  channelId: Schema.String,
+});
+type PushMessage = typeof PushMessage.Type;
+const decodeMessages = Schema.decodeUnknownSync(Schema.Array(PushMessage));
 
 let fakes: ReturnType<typeof Bun.serve>;
-let pushed: Array<PushMessage> = [];
+const pushed: Array<PushMessage> = [];
 /** Tokens the fake push service answers `DeviceNotRegistered` for, as Expo does after an uninstall. */
 const uninstalled = new Set<string>();
-let devServer: DevServer | undefined;
 let client: ConvexHttpClient;
 
 beforeAll(async () => {
@@ -58,7 +60,7 @@ beforeAll(async () => {
         ]);
       }
       if (url.pathname === "/--/api/v2/push/send" && request.method === "POST") {
-        const messages = await request.json() as Array<PushMessage>;
+        const messages = decodeMessages(await request.json());
         pushed.push(...messages);
         return Response.json({
           data: messages.map((message) => uninstalled.has(message.to)
@@ -69,7 +71,7 @@ beforeAll(async () => {
       return new Response("not found", { status: 404 });
     },
   });
-  const fakeOrigin = `http://127.0.0.1:${fakes.port}`;
+  const fakeOrigin = fakes.url.origin;
   await initLocalDeployment({
     GITHUB_ACTIONS_JWKS: (await generateGithubActionsJwks()).jwks,
     WEBSITE_DOMAIN: "jive.sh",
@@ -77,29 +79,22 @@ beforeAll(async () => {
     ASSET_LINKS_URL: `${fakeOrigin}/.well-known/assetlinks.json`,
     EXPO_PUSH_URL: `${fakeOrigin}/--/api/v2/push/send`,
   });
-  devServer = await startDevServer();
-  client = new ConvexHttpClient(devServer.url);
+  client = new ConvexHttpClient((await startDevServer()).url);
 }, TIMEOUT);
 
 afterAll(async () => {
-  await devServer?.stop();
-  fakes?.stop(true);
+  await stopDevServers();
+  fakes.stop(true);
 });
 
-async function signIn(passkey: SoftwarePasskey, input: { readonly origin?: string; readonly signInRequestId?: string } = {}) {
+async function signIn(passkey: SoftwarePasskey, asked: { readonly signInRequestId: string } | Record<string, never> = {}) {
   const { options } = await client.action(api.auth.signInOptions, {});
-  const response = await passkey.signIn(options, input.origin);
+  const response = await passkey.signIn(options);
   return await client.action(api.auth.signIn, {
-    challenge: options.challenge,
+    challenge: challengeIn(options),
     response,
-    ...(input.signInRequestId === undefined ? {} : { signInRequestId: input.signInRequestId }),
+    ...asked,
   });
-}
-
-async function refusal(call: Promise<unknown>): Promise<string> {
-  const error = await call.then(() => undefined, (cause: unknown) => cause);
-  expect(error).toBeInstanceOf(ConvexError);
-  return String((error as ConvexError<string>).data);
 }
 
 const expoPushToken = () => `ExponentPushToken[${crypto.randomUUID().replaceAll("-", "")}]`;
@@ -111,7 +106,7 @@ async function turnOn(passkey: SoftwarePasskey, sessionToken: string, expoPushTo
       deviceSecret: toBase64Url(crypto.getRandomValues(new Uint8Array(32))) }),
   });
   expect(response.status).toBe(200);
-  await enableSessionAdmin(client, passkey, { sessionToken, expoPushToken, origin: APP_ORIGIN });
+  await enableSessionAdmin(client, passkey.from(APP_ORIGIN), { sessionToken, expoPushToken });
 }
 
 /** Waits for the scheduled push of `requestId` to reach the fake push service. */
@@ -128,55 +123,56 @@ describe("a passkey from the Jive Android app", () => {
   test("signs in with the app's origin, which jive.sh's asset links grant passkeys to", async () => {
     const passkey = await createSoftwarePasskey("jive.sh");
     const registered = await registerAccount(client, passkey);
-    const onPhone = await signIn(passkey, { origin: APP_ORIGIN });
+    const onPhone = await signIn(passkey.from(APP_ORIGIN));
     expect(onPhone.username).toBe(registered.username);
   }, TIMEOUT);
 
   test("an app the asset links grant only App Links, not passkeys, is refused", async () => {
     const passkey = await createSoftwarePasskey("jive.sh");
     await registerAccount(client, passkey);
-    expect(await refusal(signIn(passkey, { origin: OTHER_APP_ORIGIN }))).toContain("could not be verified");
+    expect(await refusal(signIn(passkey.from(OTHER_APP_ORIGIN)))).toContain("could not be verified");
   }, TIMEOUT);
 });
 
 describe("phone approval of a program's sign-in", () => {
   test("a request opened with the account's last session token is pushed to its phone, and the phone's passkey approves it", async () => {
-    pushed = [];
+    pushed.length = 0;
     const passkey = await createSoftwarePasskey("jive.sh");
     const desktop = await registerAccount(client, passkey);
-    const phone = await signIn(passkey, { origin: APP_ORIGIN });
+    const phone = await signIn(passkey.from(APP_ORIGIN));
     const token = expoPushToken();
     await turnOn(passkey, phone.sessionToken, token, "Pixel 9");
-    expect(await client.query(api.approvalDevices.list, { sessionToken: desktop.sessionToken }))
-      .toEqual([{ label: "Pixel 9", createdAt: expect.any(Number) as unknown as number }]);
+    expect(await present(client.query(api.approvalDevices.list, { sessionToken: desktop.sessionToken })))
+      .toMatchObject([{ label: "Pixel 9", createdAt: expect.any(Number) }]);
 
     // The CLI's previous session, here the desktop's: what `jive login` keeps on disk after it expires.
     const request = await client.action(api.signInRequests.open, { previousSessionToken: desktop.sessionToken });
     expect(request.approvalDevices).toBe(1);
-    const [push] = await pushesOf(request.requestId, 1);
+    const listed = await pushesOf(request.requestId, 1);
+    const push = firstOf(listed);
     expect(push).toMatchObject({
       to: token,
       data: { kind: "signInRequest", requestId: request.requestId },
       priority: "high",
       channelId: "sign-in-requests",
     });
-    expect(push!.body).not.toContain(desktop.username);
-    expect(push!.ttl).toBeGreaterThan(500);
+    expect(push.body).not.toContain(desktop.username);
+    expect(push.ttl).toBeGreaterThan(500);
     expect(await client.action(api.signInRequests.claim, { requestId: request.requestId, claimSecret: request.claimSecret }))
       .toEqual({ status: "pending" });
 
     // Tapping the notification: the app's passkey ceremony, carrying the request.
-    const approve = { sessionToken: phone.sessionToken, requestId: push!.data.requestId };
+    const approve = { sessionToken: phone.sessionToken, requestId: push.data.requestId };
     const { options } = await client.action(api.signInRequests.approveOptions, approve);
-    await client.action(api.signInRequests.approve, { ...approve, challenge: options.challenge, response: await passkey.signIn(options, APP_ORIGIN) });
+    await client.action(api.signInRequests.approve, { ...approve, challenge: challengeIn(options), response: await passkey.from(APP_ORIGIN).signIn(options) });
     const claimed = await client.action(api.signInRequests.claim, { requestId: request.requestId, claimSecret: request.claimSecret });
     expect(claimed.status).toBe("approved");
     if (claimed.status !== "approved") throw new Error("unreachable");
-    expect(await client.query(api.accounts.me, { sessionToken: claimed.sessionToken })).toMatchObject({ username: desktop.username });
+    expect(await present(client.query(api.accounts.me, { sessionToken: claimed.sessionToken }))).toMatchObject({ username: desktop.username });
   }, TIMEOUT);
 
   test("no previous session, an unknown one, or a signed-out one pushes to nobody", async () => {
-    pushed = [];
+    pushed.length = 0;
     const passkey = await createSoftwarePasskey("jive.sh");
     const desktop = await registerAccount(client, passkey);
     await turnOn(passkey, desktop.sessionToken, expoPushToken(), "Phone");
@@ -192,7 +188,7 @@ describe("phone approval of a program's sign-in", () => {
   }, TIMEOUT);
 
   test("a phone Expo reports as no longer registered is forgotten", async () => {
-    pushed = [];
+    pushed.length = 0;
     const passkey = await createSoftwarePasskey("jive.sh");
     const desktop = await registerAccount(client, passkey);
     const kept = expoPushToken();
@@ -205,11 +201,11 @@ describe("phone approval of a program's sign-in", () => {
     expect(request.approvalDevices).toBe(2);
     await pushesOf(request.requestId, 2);
     for (let attempt = 0; attempt < 50; attempt += 1) {
-      const devices = await client.query(api.approvalDevices.list, { sessionToken: desktop.sessionToken });
-      if (devices?.length === 1) break;
+      const devices = await present(client.query(api.approvalDevices.list, { sessionToken: desktop.sessionToken }));
+      if (devices.length === 1) break;
       await Bun.sleep(100);
     }
-    expect(await client.query(api.approvalDevices.list, { sessionToken: desktop.sessionToken })).toMatchObject([{ label: "Kept" }]);
+    expect(await present(client.query(api.approvalDevices.list, { sessionToken: desktop.sessionToken }))).toMatchObject([{ label: "Kept" }]);
   }, TIMEOUT);
 
   test("retired approval mutations ask the client to update", async () => {
@@ -217,22 +213,24 @@ describe("phone approval of a program's sign-in", () => {
     const token = expoPushToken();
     expect(await refusal(client.mutation(api.approvalDevices.enable, { sessionToken: owner.sessionToken, expoPushToken: token, label: "Phone" }))).toContain("Update Jive");
     expect(await refusal(client.mutation(api.approvalDevices.disable, { sessionToken: owner.sessionToken, expoPushToken: token }))).toContain("Update Jive");
-    expect(await client.query(api.approvalDevices.list, { sessionToken: owner.sessionToken })).toEqual([]);
+    expect(await present(client.query(api.approvalDevices.list, { sessionToken: owner.sessionToken }))).toEqual([]);
   }, TIMEOUT);
 });
+
+const decodeUser = Schema.decodeUnknownSync(Schema.Struct({ user: Schema.Struct({ id: Schema.String }) }));
 
 describe("adding a phone whose platform does not sync the account's passkey", () => {
   async function addPasskey(sessionToken: string, passkey: SoftwarePasskey, origin: string) {
     const { options } = await client.action(api.auth.addPasskeyOptions, { sessionToken });
-    const response = await passkey.register(options, origin);
-    await client.action(api.auth.addPasskey, { sessionToken, challenge: options.challenge, response });
+    const response = await passkey.from(origin).register(options);
+    await client.action(api.auth.addPasskey, { sessionToken, challenge: challengeIn(options), response });
   }
 
   /** The website's "Add a phone": the computer's passkey opens a link, and the phone that scans it claims a session. */
   async function linkPhone(desktop: { readonly sessionToken: string }, desktopPasskey: SoftwarePasskey) {
     const { options } = await client.action(api.keychain.phoneLinkChallenge, { sessionToken: desktop.sessionToken });
     const response = await desktopPasskey.signIn(options);
-    const link = await client.action(api.keychain.openPhoneLink, { sessionToken: desktop.sessionToken, challenge: options.challenge, response });
+    const link = await client.action(api.keychain.openPhoneLink, { sessionToken: desktop.sessionToken, challenge: challengeIn(options), response });
     const claimed = await client.action(api.signInRequests.claim, { requestId: link.requestId, claimSecret: link.claimSecret });
     if (claimed.status !== "approved") throw new Error(`claim answered ${claimed.status}`);
     return claimed.sessionToken;
@@ -247,14 +245,14 @@ describe("adding a phone whose platform does not sync the account's passkey", ()
     // Cancelling the phone's prompt asks for options again; only one passkey comes of them.
     const spare = await client.action(api.auth.addPasskeyOptions, { sessionToken: phoneToken });
     await addPasskey(phoneToken, phonePasskey, APP_ORIGIN);
-    const second = await (await createSoftwarePasskey("jive.sh")).register(spare.options, APP_ORIGIN);
-    expect(await refusal(client.action(api.auth.addPasskey, { sessionToken: phoneToken, challenge: spare.options.challenge, response: second })))
+    const second = await (await createSoftwarePasskey("jive.sh")).from(APP_ORIGIN).register(spare.options);
+    expect(await refusal(client.action(api.auth.addPasskey, { sessionToken: phoneToken, challenge: challengeIn(spare.options), response: second })))
       .toContain("takes one this account already has");
     expect(await refusal(client.action(api.auth.addPasskeyOptions, { sessionToken: phoneToken }))).toContain("takes one this account already has");
 
-    const me = await client.query(api.accounts.me, { sessionToken: desktop.sessionToken });
-    expect(me?.passkeys).toHaveLength(2);
-    expect((await signIn(phonePasskey, { origin: APP_ORIGIN })).username).toBe(desktop.username);
+    const me = await present(client.query(api.accounts.me, { sessionToken: desktop.sessionToken }));
+    expect(me.passkeys).toHaveLength(2);
+    expect((await signIn(phonePasskey.from(APP_ORIGIN))).username).toBe(desktop.username);
   }, TIMEOUT);
 
   test("options issued to one session cannot be spent by another session, of the same account or another, and an ended session gets none", async () => {
@@ -265,11 +263,11 @@ describe("adding a phone whose platform does not sync the account's passkey", ()
     const phoneToken = await linkPhone(owner, ownerPasskey);
     for (const thief of [stranger, otherSession]) {
       const { options } = await client.action(api.auth.addPasskeyOptions, { sessionToken: phoneToken });
-      const response = await (await createSoftwarePasskey("jive.sh")).register(options, APP_ORIGIN);
-      expect(await refusal(client.action(api.auth.addPasskey, { sessionToken: thief.sessionToken, challenge: options.challenge, response })))
+      const response = await (await createSoftwarePasskey("jive.sh")).from(APP_ORIGIN).register(options);
+      expect(await refusal(client.action(api.auth.addPasskey, { sessionToken: thief.sessionToken, challenge: challengeIn(options), response })))
         .toContain("Sign in again");
     }
-    expect((await client.query(api.accounts.me, { sessionToken: owner.sessionToken }))?.passkeys).toHaveLength(1);
+    expect((await present(client.query(api.accounts.me, { sessionToken: owner.sessionToken }))).passkeys).toHaveLength(1);
     expect(await refusal(client.action(api.auth.addPasskeyOptions, { sessionToken: "jive_unknown" }))).toContain("Sign in again");
   }, TIMEOUT);
 
@@ -278,8 +276,7 @@ describe("adding a phone whose platform does not sync the account's passkey", ()
     const opened = await registerAccount(client, passkey);
     const { options: registration } = await client.action(api.auth.registrationOptions, {});
     const { options } = await client.action(api.auth.addPasskeyOptions, { sessionToken: await linkPhone(opened, passkey) });
-    expect(options.user.name).toBe(opened.username);
-    expect(options.user.id).not.toBe(registration.user.id);
-    expect(options.excludeCredentials).toEqual([expect.objectContaining({ id: passkey.credentialId })]);
+    expect(options).toMatchObject({ user: { name: opened.username }, excludeCredentials: [{ id: passkey.credentialId }] });
+    expect(fieldsOf(options)["user"]).not.toHaveProperty("id", decodeUser(registration).user.id);
   }, TIMEOUT);
 });

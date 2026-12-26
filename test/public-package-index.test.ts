@@ -3,6 +3,8 @@ import { convexTest } from "convex-test";
 import { api } from "../convex/_generated/api";
 import { publishWorkflowMetadata, refreshWorkflowCatalog, workflowCatalogPage } from "../convex/model/workflowCatalogReferences";
 import schema from "../convex/schema";
+import { Option } from "effect";
+import { emptyResponse, withNulls } from "./support/calls";
 
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
@@ -40,8 +42,8 @@ test("an anonymous HTTP GET returns exactly the same JSON array and accepts the 
   const t = await fixture();
   const response = await t.fetch("/package-index");
   expect(response.status).toBe(200);
-  expect(response.headers.get("content-type")).toContain("application/json");
-  expect(response.headers.get("access-control-allow-origin")).toBe("*");
+  expect(Option.getOrThrow(Option.fromNullOr(response.headers.get("content-type")))).toContain("application/json");
+  expect(Option.fromNullOr(response.headers.get("access-control-allow-origin"))).toEqual(Option.some("*"));
   expect(await response.json()).toEqual(packages);
 
   const filtered = await t.fetch("/package-index?kind=workflow");
@@ -63,11 +65,11 @@ test("a package that npm no longer serves remains indexed but is unavailable for
   const realFetch = globalThis.fetch;
   globalThis.fetch = Object.assign(async (input: string | URL | Request) => {
     expect(String(input)).toBe("https://registry.npmjs.org/" + name + "/latest");
-    return new Response(null, { status: 404 });
+    return emptyResponse(404);
   }, { preconnect: realFetch.preconnect });
   try {
     await t.action(refreshWorkflowCatalog, {});
-    expect(await t.query(workflowCatalogPage, { after: "" })).toEqual([{ name, metadata: { status: "unavailable", version: null } }]);
+    expect<unknown>(await t.query(workflowCatalogPage, { after: "" })).toEqual([{ name, metadata: { status: "unavailable", ...withNulls({ version: Option.none() }) } }]);
     expect(await t.query(api.packageIndex.list, { kind: "workflow" })).toEqual(packages.filter(({ kind }) => kind === "workflow"));
   } finally {
     globalThis.fetch = realFetch;

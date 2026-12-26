@@ -4,11 +4,13 @@ import { digitalOceanOAuth } from "jive-connector-digitalocean";
 import { api, components, internal } from "../convex/_generated/api";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
-import computeSchema from "../node_modules/jive-connector-digitalocean/src/component/schema";
+import computeSchema from "../node_modules/jive-connector-digitalocean/dist/component/schema";
+import { printedText } from "./support/calls";
+import { Option } from "effect";
 
 /** What this server records of packages, posts, compute grants and its own registered organizations, and what it doesn't. */
 
-const COMPONENT = "../node_modules/jive-connector-digitalocean/src/component";
+const COMPONENT = "../node_modules/jive-connector-digitalocean/dist/component";
 const realFetch = globalThis.fetch;
 const variables = ["CONNECTION_KEY", "DIGITALOCEAN_API_URL", "DIGITALOCEAN_OAUTH_URL"];
 const before = Object.fromEntries(Object.entries(process.env).filter(([name]) => variables.includes(name)));
@@ -50,8 +52,8 @@ test("npm's names are indexed only from pages in their range and order, each nam
   /** `listed` is answered to the ranges it is in, as npm does, and `always` to every one. */
   const refreshWith = (listed: ReadonlyArray<string>, always: ReadonlyArray<string>) => {
     answerWith(({ searchParams }) => {
-      const [start, end] = ["startkey", "endkey"].map((key) => String(JSON.parse(String(searchParams.get(key)))));
-      return Response.json({ rows: [...listed.filter((id) => id >= String(start) && id < String(end)), ...always].map((id) => ({ id })) });
+      const bound = (key: string) => printedText(Option.getOrThrow(Option.fromNullOr(searchParams.get(key))));
+      return Response.json({ rows: [...listed.filter((id) => id >= bound("startkey") && id < bound("endkey")), ...always].map((id) => ({ id })) });
     });
     return t.action(internal.packageIndex.refresh, {});
   };

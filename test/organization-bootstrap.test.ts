@@ -6,7 +6,9 @@ import type { Id } from "../convex/_generated/dataModel";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
 import accountKeysSchema from "../convex/components/accountKeys/schema";
-import computeSchema from "../node_modules/jive-connector-digitalocean/src/component/schema";
+import computeSchema from "../node_modules/jive-connector-digitalocean/dist/component/schema";
+import { Option, Schema } from "effect";
+import { answerRequests, emptyResponse, firstOf, matched, present, rememberVariables } from "./support/calls";
 
 const DEPLOYMENT = "https://new-deployment.example";
 const MANAGED_KEY = "fixture-managed-deploy-key";
@@ -19,33 +21,31 @@ const TOKEN = "fake-team-token";
 const CONVEX_FAKE = "https://convex-management.example";
 const DO_FAKE = "https://digitalocean.example";
 const WORKER_SCOPES = credentialFor({ requested: [{ provider: "compute", resourceType: "worker" }] }).request.scopes.join(" ");
-const previousFetch = globalThis.fetch;
-const originalEnvironment = new Map<string, string | undefined>();
+/** What puts the variables and the network back as they were, for each change of them. */
+const restores: Array<() => void> = [];
 
-function environment(values: Record<string, string>) {
-  for (const [key, value] of Object.entries(values)) {
-    originalEnvironment.set(key, process.env[key]);
-    process.env[key] = value;
-  }
+function environment(values: Readonly<Record<string, string>>) {
+  restores.push(rememberVariables(Object.keys(values)));
+  Object.assign(process.env, values);
 }
 
 afterEach(() => {
-  globalThis.fetch = previousFetch;
-  for (const [name, value] of originalEnvironment) {
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
-  originalEnvironment.clear();
+  for (const restore of restores.splice(0).reverse()) restore();
 });
+const decodeKeyRequest = Schema.decodeUnknownSync(Schema.Struct({ allowedActions: Schema.Array(Schema.String), expiresAt: Schema.Number }));
+const decodeDroplet = Schema.decodeUnknownSync(Schema.Struct({ name: Schema.String, tags: Schema.Array(Schema.String), user_data: Schema.String }));
 
-async function fixture(options: { readonly moduleHashes?: unknown[]; readonly loseDropletResponse?: boolean; readonly grant?: boolean } = {}) {
+/** What the fakes start with: what the deployment runs already, whether DigitalOcean's answer is lost, and whether compute is granted. */
+const USUAL: { readonly moduleHashes: ReadonlyArray<unknown>; readonly loseDropletResponse: boolean; readonly grant: boolean } = { moduleHashes: [], loseDropletResponse: false, grant: true };
+
+async function fixture(situation = USUAL) {
   const t = convexTest(schema, {
     "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
     "../convex/organizations.ts": () => import("../convex/organizations"),
     "../convex/organizationCreations.ts": () => import("../convex/organizationCreations"),
     "../convex/organizationBootstraps.ts": () => import("../convex/organizationBootstraps"),
   });
-  const component = "../node_modules/jive-connector-digitalocean/src/component";
+  const component = "../node_modules/jive-connector-digitalocean/dist/component";
   t.registerComponent("computeDigitalOcean", computeSchema, {
     "../compute/_generated/api.ts": () => import(`${component}/_generated/api`),
     "../compute/connection.ts": () => import(`${component}/connection`),
@@ -68,7 +68,8 @@ async function fixture(options: { readonly moduleHashes?: unknown[]; readonly lo
 
   const writes = { projects: 0, deployments: 0, keys: 0, droplets: 0 };
   const userData: string[] = [];
-  let droplet: { id: number; name: string; status: string; tags: string[]; region: { slug: string } } | undefined;
+  /** The one droplet made: none before that. */
+  const droplets: Array<{ readonly id: number; readonly name: string; readonly status: string; readonly tags: ReadonlyArray<string>; readonly region: { readonly slug: string } }> = [];
   const deployment = { name: "new-deployment", deploymentType: "prod", deploymentUrl: DEPLOYMENT, kind: "cloud", reference: "production" };
   environment({
     CONVEX_TEAM_ACCESS_TOKEN: TOKEN,
@@ -79,17 +80,16 @@ async function fixture(options: { readonly moduleHashes?: unknown[]; readonly lo
     CONNECTION_KEY: `1:${btoa(String.fromCharCode(...new Uint8Array(32).fill(9)))}`,
     WORKER_REPORT_URL: "https://report.example/result",
   });
-  globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const request = new Request(input, init);
+  restores.push(answerRequests(async (request) => {
     const url = new URL(request.url);
     const response = (body: unknown) => Response.json(body);
     if (url.origin === CONVEX_FAKE) {
-      expect(request.headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
+      expect(Option.fromNullOr(request.headers.get("authorization"))).toEqual(Option.some(`Bearer ${TOKEN}`));
       if (url.pathname === "/v1/token_details") return response({ type: "teamToken", teamId: 42 });
       if (url.pathname === "/v1/teams/42/projects/jive-server") return response({ id: 1, slug: "jive-server" });
       if (url.pathname === "/v1/projects/1/list_deployments") return response([{ ...deployment, name: "central" }]);
       if (url.pathname === "/v1/teams/42/projects/new-org") return writes.projects === 0
-        ? new Response(null, { status: 404 }) : response({ id: 2, slug: "new-org" });
+        ? emptyResponse(404) : response({ id: 2, slug: "new-org" });
       if (url.pathname === "/v1/teams/42/create_project") {
         writes.projects++;
         return response({ id: 2, slug: "new-org" });
@@ -101,15 +101,15 @@ async function fixture(options: { readonly moduleHashes?: unknown[]; readonly lo
       }
       if (url.pathname === "/v1/deployments/new-deployment/create_deploy_key") {
         writes.keys++;
-        const body = await request.json();
-        expect(body.allowedActions).toContain("deployment:env:write");
-        expect(body.expiresAt).toBeGreaterThan(now);
+        const { allowedActions, expiresAt } = decodeKeyRequest(await request.json());
+        expect(allowedActions).toContain("deployment:env:write");
+        expect(expiresAt).toBeGreaterThan(now);
         return response({ deployKey: MANAGED_KEY });
       }
     }
     if (url.origin === DEPLOYMENT && url.pathname === "/api/get_config_hashes") {
-      expect(request.headers.get("authorization")).toBe(`Convex ${MANAGED_KEY}`);
-      return response({ moduleHashes: options.moduleHashes ?? [] });
+      expect(Option.fromNullOr(request.headers.get("authorization"))).toEqual(Option.some(`Convex ${MANAGED_KEY}`));
+      return response({ moduleHashes: situation.moduleHashes });
     }
     if (url.origin === DO_FAKE) {
       if (url.pathname === "/oauth/token") return response({ access_token: "fake-access-token", refresh_token: "fake-refresh-token", expires_in: 3600, scope: WORKER_SCOPES });
@@ -119,18 +119,19 @@ async function fixture(options: { readonly moduleHashes?: unknown[]; readonly lo
       if (url.pathname === "/v2/firewalls") return response({ firewall: { id: "fixture-firewall", name: "fixture", droplet_ids: [] } });
       if (url.pathname === "/v2/droplets" && request.method === "POST") {
         writes.droplets++;
-        const body = await request.json();
-        userData.push(body.user_data);
-        droplet = { id: 1, name: body.name, status: "active", tags: body.tags, region: { slug: "atl1" } };
-        if (options.loseDropletResponse) throw new Error("Fake DigitalOcean accepted the POST but disconnected.");
+        const { name, tags, user_data } = decodeDroplet(await request.json());
+        userData.push(user_data);
+        const droplet = { id: 1, name, status: "active", tags, region: { slug: "atl1" } };
+        droplets.splice(0, 1, droplet);
+        if (situation.loseDropletResponse) throw new Error("Fake DigitalOcean accepted the POST but disconnected.");
         return response({ droplet });
       }
-      if (url.pathname === "/v2/droplets/1" && request.method === "GET") return response({ droplet });
-      if (url.pathname === "/v2/droplets") return response({ droplets: droplet === undefined ? [] : [droplet] });
-      if (request.method === "DELETE") return new Response(null, { status: 204 });
+      if (url.pathname === "/v2/droplets/1" && request.method === "GET") return response({ droplet: firstOf(droplets) });
+      if (url.pathname === "/v2/droplets") return response({ droplets });
+      if (request.method === "DELETE") return emptyResponse(204);
     }
     throw new Error(`Unexpected local fixture request ${request.method} ${url.origin}${url.pathname}`);
-  }, previousFetch);
+  }));
 
   const computeOrganization = await t.run((ctx) => ctx.db.insert("organizations", { name: "jive-compute-fixture" }));
   const connected = await t.action(components.computeDigitalOcean.connection.connect, {
@@ -139,7 +140,7 @@ async function fixture(options: { readonly moduleHashes?: unknown[]; readonly lo
     blob: JSON.stringify({ code: "fixture", verifier: "v".repeat(43), redirectUri: "https://report.example/callback", inputs: { region: "atl1" } }),
   });
   if (connected.status !== "connected") throw new Error(JSON.stringify(connected));
-  if (options.grant !== false) {
+  if (situation.grant) {
     await t.mutation(components.computeDigitalOcean.connection.allow, {
       connection: connected.connection, organization: computeOrganization, holder: HOLDER,
       grants: [{ resourceType: "worker", instance: POOL, permission: "run" }],
@@ -148,8 +149,7 @@ async function fixture(options: { readonly moduleHashes?: unknown[]; readonly lo
   environment({ ORGANIZATION_BOOTSTRAP_COMPUTE: JSON.stringify({ organization: computeOrganization, connection: connected.connection, holder: HOLDER, pool: POOL, image: IMAGE, abstractVersion: "0.25.0" }) });
 
   const rowOf = async (name: string) => {
-    const row = await t.run((ctx) => ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", name)).unique());
-    if (row === null) throw new Error(`Missing organization ${name}`);
+    const row = await present(t.run((ctx) => ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", name)).unique()));
     return row;
   };
   const createManaged = () => t.action(api.organizations.create, { sessionToken: SESSION, name: "new-org", convexServer: { hosting: "managed" } });
@@ -164,11 +164,9 @@ test("managed create schedules one scoped worker despite concurrent bootstrap an
   await Promise.all([bootstrap(row._id), bootstrap(row._id), createManaged()]);
   await t.finishAllScheduledFunctions(() => {});
   expect(writes).toEqual({ projects: 1, deployments: 1, keys: 1, droplets: 1 });
-  expect((await rowOf(created.name)).templateBootstrap).toEqual({ status: "submitted", workerId: `${POOL}/org-${row._id}` });
-  expect(userData[0]).toContain(IMAGE);
-  const encodedEnvironment = /echo '([^']+)' \| base64 -d > \/run\/jive\/task.env/.exec(userData[0] ?? "")?.[1];
-  expect(encodedEnvironment).toBeDefined();
-  const environment = atob(encodedEnvironment ?? "");
+  expect(Option.getOrThrow(Option.fromNullishOr((await rowOf(created.name)).templateBootstrap))).toEqual({ status: "submitted", workerId: `${POOL}/org-${row._id}` });
+  expect(firstOf(userData)).toContain(IMAGE);
+  const environment = atob(firstOf(Option.getOrThrow(matched(firstOf(userData), /echo '([^']+)' \| base64 -d > \/run\/jive\/task.env/))));
   expect(environment).toContain(`CONVEX_DEPLOY_KEY=${MANAGED_KEY}`);
   expect(environment).toContain("JIVE_BOOTSTRAP_ABSTRACT_VERSION=0.25.0");
   expect(environment).toContain("JIVE_BOOTSTRAP_REQUIRE_EMPTY_DEPLOYMENT=1");
@@ -181,17 +179,17 @@ test("managed create schedules one scoped worker despite concurrent bootstrap an
 });
 
 test("a nonempty deployment gets no worker on creation or retry", async () => {
-  const { t, writes, rowOf, createManaged, bootstrap } = await fixture({ moduleHashes: [{ path: "http.js", hash: "existing" }] });
+  const { t, writes, rowOf, createManaged, bootstrap } = await fixture({ ...USUAL, moduleHashes: [{ path: "http.js", hash: "existing" }] });
   const { name } = await createManaged();
   await bootstrap((await rowOf(name))._id);
   await t.finishAllScheduledFunctions(() => {});
   await createManaged();
-  expect((await rowOf(name)).templateBootstrap).toEqual({ status: "refused", reason: "targetNotEmpty" });
+  expect(Option.getOrThrow(Option.fromNullishOr((await rowOf(name)).templateBootstrap))).toEqual({ status: "refused", reason: "targetNotEmpty" });
   expect(writes.droplets).toBe(0);
 });
 
 test("an accepted droplet request with a lost response is never submitted again", async () => {
-  const { t, writes, rowOf, createManaged, bootstrap } = await fixture({ loseDropletResponse: true });
+  const { t, writes, rowOf, createManaged, bootstrap } = await fixture({ ...USUAL, loseDropletResponse: true });
   const { name } = await createManaged();
   const { _id } = await rowOf(name);
   await t.finishAllScheduledFunctions(() => {});
@@ -209,16 +207,16 @@ test("a repository-bound target is refused before any credential is minted", asy
     return id;
   });
   await bootstrap(organizationId);
-  expect((await rowOf("already-bound")).templateBootstrap).toEqual({ status: "refused", reason: "targetChanged" });
+  expect(Option.getOrThrow(Option.fromNullishOr((await rowOf("already-bound")).templateBootstrap))).toEqual({ status: "refused", reason: "targetChanged" });
   expect(writes.keys).toBe(0);
   expect(writes.droplets).toBe(0);
 });
 
 test("a worker cannot bypass the scoped compute grant", async () => {
-  const { t, writes, rowOf, createManaged } = await fixture({ grant: false });
+  const { t, writes, rowOf, createManaged } = await fixture({ ...USUAL, grant: false });
   const { name } = await createManaged();
   await t.finishAllScheduledFunctions(() => {});
-  expect((await rowOf(name)).templateBootstrap).toEqual({ status: "refused", reason: "workerRefused" });
+  expect(Option.getOrThrow(Option.fromNullishOr((await rowOf(name)).templateBootstrap))).toEqual({ status: "refused", reason: "workerRefused" });
   expect(writes.droplets).toBe(0);
 });
 
@@ -229,9 +227,9 @@ test("self-hosted creation keeps its admin key in accountKeys and allocates no c
     sessionToken: SESSION, name, convexServer: { hosting: "selfHosted", url: "https://self-hosted.example", adminKey: SELF_HOSTED_KEY },
   });
   const row = await rowOf(name);
-  expect(row.templateBootstrap).toBeUndefined();
-  const credential = await t.action(components.accountKeys.convexServer.credential, { organizationId: row._id });
-  expect(credential?.credential).toBe(SELF_HOSTED_KEY);
+  expect(Option.fromNullishOr(row.templateBootstrap)).toEqual(Option.none());
+  const credential = await present(t.action(components.accountKeys.convexServer.credential, { organizationId: row._id }));
+  expect(credential.credential).toBe(SELF_HOSTED_KEY);
   expect(JSON.stringify(row)).not.toContain(SELF_HOSTED_KEY);
   await bootstrap(row._id);
   expect(userData).toEqual([]);
@@ -245,11 +243,11 @@ test("a committed claim survives an action that stops before recording any outco
     convexServer: { hosting: "managed", url: DEPLOYMENT, team: 42 },
     templateBootstrap: { status: "queued", url: DEPLOYMENT },
   }));
-  expect(await t.mutation(internal.organizationBootstraps.claim, { organizationId })).toEqual({
+  expect(await present(t.mutation(internal.organizationBootstraps.claim, { organizationId }))).toEqual({
     name: "interrupted", url: DEPLOYMENT, team: 42,
   });
   await bootstrap(organizationId);
-  expect((await rowOf("interrupted")).templateBootstrap).toMatchObject({ status: "claimed" });
+  expect(Option.getOrThrow(Option.fromNullishOr((await rowOf("interrupted")).templateBootstrap))).toMatchObject({ status: "claimed" });
   expect(writes.keys).toBe(0);
   expect(writes.droplets).toBe(0);
 });
@@ -270,6 +268,6 @@ test("retrying creation can queue bootstrap for an empty managed organization fr
   const created = await Promise.all([createManaged(), createManaged()]);
   expect(created).toEqual([{ name, convexServer: { hosting: "managed", url: DEPLOYMENT } }, { name, convexServer: { hosting: "managed", url: DEPLOYMENT } }]);
   await t.finishAllScheduledFunctions(() => {});
-  expect((await rowOf(name)).templateBootstrap).not.toBeUndefined();
-  expect(await t.run(async ({ db }) => (await db.query("organizationCreations").withIndex("by_name", (q) => q.eq("name", name)).unique())?.bootstrapQueued)).toBe(true);
+  expect(Option.fromNullishOr((await rowOf(name)).templateBootstrap)).not.toEqual(Option.none());
+  expect(await present(t.run(async ({ db }) => Option.getOrThrow(Option.fromNullishOr((await present(db.query("organizationCreations").withIndex("by_name", (q) => q.eq("name", name)).unique())).bootstrapQueued))))).toBe(true);
 });

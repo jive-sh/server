@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Effect, Exit, Option, pipe } from "effect";
 import { authorizePipelineCaller } from "../convex/model/pipelineCaller";
 import { open, parseConnectionKey, seal } from "../convex/model/sealing";
+import { firstOf, nthOf } from "./support/calls";
 
 /** The claims GitHub puts in a deploy job's ID token, as Convex hands them to a function. */
 const deployJobIdentity = {
@@ -93,9 +94,11 @@ describe("sealing", () => {
     const otherKey = await Effect.runPromise(parseConnectionKey(Option.some(`1:${btoa(String.fromCharCode(...new Uint8Array(32).fill(8)))}`)));
     const sealed = await Effect.runPromise(seal(key, "the credential"));
     expect(Exit.isFailure(await Effect.runPromiseExit(open(otherKey, sealed)))).toBe(true);
-    const [nonce, ciphertext] = sealed.split(".");
+    const listed = sealed.split(".");
+    const nonce = firstOf(listed);
+    const ciphertext = nthOf(listed, 1);
     // Replaces the second-to-last character with a different one, so the ciphertext always changes.
-    const tampered = `${nonce}.${ciphertext!.slice(0, -2)}${ciphertext!.at(-2) === "A" ? "B" : "A"}${ciphertext!.slice(-1)}`;
+    const tampered = `${nonce}.${ciphertext.slice(0, -2)}${ciphertext.slice(-2, -1) === "A" ? "B" : "A"}${ciphertext.slice(-1)}`;
     expect(Exit.isFailure(await Effect.runPromiseExit(open(key, tampered)))).toBe(true);
   });
 

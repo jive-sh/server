@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
-import { Option } from "effect";
+import { Option, Struct } from "effect";
 import { convexTest } from "convex-test";
-import { ConvexError } from "convex/values";
 import type { Id } from "../convex/_generated/dataModel";
 import { api, internal } from "../convex/_generated/api";
 import { SESSION_ADMIN_REQUIRED, UPDATE_FOR_SESSIONS } from "../convex/model/sessionAdmins";
@@ -9,6 +8,7 @@ import { NOT_SIGNED_IN } from "../convex/model/sessions";
 import { approveSignInRequest, UNUSABLE_SIGN_IN_REQUEST } from "../convex/model/signInRequests";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
+import { firstOf, maybe, present, refusal } from "./support/calls";
 
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
@@ -26,8 +26,8 @@ async function fixture() {
     const strangerId = await db.insert("accounts", { username: "stranger", webAuthnUserId: "stranger", createdAt: now });
     const passkeyId = await db.insert("passkeys", { accountId, credentialId: "credential", publicKey: "pub", createdAt: now });
     const outsidePasskey = await db.insert("passkeys", { accountId: strangerId, credentialId: "outside", publicKey: "pub", createdAt: now });
-    const add = async (id: Id<"accounts">, sessionToken: string, role?: boolean) => {
-      const deviceId = await db.insert("linkedDevices", { accountId: id, kind: "phone", trusted: false, firstSeenAt: now, lastCheckInAt: now, secretHash: sessionToken, sessionAdmin: role });
+    const add = async (id: Id<"accounts">, sessionToken: string, isAdmin: boolean) => {
+      const deviceId = await db.insert("linkedDevices", { accountId: id, kind: "phone", trusted: false, firstSeenAt: now, lastCheckInAt: now, secretHash: sessionToken, sessionAdmin: isAdmin });
       const sessionId = await db.insert("sessions", { accountId: id, deviceId, tokenHash: await sha256Hex(sessionToken), origin: "browser", createdAt: now, expiresAt: now + 60_000 });
       return { deviceId, sessionId, sessionToken };
     };
@@ -39,12 +39,6 @@ async function fixture() {
     return { admin, member, target, foreign, requestId, accountId, strangerId, passkeyId, outsidePasskey, now };
   });
   return { t, ...refs };
-}
-
-async function refusal(call: Promise<unknown>) {
-  const result = await call.catch((error: unknown) => error);
-  expect(result).toBeInstanceOf(ConvexError);
-  return (result as ConvexError<string>).data;
 }
 
 test("another device's admin state is never authority for the caller, and an admin is scoped to its account", async () => {
@@ -69,7 +63,7 @@ test("another device's admin state is never authority for the caller, and an adm
   expect(await refusal(t.query(internal.signInRequests.approvalSubject, { sessionToken: admin.sessionToken, requestId }))).toBe(UNUSABLE_SIGN_IN_REQUEST);
   const shown = await t.query(api.linkedDevices.list, { sessionToken: member.sessionToken });
   expect(shown.devices).toHaveLength(3);
-  expect(shown.devices[0]).toMatchObject({ deviceId: member.deviceId, thisDevice: true, sessionAdmin: false, sessionStartedAt: expect.any(Number), activeNow: true });
+  expect(firstOf(shown.devices)).toMatchObject({ deviceId: member.deviceId, thisDevice: true, sessionAdmin: false, sessionStartedAt: expect.any(Number), activeNow: true });
 });
 
 test("grant and remote approval recheck the device, authority and same-account passkey when committing", async () => {
@@ -90,26 +84,26 @@ test("grant and remote approval recheck the device, authority and same-account p
   expect(await refusal(t.mutation(internal.signInRequests.approveFromDevice, {
     sessionToken: admin.sessionToken, deviceId: admin.deviceId, requestId, passkeyId,
   }))).toBe(SESSION_ADMIN_REQUIRED);
-  expect(await t.run(({ db }) => db.get(requestId))).not.toHaveProperty("approvedAt");
+  expect(await present(t.run(({ db }) => db.get(requestId)))).not.toHaveProperty("approvedAt");
 });
 
 test("migration grants only current legacy recipients, and the last admin may sign out", async () => {
   const { t, accountId, admin, member, target, requestId, now } = await fixture();
   const expoPushToken = "ExponentPushToken[migrated]";
   await t.run(async ({ db }) => {
-    await db.patch(admin.deviceId, { sessionAdmin: undefined });
-    await db.patch(target.deviceId, { sessionAdmin: undefined });
+    // As a row was stored before the role existed.
+    for (const { deviceId } of [admin, target]) await db.replace(deviceId, Struct.omit(await present(db.get(deviceId)), ["sessionAdmin"]));
     await db.insert("approvalDevices", { accountId, deviceId: admin.deviceId, expoPushToken, createdAt: now, label: "Phone" });
   });
   await t.mutation(internal.linkedDevices.migrateSessionAdmins, {});
-  expect((await t.run(({ db }) => db.get(admin.deviceId)))?.sessionAdmin).toBe(true);
-  expect((await t.run(({ db }) => db.get(target.deviceId)))?.sessionAdmin).toBe(false);
+  expect(Option.getOrThrow(Option.fromNullishOr((await present(t.run(({ db }) => db.get(admin.deviceId)))).sessionAdmin))).toBe(true);
+  expect(Option.getOrThrow(Option.fromNullishOr((await present(t.run(({ db }) => db.get(target.deviceId)))).sessionAdmin))).toBe(false);
   expect((await t.query(internal.approvalDevices.pushTargets, { accountId, requestId })).expoPushTokens).toEqual([expoPushToken]);
   expect(await t.mutation(api.linkedDevices.signOut, { sessionToken: admin.sessionToken, deviceId: admin.deviceId })).toEqual({ sessionsEnded: 1 });
   await t.mutation(internal.linkedDevices.migrateSessionAdmins, {});
-  expect((await t.run(({ db }) => db.get(admin.deviceId)))?.sessionAdmin).toBe(false);
+  expect(Option.getOrThrow(Option.fromNullishOr((await present(t.run(({ db }) => db.get(admin.deviceId)))).sessionAdmin))).toBe(false);
   expect((await t.query(internal.approvalDevices.pushTargets, { accountId, requestId })).expoPushTokens).toEqual([]);
-  expect(await t.mutation(api.sessions.renew, { sessionToken: admin.sessionToken })).toBeNull();
+  expect(await maybe(t.mutation(api.sessions.renew, { sessionToken: admin.sessionToken }))).toEqual(Option.none());
   expect(await t.mutation(api.linkedDevices.signOut, { sessionToken: member.sessionToken, deviceId: member.deviceId })).toEqual({ sessionsEnded: 1 });
 });
 
@@ -135,10 +129,11 @@ test("forget deletes the device and its references atomically while keeping othe
     return { event, otherEvent, challenge, registration };
   });
   await t.mutation(api.linkedDevices.forget, { sessionToken: admin.sessionToken, deviceId: target.deviceId });
-  expect(await t.run(async ({ db }) => Promise.all([target.deviceId, target.sessionId, requestId, refs.event, refs.challenge, refs.registration].map((id) => db.get(id))))).toEqual(Array(6).fill(null));
-  expect(await t.run(({ db }) => db.get(refs.otherEvent))).toMatchObject({ deviceId: member.deviceId, outcome: "approved" });
-  expect(await t.run(({ db }) => db.get(refs.otherEvent))).not.toHaveProperty("decidedBySessionId");
-  expect(await t.mutation(api.sessions.renew, { sessionToken: target.sessionToken })).toBeNull();
+  const left = await t.run(async ({ db }) => (await Promise.all([target.deviceId, target.sessionId, requestId, refs.event, refs.challenge, refs.registration].map((id) => maybe(db.get(id))))).filter(Option.isSome));
+  expect(left).toEqual([]);
+  expect(await present(t.run(({ db }) => db.get(refs.otherEvent)))).toMatchObject({ deviceId: member.deviceId, outcome: "approved" });
+  expect(await present(t.run(({ db }) => db.get(refs.otherEvent)))).not.toHaveProperty("decidedBySessionId");
+  expect(await maybe(t.mutation(api.sessions.renew, { sessionToken: target.sessionToken }))).toEqual(Option.none());
 });
 
 test("all retired remote approval settings writes tell the app to update", async () => {
@@ -157,7 +152,7 @@ test("a pending request stored by an old daemon cannot expose its command labels
   const { body } = await t.query(internal.approvalDevices.pushTargets, { requestId, accountId });
   expect(body).toEndWith("asked by: unknown");
   expect(body).not.toContain("synthetic-credential");
-  expect((await t.query(api.signInRequests.describe, { requestId }))?.callers).toEqual([{ programs: [] }]);
+  expect((await present(t.query(api.signInRequests.describe, { requestId }))).callers).toEqual([{ programs: [] }]);
 });
 
 test("joining a legacy request keeps only executable names in storage, the push and the page", async () => {
@@ -169,9 +164,9 @@ test("joining a legacy request keeps only executable names in storage, the push 
   expect(await t.action(api.signInRequests.addCaller, {
     requestId, claimSecret, caller: { programs: ["legacy synthetic-token"], executableNames },
   })).toBe("added");
-  expect(await t.run(async ({ db }) => (await db.get(requestId))?.callers)).toEqual([
+  expect(await present(t.run(async ({ db }) => Option.getOrThrow(Option.fromNullishOr((await present(db.get(requestId))).callers))))).toEqual([
     { programs: [], executableNames: [] }, { programs: [], executableNames },
   ]);
   expect((await t.query(internal.approvalDevices.pushTargets, { requestId, accountId })).body).toEndWith("asked by: zsh › jive");
-  expect((await t.query(api.signInRequests.describe, { requestId }))?.callers).toEqual([{ programs: [] }, { programs: executableNames }]);
+  expect((await present(t.query(api.signInRequests.describe, { requestId }))).callers).toEqual([{ programs: [] }, { programs: executableNames }]);
 });

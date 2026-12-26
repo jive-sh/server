@@ -3,6 +3,9 @@
  * authenticator produce (attestation "none", user present and verified), so the server's real verification runs.
  * Only what the tests need: one credential, `ES256`, no extensions.
  */
+import { Array as Arr, Option, Schema, String as Str } from "effect";
+import { publicCoordinatesOf } from "./publicCoordinates";
+import { optionalField } from "../../convex/model/optionalField";
 
 type Cbor = number | string | Uint8Array | ReadonlyMap<Cbor, Cbor> | { readonly [key: string]: Cbor };
 
@@ -20,7 +23,7 @@ function encodeCbor(value: Cbor): Uint8Array {
     return Uint8Array.from([...head(3, bytes.length), ...bytes]);
   }
   if (value instanceof Uint8Array) return Uint8Array.from([...head(2, value.length), ...value]);
-  const entries = value instanceof Map ? [...value.entries()] : Object.entries(value);
+  const entries: ReadonlyArray<readonly [Cbor, Cbor]> = value instanceof Map ? [...value.entries()] : Object.entries(value);
   return Uint8Array.from([...head(5, entries.length), ...entries.flatMap(([key, item]) => [...encodeCbor(key), ...encodeCbor(item)])]);
 }
 
@@ -32,9 +35,10 @@ const concat = (...parts: ReadonlyArray<Uint8Array>): Uint8Array<ArrayBuffer> =>
 function derSignature(raw: Uint8Array): Uint8Array {
   const integer = (bytes: Uint8Array): Uint8Array => {
     let start = 0;
-    while (start < bytes.length - 1 && bytes[start] === 0) start += 1;
+    while (start < bytes.length - 1 && Option.contains(Arr.get([...bytes], start), 0)) start += 1;
     const trimmed = bytes.slice(start);
-    return trimmed[0]! & 0x80 ? Uint8Array.from([0x02, trimmed.length + 1, 0, ...trimmed]) : Uint8Array.from([0x02, trimmed.length, ...trimmed]);
+    const readsAsNegative = Option.exists(Arr.head([...trimmed]), (first) => first >= 0x80);
+    return readsAsNegative ? Uint8Array.from([0x02, trimmed.length + 1, 0, ...trimmed]) : Uint8Array.from([0x02, trimmed.length, ...trimmed]);
   };
   const body = concat(integer(raw.slice(0, 32)), integer(raw.slice(32)));
   return Uint8Array.from([0x30, body.length, ...body]);
@@ -45,35 +49,46 @@ export interface SoftwarePasskey {
   /** The COSE public key, base64url: what the server stores for this passkey. */
   readonly publicKey: string;
   /** The browser's `navigator.credentials.create` result, as `@simplewebauthn/browser` serializes it. */
-  register(options: { readonly challenge: string; readonly user: { readonly id: string } }, origin?: string): Promise<unknown>;
+  register(options: unknown): Promise<unknown>;
   /** The browser's `navigator.credentials.get` result for these options. */
-  signIn(options: { readonly challenge: string }, origin?: string): Promise<unknown>;
+  signIn(options: unknown): Promise<unknown>;
+  /** The same passkey, answering for another page or app than the relying party's own website. */
+  from(origin: string): SoftwarePasskey;
 }
+
+const decodeCreation = Schema.decodeUnknownSync(Schema.Struct({ challenge: Schema.String, user: Schema.Struct({ id: Schema.String }) }));
+const decodeRequest = Schema.decodeUnknownSync(Schema.Struct({ challenge: Schema.String }));
+
+/** The challenge of a passkey prompt, whose options the server sends as they are for the browser. */
+export const challengeIn = (options: unknown): string => decodeRequest(options).challenge;
 
 /** `verifiesPerson: false` makes one that only notices somebody touched it, which no ceremony here accepts. */
 export async function createSoftwarePasskey(relyingPartyId: string, { verifiesPerson } = { verifiesPerson: true }): Promise<SoftwarePasskey> {
-  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
-  const jwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
+  const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const { x, y } = await publicCoordinatesOf(pair.publicKey);
   const coseKey = encodeCbor(new Map<Cbor, Cbor>([
     [1, 2], [3, -7], [-1, 1],
-    [-2, new Uint8Array(Buffer.from(jwk.x!, "base64url"))],
-    [-3, new Uint8Array(Buffer.from(jwk.y!, "base64url"))],
+    [-2, new Uint8Array(Buffer.from(x, "base64url"))],
+    [-3, new Uint8Array(Buffer.from(y, "base64url"))],
   ]));
   const rawId = crypto.getRandomValues(new Uint8Array(16));
   const credentialId = base64Url(rawId);
   const rpIdHash = await sha256(new TextEncoder().encode(relyingPartyId));
   // User present (0x01) and user verified (0x04); 0x40 marks attested credential data.
   const userPresence = verifiesPerson ? 0x05 : 0x01;
-  let userHandle = "";
+  /** The account it was made for, which an assertion names; none before it is registered. */
+  let maybeUserHandle: Option.Option<string> = Option.none();
 
   const clientData = (type: string, challenge: string, origin: string) =>
     new TextEncoder().encode(JSON.stringify({ type, challenge, origin, crossOrigin: false }));
 
-  return {
+  const answeringFrom = (origin: string): SoftwarePasskey => ({
     credentialId,
     publicKey: base64Url(coseKey),
-    async register(options, origin = `https://${relyingPartyId}`) {
-      userHandle = options.user.id;
+    from: answeringFrom,
+    async register(options) {
+      const { challenge, user } = decodeCreation(options);
+      maybeUserHandle = Option.filter(Option.some(user.id), Str.isNonEmpty);
       const authData = concat(
         rpIdHash,
         Uint8Array.from([userPresence | 0x40, 0, 0, 0, 0]),
@@ -87,7 +102,7 @@ export async function createSoftwarePasskey(relyingPartyId: string, { verifiesPe
         rawId: credentialId,
         type: "public-key",
         response: {
-          clientDataJSON: base64Url(clientData("webauthn.create", options.challenge, origin)),
+          clientDataJSON: base64Url(clientData("webauthn.create", challenge, origin)),
           attestationObject: base64Url(encodeCbor({ fmt: "none", attStmt: new Map(), authData })),
           transports: ["internal"],
         },
@@ -95,9 +110,9 @@ export async function createSoftwarePasskey(relyingPartyId: string, { verifiesPe
         authenticatorAttachment: "platform",
       };
     },
-    async signIn(options, origin = `https://${relyingPartyId}`) {
+    async signIn(options) {
       const authData = concat(rpIdHash, Uint8Array.from([userPresence, 0, 0, 0, 0]));
-      const clientDataJSON = clientData("webauthn.get", options.challenge, origin);
+      const clientDataJSON = clientData("webauthn.get", challengeIn(options), origin);
       const signed = concat(authData, await sha256(clientDataJSON));
       const raw = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, signed));
       return {
@@ -108,11 +123,12 @@ export async function createSoftwarePasskey(relyingPartyId: string, { verifiesPe
           authenticatorData: base64Url(authData),
           clientDataJSON: base64Url(clientDataJSON),
           signature: base64Url(derSignature(raw)),
-          userHandle: userHandle === "" ? undefined : userHandle,
+          ...optionalField("userHandle", maybeUserHandle),
         },
         clientExtensionResults: {},
         authenticatorAttachment: "platform",
       };
     },
-  };
+  });
+  return answeringFrom(`https://${relyingPartyId}`);
 }

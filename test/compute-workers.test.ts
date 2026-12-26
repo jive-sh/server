@@ -1,28 +1,30 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { convexTest, type TestConvex } from "convex-test";
+import type { FunctionArgs } from "convex/server";
 import { digitalOceanOAuth } from "jive-connector-digitalocean";
 import { api, components } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import schema from "../convex/schema";
 import { sha256Hex } from "../convex/model/tokens";
-import computeSchema from "../node_modules/jive-connector-digitalocean/src/component/schema";
+import computeSchema from "../node_modules/jive-connector-digitalocean/dist/component/schema";
+import { Option } from "effect";
+import { nthOf, rememberVariables } from "./support/calls";
 
 /**
  * `computeWorkers` in front of the real DigitalOcean component, whose gate checks every grant, and a fake DigitalOcean
  * on this machine for the few calls a refused worker makes before its grant is checked.
  */
 
-const COMPONENT = "../node_modules/jive-connector-digitalocean/src/component";
+const COMPONENT = "../node_modules/jive-connector-digitalocean/dist/component";
 const OWNER_TOKEN = "compute-test-owner";
 const MEMBER_TOKEN = "compute-test-member";
 const PIPELINE_TOKEN = "compute-test-pipeline";
 const OTHER_PIPELINE_TOKEN = "compute-test-other-pipeline";
 const SPEC = {
   pool: "jive-compute-test", name: "boot-none", image: "alpine:3.20", command: ["true"], environment: {},
-  cpus: 1, memoryGib: 1, filesystems: [] as Array<{ filesystem: string; path: string }>, network: { kind: "none" as const }, timeoutSeconds: 600,
+  cpus: 1, memoryGib: 1, filesystems: [], network: { kind: "none" as const }, timeoutSeconds: 600,
 };
-const ENVIRONMENT = ["CONNECTION_KEY", "WORKER_REPORT_URL", "DIGITALOCEAN_API_URL", "DIGITALOCEAN_OAUTH_URL"] as const;
-const before = new Map(ENVIRONMENT.map((name) => [name, process.env[name]]));
+const restoreVariables = rememberVariables(["CONNECTION_KEY", "WORKER_REPORT_URL", "DIGITALOCEAN_API_URL", "DIGITALOCEAN_OAUTH_URL"]);
 
 /** DigitalOcean as these tests need it: two teams' sign-ins, their accounts, and nothing in them. */
 const fake = Bun.serve({
@@ -31,10 +33,10 @@ const fake = Bun.serve({
   async fetch(request) {
     const url = new URL(request.url);
     if (url.pathname === "/oauth/token") {
-      const code = new URLSearchParams(await request.text()).get("code");
+      const code = Option.getOrThrow(Option.fromNullOr(new URLSearchParams(await request.text()).get("code")));
       return Response.json({ access_token: `token-${code}`, refresh_token: `refresh-${code}`, expires_in: 3600, scope: digitalOceanOAuth.scopes.join(" ") });
     }
-    const team = request.headers.get("authorization")?.replace("Bearer token-", "");
+    const team = Option.getOrThrow(Option.fromNullOr(request.headers.get("authorization"))).replace("Bearer token-", "");
     if (url.pathname === "/v2/account") return Response.json({ account: { team: { uuid: `team-${team}`, name: `Team ${team}` } } });
     if (url.pathname === "/v2/droplets") return Response.json({ droplets: [] });
     if (url.pathname === "/v2/nfs") return Response.json({ shares: [] });
@@ -55,12 +57,13 @@ const connect = async (code: string) => {
     blob,
   });
   if (answer.status !== "connected") throw new Error(JSON.stringify(answer));
-  return answer.connection as string;
+  return answer.connection;
 };
 const identity = (sessionToken: string) => ({ sessionToken, organizationName: "acme" });
-const run = (sessionToken: string, spec: Partial<typeof SPEC> = {}, connection?: string) =>
-  t.action(api.computeWorkers.run, { ...identity(sessionToken), ...(connection === undefined ? {} : { connection }), spec: { ...SPEC, ...spec } });
-const allow = (sessionToken: string, holder: { repository: Id<"codeRepositories"> } | { account: "self" }, grants: Array<{ resourceType: string; instance: string; permission: string; immutableId?: string }>) =>
+const run = (sessionToken: string, spec: { readonly pool: string } | { readonly filesystems: Array<{ filesystem: string; path: string }> } | Record<string, never> = {}) =>
+  t.action(api.computeWorkers.run, { ...identity(sessionToken), spec: { ...SPEC, ...spec } });
+const runThrough = (connection: string) => t.action(api.computeWorkers.run, { ...identity(OWNER_TOKEN), connection, spec: SPEC });
+const allow = (sessionToken: string, holder: { repository: Id<"codeRepositories"> } | { account: "self" }, grants: FunctionArgs<typeof api.computeWorkers.allow>["grants"]) =>
   t.action(api.computeWorkers.allow, { ...identity(sessionToken), holder, grants });
 const RUN_POOL = { resourceType: "worker", instance: "jive-compute-test", permission: "run" };
 /** What a worker is refused with once its grant was found: the deployment has no report route set. */
@@ -68,12 +71,12 @@ const PAST_THE_GRANT = "WORKER_REPORT_URL";
 
 beforeAll(() => {
   process.env["CONNECTION_KEY"] = `1:${btoa(String.fromCharCode(...new Uint8Array(32).fill(9)))}`;
-  process.env["DIGITALOCEAN_API_URL"] = `http://127.0.0.1:${fake.port}/v2`;
-  process.env["DIGITALOCEAN_OAUTH_URL"] = `http://127.0.0.1:${fake.port}/oauth`;
+  process.env["DIGITALOCEAN_API_URL"] = `${fake.url.origin}/v2`;
+  process.env["DIGITALOCEAN_OAUTH_URL"] = `${fake.url.origin}/oauth`;
 });
 afterAll(() => {
   fake.stop(true);
-  for (const [name, value] of before) if (value === undefined) delete process.env[name]; else process.env[name] = value;
+  restoreVariables();
 });
 
 beforeEach(async () => {
@@ -97,7 +100,7 @@ beforeEach(async () => {
     const other = await db.insert("organizations", { name: "elsewhere", seeded: true });
     for (const [index, role] of (["owner", "member"] as const).entries()) {
       const accountId = await db.insert("accounts", { username: role, webAuthnUserId: role, createdAt: now });
-      await db.insert("sessions", { accountId, tokenHash: hashes[index]!, origin: "browser", createdAt: now, expiresAt: now + 60_000 });
+      await db.insert("sessions", { accountId, tokenHash: nthOf(hashes, index), origin: "browser", createdAt: now, expiresAt: now + 60_000 });
       await db.insert("organizationMemberships", { organizationId: organization, accountId, role });
     }
     const job = { ref: "refs/heads/main", refProtected: true, eventName: "push" as const, jobWorkflowRef: "jive-sh/jive/.github/workflows/reusable-pipeline.yml@refs/heads/main" };
@@ -105,7 +108,7 @@ beforeEach(async () => {
     const elsewhere = await db.insert("codeRepositories", { organizationId: other, repositoryId: "2", repositoryOwnerId: "20", owner: "elsewhere", name: "site" });
     for (const [index, codeRepositoryId] of [repository, elsewhere].entries()) {
       await db.insert("pipelineSessions", {
-        codeRepositoryId, tokenHash: hashes[2 + index]!, repository: { owner: "acme", name: "site" }, environment: "latest",
+        codeRepositoryId, tokenHash: nthOf(hashes, 2 + index), repository: { owner: "acme", name: "site" }, environment: "latest",
         workflowFile: "pipeline.yml", job, createdAt: now, expiresAt: now + 60_000,
       });
     }
@@ -160,14 +163,14 @@ test("get and remove need run on the exact worker, not only its pool", async () 
 test("with several connections one must be named, and only the organization's own", async () => {
   const second = await connect("labs");
   expect(await run(OWNER_TOKEN)).toMatchObject({ status: "refused", reason: "The organization has several DigitalOcean connections; name one." });
-  expect(await run(OWNER_TOKEN, {}, "not-a-connection")).toMatchObject({ status: "refused", reason: "That isn't one of the organization's DigitalOcean connections." });
-  expect(await run(OWNER_TOKEN, {}, second)).toMatchObject({ status: "refused", reason: expect.stringContaining("no grant") });
+  expect(await runThrough("not-a-connection")).toMatchObject({ status: "refused", reason: "That isn't one of the organization's DigitalOcean connections." });
+  expect(await runThrough(second)).toMatchObject({ status: "refused", reason: expect.stringContaining("no grant") });
 });
 
 test("the qualified connection ID from the organization catalog can select a compute connection", async () => {
   const second = await connect("labs");
-  expect(await run(OWNER_TOKEN, {}, "computeDigitalOcean:" + second)).toMatchObject({ status: "refused", reason: expect.stringContaining("no grant") });
-  expect(await run(OWNER_TOKEN, {}, "gitHostGithub:" + second)).toMatchObject({ status: "refused", reason: "That isn't one of the organization's DigitalOcean connections." });
+  expect(await runThrough("computeDigitalOcean:" + second)).toMatchObject({ status: "refused", reason: expect.stringContaining("no grant") });
+  expect(await runThrough("gitHostGithub:" + second)).toMatchObject({ status: "refused", reason: "That isn't one of the organization's DigitalOcean connections." });
 });
 
 test("a compute grant with an immutable ID is refused without replacing existing grants", async () => {

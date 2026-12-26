@@ -7,7 +7,9 @@ import { api, internal } from "../convex/_generated/api";
 import { UPDATE_FOR_SESSIONS } from "../convex/model/sessionAdmins";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
-import { createSoftwarePasskey } from "./support/softwareAuthenticator";
+import { challengeIn, createSoftwarePasskey } from "./support/softwareAuthenticator";
+import { Option } from "effect";
+import { maybe, type Row } from "./support/calls";
 
 /** A passkey prompt is good for one change, by the session, device and request it was issued for, once and in time. */
 
@@ -44,7 +46,7 @@ async function setUp() {
       phone: await deviceOf("phone", "phone", true), browser: await deviceOf("browser", await sha256Hex("b".repeat(43)), false),
     };
   });
-  const sessionOf = async (accountId: Id<"accounts">, fields: Partial<WithoutSystemFields<Doc<"sessions">>>) => {
+  const sessionOf = async <Field extends keyof Row<"sessions">>(accountId: Id<"accounts">, fields: Pick<Row<"sessions">, Field>) => {
     const sessionToken = crypto.randomUUID();
     const tokenHash = await sha256Hex(sessionToken);
     const sessionId = await t.run(({ db }) => db.insert("sessions", { accountId, tokenHash, origin: "browser", createdAt: 1, expiresAt: LATER, ...fields }));
@@ -100,9 +102,9 @@ test("a prompt that ended is spent without an answer, and one nobody was asked f
   const { t, ids, passkeys, sessionOf, promptFor } = await setUp();
   const challengeHash = await sha256Hex("ended");
   await t.run(({ db }) => db.insert("webAuthnChallenges", { challengeHash, purpose: "signIn", expiresAt: 1 }));
-  expect(await t.mutation(internal.auth.spendChallenge, { challengeHash, purpose: "signIn" })).toBeNull();
+  expect(await maybe(t.mutation(internal.auth.spendChallenge, { challengeHash, purpose: "signIn" }))).toEqual(Option.none());
   const prompt = { challenge: "unknown", user: { id: "user" } };
-  expect(await refusal(t.action(api.auth.register, { challenge: prompt.challenge, response: await passkeys.mine.register(prompt) }))).toBe(PROMPT_EXPIRED);
+  expect(await refusal(t.action(api.auth.register, { challenge: challengeIn(prompt), response: await passkeys.mine.register(prompt) }))).toBe(PROMPT_EXPIRED);
   const { sessionToken, sessionId } = await sessionOf(ids.owner, {});
   const { challenge } = await promptFor({ purpose: "addPasskey", accountId: ids.owner, sessionId });
   expect(await refusal(t.action(api.auth.addPasskey, { sessionToken, challenge, response: await passkeys.mine.register({ challenge, user: { id: "owner" } }) }))).toBe(PROMPT_EXPIRED);

@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
-import { componentsGeneric, makeFunctionReference } from "convex/server";
 import { v } from "convex/values";
 import { Effect } from "effect";
-import type { WithoutSystemFields } from "convex/server";
-import type { Doc } from "../convex/_generated/dataModel";
-import { internal } from "../convex/_generated/api";
+import type { FunctionReference } from "convex/server";
+import { api, internal } from "../convex/_generated/api";
 import accountKeysSchema from "../convex/components/accountKeys/schema";
 import { mutation } from "../convex/components/accountKeys/_generated/server";
 import { BILLING_STATUS_AUDIENCE, BILLING_STATUS_TOKEN_TYPE, ORGANIZATION_JWKS_PATH } from "../convex/model/billingStatusToken";
@@ -15,16 +13,17 @@ import { sha256Hex, toBase64Url } from "../convex/model/tokens";
 import { workerRequestMessage } from "../convex/model/workerGrants";
 import schema from "../convex/schema";
 import { workerSigningFixture } from "./worker-signing-fixture";
+import { componentFunction, type Row } from "./support/calls";
 
 /** What each token this server signs or checks is refused for, one reason at a time. */
 
-const workerToken = makeFunctionReference<"action", Record<string, unknown>, { expiresAt: number }>("organizations:workerToken");
-const accessToken = makeFunctionReference<"action", Record<string, unknown>, { expiresAt: number }>("organizations:accessToken");
+const workerToken = api.organizations.workerToken;
+const accessToken = api.organizations.accessToken;
 const keyFields = {
   keyId: v.string(), keyVersion: v.number(), sealed: v.string(),
   publicKey: v.object({ kty: v.literal("EC"), crv: v.literal("P-256"), x: v.string(), y: v.string(), alg: v.literal("ES256"), use: v.literal("sig"), kid: v.string() }),
 };
-const storeKeys = makeFunctionReference<"mutation", { organizationId: string; worker: object; access: object }>("fixture:storeKeys");
+const storeKeys: FunctionReference<"mutation", "internal", { organizationId: string; worker: object; access: object }> = componentFunction("accountKeys", "fixture", "storeKeys");
 const fixtureModule = {
   /** Replaces both of the component's signing keys. */
   storeKeys: mutation({
@@ -93,16 +92,16 @@ async function setUp() {
   });
   const keys = { worker: await workerSigningFixture("jive-sh", sealing), access: await accessKeyFixture() };
   const store = (stored: { readonly worker: object; readonly access: object }) => t.run(async (ctx) => {
-    await ctx.runMutation(componentsGeneric().accountKeys["fixture"]!["storeKeys"] as unknown as typeof storeKeys, { organizationId: ids.organizationId, ...stored });
+    await ctx.runMutation(storeKeys, { organizationId: ids.organizationId, ...stored });
   });
   await store(keys);
   const signature = async (message: string) => toBase64Url(new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(message))));
   const workerRequest = {
-    organization: "jive-sh", purpose: "work", signedAt: NOW, sessionToken: "owner-session",
+    organization: "jive-sh" as const, purpose: "work" as const, signedAt: NOW, sessionToken: "owner-session",
     signature: await signature(workerRequestMessage({ organization: "jive-sh", purpose: "work", signedAt: NOW, sessionHash: tokenHash })),
   };
   const grant = () => t.action(workerToken, workerRequest);
-  const access = (asked: { readonly deviceBound?: true } = {}) => t.action(accessToken, { sessionToken: "owner-session", organization: "jive-sh", ...asked });
+  const access = (asked: { readonly deviceBound: true } | Record<string, never> = {}) => t.action(accessToken, { sessionToken: "owner-session", organization: "jive-sh", ...asked });
   return { t, ids, keys, store, grant, access, publicKey, signature };
 }
 
@@ -112,19 +111,18 @@ const REFUSED_ACCESS = "This organization's server can't be reached with Jive ye
 test("a worker is granted a token only from a computer of the account, for a server Jive hosts on Convex's cloud", async () => {
   const { t, ids, grant } = await setUp();
   expect((await grant()).expiresAt).toBe(NOW + 600_000);
-  type Device = Partial<WithoutSystemFields<Doc<"linkedDevices">>>;
-  const devices: ReadonlyArray<Device> = [{ kind: "phone" }, { accountId: ids.otherId }];
+  const devices: ReadonlyArray<Pick<Row<"linkedDevices">, "kind"> | Pick<Row<"linkedDevices">, "accountId">> = [{ kind: "phone" }, { accountId: ids.otherId }];
   for (const changed of devices) {
     await t.run(({ db }) => db.patch(ids.deviceId, changed));
     await expect(grant()).rejects.toThrow(REFUSED_GRANT);
     await t.run(({ db }) => db.patch(ids.deviceId, { kind: "computer", accountId: ids.accountId }));
   }
-  const servers: ReadonlyArray<Required<Pick<Doc<"organizations">, "convexServer">>["convexServer"]> = [
-    { hosting: "selfHosted", url: "https://fixture.convex.cloud" },
-    { hosting: "managed", team: 1, url: "https://fixture.example" },
+  const servers: ReadonlyArray<Pick<Row<"organizations">, "convexServer">> = [
+    { convexServer: { hosting: "selfHosted", url: "https://fixture.convex.cloud" } },
+    { convexServer: { hosting: "managed", team: 1, url: "https://fixture.example" } },
   ];
-  for (const convexServer of servers) {
-    await t.run(({ db }) => db.patch(ids.organizationId, { convexServer }));
+  for (const server of servers) {
+    await t.run(({ db }) => db.patch(ids.organizationId, server));
     await expect(grant()).rejects.toThrow(REFUSED_GRANT);
   }
 });
