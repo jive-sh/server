@@ -1,0 +1,419 @@
+{
+  "connections": [
+    {
+      "mount": "domainHostCloudflare",
+      "kind": "current",
+      "row": {
+        "account": {
+          "id": "023e105f4ecef8ad9ca31a8372d0c353",
+          "name": "Demo Account"
+        },
+        "connectedAt": 1798298532413,
+        "expiresAt": 1798298533391,
+        "keyVersion": 1,
+        "organization": "organization-due",
+        "reach": [
+          "example.com"
+        ],
+        "refreshLockedUntil": 0,
+        "refreshable": true,
+        "resources": [
+          {
+            "provider": "domain-host",
+            "resourceType": "zone"
+          },
+          {
+            "provider": "domain-host",
+            "resourceType": "record"
+          }
+        ],
+        "sealed": "Nbc0Xz0c-Z3S7Yak.xULg-EET4aM5SCZiRlAsMvqWSQw_Yurs_FS2VEvIDCVBhGuDFA5nmZidFa8lqlFbuQMIZUefsaLQBj9THwB9KVh6ovfGccACJufqVs4VNVktovIF6ygIH4Nb7KfjOEpRzFVoByaGnsm9pzx_fSJ2rSq7ar9TT6oYtd_uwTc3oyrZxND0wYtGMwXb8VytP969a9qSOaewzEvZdy0IJ6YmZq4-uXtXjJ01lHmDyWhofczAAUt0En0dPqRNpWrhxGOIVPP0JSd8JRlyLboxj5oS1ZHA",
+        "system": "cloudflare"
+      },
+      "opened": {
+        "accessToken": "cf-access-2",
+        "refreshToken": "cf-refresh-2",
+        "accountId": "023e105f4ecef8ad9ca31a8372d0c353",
+        "accountName": "Demo Account",
+        "scopes": [
+          "zone.read",
+          "zone.write",
+          "dns.read",
+          "dns.write"
+        ]
+      }
+    },
+    {
+      "mount": "domainHostCloudflare",
+      "kind": "older",
+      "row": {
+        "account": {
+          "id": "023e105f4ecef8ad9ca31a8372d0c353",
+          "name": "Demo Account"
+        },
+        "connectedAt": 1798298531251,
+        "expiresAt": 1798302131233,
+        "keyVersion": 1,
+        "organization": "organization-older",
+        "reach": [
+          "example.com"
+        ],
+        "refreshLockedUntil": 0,
+        "refreshable": true,
+        "sealed": "HJxqH9PAUwdIFJkE.rR9FeAntqkwBhNmAZfxIbX_0FYSIAczeV5yMGyFxmjjXcwKwpl-Zd-oLe4-flQ5kM4oFPZi6Uz2P1N1wOHtl0qlJhyclJFWhlc6C8Lodni3V8SFfiFVnxyZKI5fpxx5qqi32xHkg2fJtT_KJJkuH1r6fZ_LgGq75o8N3I6jHYDHzn3fAGZxgBnoWjp8gDMBNVvy7Rz8fjzzF6PSCoNdu8hKqDuk4pPvBiTIeEtoWw7Banejji29c60oWH6NJc74Hxuci2MbbDpo4krakkTcEvO4V",
+        "system": "cloudflare"
+      },
+      "opened": {
+        "accessToken": "cf-access-1",
+        "refreshToken": "cf-refresh-1",
+        "accountId": "023e105f4ecef8ad9ca31a8372d0c353",
+        "accountName": "Demo Account",
+        "scopes": [
+          "zone.read",
+          "zone.write",
+          "dns.read",
+          "dns.write"
+        ]
+      }
+    },
+    {
+      "mount": "backendHostConvex",
+      "kind": "current",
+      "row": {
+        "account": {
+          "id": "4242",
+          "name": "Convex team 4242"
+        },
+        "connectedAt": 1798298538906,
+        "expiresAt": null,
+        "keyVersion": 1,
+        "organization": "organization-due",
+        "reach": [
+          "acme"
+        ],
+        "refreshLockedUntil": 0,
+        "refreshable": false,
+        "resources": [
+          {
+            "provider": "backend-host",
+            "resourceType": "server"
+          }
+        ],
+        "sealed": "EsejP0HkhmwrN-vo.MQ5x4kao4QNH6g34oNLDvjmuzFcUKcZUc1CUSoL7xZ2U7V2vHgrL2ndVEPXF6mO5mV4-cTVqOxjxHjZakDLqnwYdPuEAKpJPRDk5OVYLpfmdtvvAVWf6L9j1CB7kPWGHDOAVOPQBfNjXKEAzx--5VNlILU1bMBEZpWnCaViEaUZZGJgBWh8RoVDOe_uH60QgDI6JoTHbfHOEAv7EB149S9_OOl9Rhk8q2Q",
+        "system": "convex"
+      },
+      "opened": {
+        "teamToken": "convex-due-team-token",
+        "team": 4242,
+        "serverName": "acme",
+        "ownProject": "jive-server",
+        "endable": true,
+        "serverUrl": "https://d-acme.convex.cloud"
+      }
+    },
+    {
+      "mount": "backendHostConvex",
+      "kind": "older",
+      "row": {
+        "account": {
+          "id": "4242",
+          "name": "Convex team 4242"
+        },
+        "connectedAt": 1798298537710,
+        "expiresAt": null,
+        "keyVersion": 1,
+        "organization": "organization-older",
+        "reach": [
+          "acme"
+        ],
+        "refreshLockedUntil": 0,
+        "refreshable": false,
+        "sealed": "v5A5ne_Hf-NV-e5S.iObztSHwk_tiHSUXmtnKIL-Lkck_XGYtMSmOuWib9wl-onNVHwdhxmSvWx97madWy-LzugstBj-qs8zsG-GSNNRDWcxg6oBEK4YUs21hZkqE2szPvKkPjvH04j10c0lo34twyg8QkjbgWbyX2IyK6LlStgzQiDnV8bXDT4j-w9T7adOJnmLiQ76HhHwdrLSptlFmk2rDWASwdbbxEVY",
+        "system": "convex"
+      },
+      "opened": {
+        "teamToken": "convex-lasting-team-token",
+        "team": 4242,
+        "serverName": "acme",
+        "ownProject": "jive-server",
+        "serverUrl": "https://d-acme.convex.cloud"
+      }
+    },
+    {
+      "mount": "computeDigitalOcean",
+      "kind": "current",
+      "row": {
+        "account": {
+          "id": "team-uuid",
+          "name": "DigitalOcean team Acme"
+        },
+        "connectedAt": 1798298544620,
+        "expiresAt": 1798298545617,
+        "keyVersion": 1,
+        "organization": "organization-due",
+        "reach": [
+          "decomp"
+        ],
+        "refreshLockedUntil": 0,
+        "refreshable": true,
+        "resources": [
+          {
+            "provider": "compute",
+            "resourceType": "worker"
+          },
+          {
+            "provider": "compute",
+            "resourceType": "filesystem"
+          }
+        ],
+        "sealed": "zg9QRbgkczpIByed.mLMTOOBSeTAD9713NEvI5HXiQLs_CIcRIVUBDiz1iSEbtS3ySXtbVLqdgT4Yn4FZPzw_pczSC6jbgITx9cri28viyHzf_9B3jlV8cNI5RJKHoe9L54iYzZX0hsiS5VtLYhfcp1d6U8WczMR5kwk0_o97iJa215L5YDn2Z_1U_hvBiDsyt9hSsJyw2RQvedLLocObatsycbbS8sw76B0e4_pj1UwIFZRr0gUpXVoa4MkvK7k5fIwkOQ6o_w5s0rHvchlJsjruU7WZJ1yFGFTVro9bzE8q-_BxsL3HbLlB_l8tMvJzVSEEzdm67w",
+        "system": "digitalocean"
+      },
+      "opened": {
+        "clientId": "9da6ec3dc9385ba5c6491f27048576d4bc1af3a774e4248dc5da809e038f5542",
+        "account": "team-uuid",
+        "region": "atl1",
+        "accessToken": "do-access-token-test",
+        "refreshToken": "do-refresh-token-test",
+        "expiresAt": 1798298545617
+      }
+    },
+    {
+      "mount": "computeDigitalOcean",
+      "kind": "older",
+      "row": {
+        "account": {
+          "id": "team-uuid",
+          "name": "DigitalOcean team Acme"
+        },
+        "connectedAt": 1798298543481,
+        "expiresAt": 1798302143474,
+        "keyVersion": 1,
+        "organization": "organization-older",
+        "reach": [
+          "decomp"
+        ],
+        "refreshLockedUntil": 0,
+        "refreshable": true,
+        "sealed": "y89KM53AiMJOT2uC.IFyaqRRmyIBBR291hiwb5NKJIbScnBuTUpqkcomRrDGY_etzWyJMC9ctlI0FPn0BmDRePeaR7eI5IXIxLd15ROZttjmZoZQjK2rwTdj0L8oaNLPmJkSD-mGZiowvozJxtMddiwdcFTgwHbHNmRyuzHvuErFgblKKLZkH6TsivCztrPQUqKqdB1JLDpPCQntB5FiCa5EPsX6rpcNlkC-XbkZc8Y7jZiQNwBtO_5rlE7x7hYbGErBAzlb0gJmNhKRYoil-TK9qO_UM6BobbMUvVqTfYlsXMxPyXA",
+        "system": "digitalocean"
+      },
+      "opened": {
+        "clientId": "9da6ec3dc9385ba5c6491f27048576d4bc1af3a774e4248dc5da809e038f5542",
+        "region": "atl1",
+        "accessToken": "do-access-token-shared",
+        "refreshToken": "do-refresh-token-shared",
+        "expiresAt": 1798302143474
+      }
+    },
+    {
+      "mount": "gitHostGithub",
+      "kind": "current",
+      "row": {
+        "account": {
+          "id": "42",
+          "name": "Person"
+        },
+        "connectedAt": 1798298549781,
+        "expiresAt": 1798298550763,
+        "keyVersion": 1,
+        "organization": "account:owner-due",
+        "reach": [],
+        "refreshLockedUntil": 0,
+        "refreshable": true,
+        "resources": [
+          {
+            "provider": "git-host",
+            "resourceType": "organization"
+          },
+          {
+            "provider": "git-host",
+            "resourceType": "repository"
+          },
+          {
+            "provider": "static-site-host",
+            "resourceType": "site"
+          }
+        ],
+        "sealed": "Ji_6kMBocTtKH1r0.PEMA1bkDfOGAWq5npaIOuQ-QWDoUheBSj1NV-61BF37VP6sxsKZQtvB37VGIowsbJ6cYNaUXEIzgSd4y_7f14Ln-RnYLzUB7vmXxw_pMUZXJslufTVXe_jo8wIQ7gdDxnlub2pxSAy14gu3tRlI",
+        "shared": true,
+        "system": "github"
+      },
+      "opened": {
+        "accessToken": "issued-token-2",
+        "refreshToken": "refresh-token-2",
+        "scopes": [
+          "repo",
+          "read:org"
+        ]
+      }
+    },
+    {
+      "mount": "gitHostGithub",
+      "kind": "older",
+      "row": {
+        "account": {
+          "id": "42",
+          "name": "Person"
+        },
+        "connectedAt": 1798298548637,
+        "expiresAt": 1798302148623,
+        "keyVersion": 1,
+        "organization": "organization-older",
+        "reach": [
+          "acme"
+        ],
+        "refreshLockedUntil": 0,
+        "refreshable": true,
+        "sealed": "JB158601gZjTdFra.y3CL7-yHOXzB0zl_r7zpTQuiqRJSoXcP4JtDTXdXVlLXzYVnR3GAWTsserIT-WfpHToSd5RqZohf85Or5W7H_u6Zp894Hmop5QYYihH8P2IXCV8DjPlD9cLJEM7Ax6cXJH0bYjy6AxX3DJYMt1Y",
+        "system": "github"
+      },
+      "opened": {
+        "accessToken": "issued-token-1",
+        "refreshToken": "refresh-token-1",
+        "scopes": [
+          "repo",
+          "read:org"
+        ]
+      }
+    },
+    {
+      "mount": "taskBoardJira",
+      "kind": "current",
+      "row": {
+        "account": {
+          "id": "11111111-2222-3333-4444-555555555555/account-1",
+          "name": "Invented Account at example.atlassian.net"
+        },
+        "connectedAt": 1798298554979,
+        "expiresAt": 1798298555962,
+        "keyVersion": 1,
+        "organization": "organization-due",
+        "reach": [
+          "abc"
+        ],
+        "refreshLockedUntil": 0,
+        "refreshable": true,
+        "resources": [
+          {
+            "provider": "task-board",
+            "resourceType": "board"
+          },
+          {
+            "provider": "task-board",
+            "resourceType": "task"
+          }
+        ],
+        "sealed": "hbk3PEWwWLubuX5o.6amcsSE4YUlnRQy8JnMl3rJ3HZXOn6ds7OMuEKxH8rQh_6SkVCd87PMLMcyBfaSRLaRYg7wMRkQDIloAtOMOh5YekiJWgyXDRmSfVFtu7oAk0rdjUi6wrh21b5fF00-HESoSz7FIU9ZqdoF3m8PdzgladNWMs8mA9vMjH-fsouO3Nw6jMX1JIJWoC_QlypOaN0QRSFzwODbzITeMEYXdGPQriQNKLXzskeBGKQ",
+        "system": "jira"
+      },
+      "opened": {
+        "accessToken": "access-token-2",
+        "refreshToken": "refresh-token-2",
+        "cloudId": "11111111-2222-3333-4444-555555555555",
+        "siteUrl": "https://example.atlassian.net"
+      }
+    },
+    {
+      "mount": "taskBoardJira",
+      "kind": "older",
+      "row": {
+        "account": {
+          "id": "11111111-2222-3333-4444-555555555555/account-1",
+          "name": "Invented Account at example.atlassian.net"
+        },
+        "connectedAt": 1798298553879,
+        "expiresAt": 1798302153863,
+        "keyVersion": 1,
+        "organization": "organization-older",
+        "reach": [
+          "abc"
+        ],
+        "refreshLockedUntil": 0,
+        "refreshable": true,
+        "sealed": "eXdgacMd9AwCIz0h.H1Tb1RxtH5qaKq0Or7LXZDKvoTpOF20EfNcv3Uh7oPiLc_FcKIR6XX-R8Xqb0yWxOmk6tls6Xxdx_cGfewpyNqRRC8ljp80_5WkYcTWjPpiCTmpDhkZXidx4j52DgDC-VHpT4b-REPttyYHSQ9IHUEUKxJs7HzWrFB3t5jAvUhlCeVG_RJsfGDj0LiD0A1-Ohj7UtuaUVGSpdBtd7CEXthztU9x6Rb2vpX3q-Q",
+        "system": "jira"
+      },
+      "opened": {
+        "accessToken": "access-token-1",
+        "refreshToken": "refresh-token-1",
+        "cloudId": "11111111-2222-3333-4444-555555555555",
+        "siteUrl": "https://example.atlassian.net"
+      }
+    },
+    {
+      "mount": "packageRegistryNpm",
+      "kind": "current",
+      "row": {
+        "account": {
+          "id": "acme-bot",
+          "name": "acme-bot"
+        },
+        "connectedAt": 1798298560420,
+        "expiresAt": 1798298649948,
+        "keyVersion": 1,
+        "organization": "organization-due",
+        "reach": [
+          "@acme"
+        ],
+        "refreshLockedUntil": 0,
+        "refreshable": false,
+        "resources": [
+          {
+            "provider": "package-registry",
+            "resourceType": "organization"
+          },
+          {
+            "provider": "package-registry",
+            "resourceType": "package"
+          }
+        ],
+        "sealed": "EGqeo2L-mgPFvfVw.sDyKY3rVhgUCJZeQb7maKuDSUR3LdQwa1fkr8icqmemvF_uj3dm5L1F4-VvJPvwNdyuwfgYWR5TrZCl-IYmTsm_Jh-_QeFgqL6RqIZTbjLa9DE3lxUdRUnf0SFmkFt0ddw",
+        "system": "npm"
+      },
+      "opened": {
+        "token": "npm-due-session-token",
+        "endable": true,
+        "sessionExpiresAt": 1798298649948
+      }
+    },
+    {
+      "mount": "packageRegistryNpm",
+      "kind": "older",
+      "row": {
+        "account": {
+          "id": "acme-bot",
+          "name": "acme-bot"
+        },
+        "connectedAt": 1798298559285,
+        "expiresAt": 1798305758723,
+        "keyVersion": 1,
+        "organization": "organization-older",
+        "reach": [
+          "@acme"
+        ],
+        "refreshLockedUntil": 0,
+        "refreshable": false,
+        "sealed": "67-duuGOJTw_aVTJ.Ypl2SDGspgZ7asMDlsWlyYRCdJm-tVE_VYdiWe1MFk8aC5PoLyvEJ_WFIQ9ZaQ59Oxeg75ayg_mXSDP0fqPHLUzX",
+        "system": "npm"
+      },
+      "opened": {
+        "token": "npm-older-session-token",
+        "endable": true
+      }
+    }
+  ],
+  "consent": {
+    "requestId": "oauth-request-of-main",
+    "authorizationUrl": "https://cloud.digitalocean.com/v1/oauth/authorize?client_id=x",
+    "verifier": "pkce-verifier",
+    "sealedAuthorization": {
+      "sealed": "4EYk3NpB9co88f02.TQPf3ViGOAWUs5RgMschmOhVL3uNLfGBToAX80kgjiS-SdfqtAIchrilUC88_E8UiectmRTrypAsbezKdgHDr3tVY6GeI9Jyhspstt4",
+      "keyVersion": 1
+    },
+    "sealedVerifier": {
+      "sealed": "c3L75VeACDphfq3n.7bblmTHA0yK0EIr-Pi1gdDeoEqEFEsxc0coVidM",
+      "keyVersion": 1
+    }
+  }
+}

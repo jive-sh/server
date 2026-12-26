@@ -210,6 +210,12 @@ describe("connectors", () => {
     expect(await start("member", "org-a")).toMatchObject({ status: "refused" });
     expect(await start("stranger", "org-a")).toMatchObject({ status: "refused" });
     expect(await start("nobody", "org-a")).toEqual({ status: "refused", reason: NOT_SIGNED_IN });
+    // An owner's other organizations are no reason to sign in one that no GitHub account is bound to.
+    await t.run(async (ctx) => {
+      const unbound = await ctx.db.insert("organizations", { name: "org-unbound", seeded: true });
+      await ctx.db.insert("organizationMemberships", { organizationId: unbound, accountId: owner, role: "owner" });
+    });
+    expect(await start("owner", "org-unbound")).toEqual({ status: "refused", reason: "This connector sign-in is unavailable." });
     expect(requests).toEqual([]);
 
     const started = await start("owner", "org-a");

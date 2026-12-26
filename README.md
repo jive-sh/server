@@ -701,6 +701,10 @@ components hold the rest:
 - `accountKeys` holds SSH keys, legacy npm connections, access token signing keys, worker signing keys, and each self-hosted Convex server's admin key.
 - The npm connector holds each provisioned package and its claims.
 
+A deploy is pushed over the connections organizations already have, so each connector's new version has to read what the
+earlier ones stored. `test/stored-connections.test.ts` reads, refuses and renews rows that 0.69.7 stored through every
+connector, with fakes' tokens. Convex refuses a push whose tables don't accept a stored row, and the running version stays.
+
 Challenges, sign-in requests and pipeline sessions are deleted by a scheduled function when they expire.
 
 A credential (for npm: the token) is stored sealed, never in the clear: AES-256-GCM under `CONNECTION_KEY`, as

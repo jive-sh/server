@@ -77,7 +77,7 @@ const drivers: Readonly<Record<Mount, () => Option.Option<ConnectorDriver>>> = {
   backendHostConvex: always({
     kind: "device-code",
     sharedGitHub: false,
-    declaration: wireDeclaration(connectorIdentity.backendHostConvex.connect),
+    declaration: wireDeclaration(connectorIdentity.backendHostConvex.signIn.declaration),
     requested: [{ provider: "backend-host", resourceType: "server" }],
     start: components.backendHostConvex.deviceSignIn.start,
     poll: components.backendHostConvex.deviceSignIn.poll,
@@ -88,7 +88,7 @@ const drivers: Readonly<Record<Mount, () => Option.Option<ConnectorDriver>>> = {
     ...digitalOceanOAuth,
     parameters: {},
     requiresManagedTarget: false,
-    declaration: wireDeclaration(connectorIdentity.computeDigitalOcean.connect),
+    declaration: wireDeclaration(connectorIdentity.computeDigitalOcean.signIn.declaration),
     requested: [
       { provider: "compute", resourceType: "worker" },
       { provider: "compute", resourceType: "filesystem" },
@@ -98,7 +98,7 @@ const drivers: Readonly<Record<Mount, () => Option.Option<ConnectorDriver>>> = {
   domainHostCloudflare: always({
     kind: "device-code",
     sharedGitHub: false,
-    declaration: wireDeclaration(connectorIdentity.domainHostCloudflare.connect),
+    declaration: wireDeclaration(connectorIdentity.domainHostCloudflare.signIn.declaration),
     requested: [
       { provider: "domain-host", resourceType: "zone" },
       { provider: "domain-host", resourceType: "record" },
@@ -110,7 +110,7 @@ const drivers: Readonly<Record<Mount, () => Option.Option<ConnectorDriver>>> = {
   gitHostGithub: always({
     kind: "device-code",
     sharedGitHub: true,
-    declaration: wireDeclaration(connectorIdentity.gitHostGithub.connect),
+    declaration: wireDeclaration(connectorIdentity.gitHostGithub.signIn.declaration),
     requested: [
       { provider: "git-host", resourceType: "organization" },
       { provider: "git-host", resourceType: "repository" },
@@ -123,7 +123,7 @@ const drivers: Readonly<Record<Mount, () => Option.Option<ConnectorDriver>>> = {
   packageRegistryNpm: always({
     kind: "device-code",
     sharedGitHub: false,
-    declaration: wireDeclaration(connectorIdentity.packageRegistryNpm.connect),
+    declaration: wireDeclaration(connectorIdentity.packageRegistryNpm.signIn.declaration),
     requested: [
       { provider: "package-registry", resourceType: "organization" },
       { provider: "package-registry", resourceType: "package" },
@@ -138,7 +138,7 @@ const drivers: Readonly<Record<Mount, () => Option.Option<ConnectorDriver>>> = {
       ...jiraOAuth,
       clientId,
       requiresManagedTarget: false,
-      declaration: wireDeclaration(connectorIdentity.taskBoardJira.connect),
+      declaration: wireDeclaration(connectorIdentity.taskBoardJira.signIn.declaration),
       requested: [
         { provider: "task-board", resourceType: "board" },
         { provider: "task-board", resourceType: "task" },

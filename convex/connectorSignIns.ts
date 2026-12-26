@@ -1,7 +1,7 @@
 import { makeFunctionReference } from "convex/server";
 import { v, type Infer, type ObjectType } from "convex/values";
 import { Option } from "effect";
-import { open, seal, type SealedCredential } from "jive-abstract-connector";
+import { openCredential, sealCredential, type SealedCredential } from "jive-abstract-connector";
 import { components, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type ActionCtx, type DatabaseReader } from "./_generated/server";
@@ -37,17 +37,13 @@ const connectionKey = () => Option.fromUndefinedOr(process.env["CONNECTION_KEY"]
 
 /** Seals text bound to one request; none when this deployment has no key that can. */
 async function sealFor(binding: string, plaintext: string): Promise<Option.Option<SealedCredential>> {
-  const maybeKey = connectionKey();
-  if (Option.isNone(maybeKey)) return Option.none();
-  const sealed = await seal(maybeKey.value, plaintext, binding);
+  const sealed = await sealCredential(connectionKey(), plaintext, binding);
   return typeof sealed === "string" ? Option.none() : Option.some(sealed);
 }
 
 /** Opens what `sealFor` sealed for the same request; none when this deployment's key can't. */
 async function openFor(binding: string, sealed: SealedCredential): Promise<Option.Option<string>> {
-  const maybeKey = connectionKey();
-  if (Option.isNone(maybeKey)) return Option.none();
-  const opened = await open(maybeKey.value, sealed, binding);
+  const opened = await openCredential(connectionKey(), sealed, binding);
   return typeof opened === "string" ? Option.none() : Option.some(opened.plaintext);
 }
 
