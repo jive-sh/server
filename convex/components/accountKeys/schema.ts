@@ -51,7 +51,8 @@ export default defineSchema({
 
   /**
    * The organization's npm connection: the connector's account, a token from one npm login, sealed like a key.
-   * One per organization. `passkeyRegistered` is set once npm has accepted the signing passkey beside it.
+   * One per organization. `passkeyRegistered` and `passkeyId` are retained for existing rows; org signing passkeys
+   * now live on each organization's own Convex server.
    */
   npmConnections: defineTable({
     organizationId: v.string(),
@@ -59,41 +60,8 @@ export default defineSchema({
     sealedToken: v.string(),
     keyVersion: v.number(),
     passkeyRegistered: v.boolean(),
-    /** The organization keychain's reference for www.npmjs.com, when that passkey exists. */
+    /** Legacy field retained for existing rows. */
     passkeyId: v.optional(v.string()),
     createdAt: v.number(),
-  }).index("by_organization_and_connector", ["organizationId", "connector"]),
-
-  /**
-   * The organization's keychain. One P-256 passkey per website (`rpId`), owned by the organization. `passkeyId` is
-   * the reference a connector may hold. `publicKeySpki` is the SPKI, base64. `sealedPrivateKey` is the PKCS#8, sealed
-   * like the token. The signature is raw ECDSA `r‖s`, not a WebAuthn assertion.
-   */
-  orgPasskeys: defineTable({
-    organizationId: v.string(),
-    rpId: v.string(),
-    passkeyId: v.string(),
-    credentialId: v.string(),
-    publicKeySpki: v.string(),
-    sealedPrivateKey: v.string(),
-    keyVersion: v.number(),
-    createdAt: v.number(),
-  }).index("by_organization_and_rp", ["organizationId", "rpId"]).index("by_passkey", ["passkeyId"]),
-
-  /**
-   * The P-256 passkey registered on that npm account before the organization keychain. New passkeys are stored in
-   * `orgPasskeys`. A row here is adopted into that table, and `createdByAccountId` is not copied: it does not decide
-   * who may use the key.
-   */
-  signingPasskeys: defineTable({
-    organizationId: v.string(),
-    connector: v.literal("npm"),
-    credentialId: v.string(),
-    publicKeySpki: v.string(),
-    sealedPrivateKey: v.string(),
-    keyVersion: v.number(),
-    createdAt: v.number(),
-    /** Historical. The account whose session created the passkey. Not an authority over the organization keychain. */
-    createdByAccountId: v.optional(v.string()),
   }).index("by_organization_and_connector", ["organizationId", "connector"]),
 });

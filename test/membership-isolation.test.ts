@@ -15,7 +15,6 @@ const modules = {
   "../convex/npmSessions.ts": () => import("../convex/npmSessions"),
   "../convex/provision.ts": () => import("../convex/provision"),
   "../convex/pipelineSessions.ts": () => import("../convex/pipelineSessions"),
-  "../convex/signingPasskey.ts": () => import("../convex/signingPasskey"),
   "../convex/organizationBuildPlan.ts": () => import("../convex/organizationBuildPlan"),
 };
 
@@ -130,9 +129,7 @@ test("membership in A permits A, never B or owner-only nested npm/signing/provis
   expect(await t.query(api.organizations.convexServerUrl, { name: "org-b", sessionToken: otherToken })).toBeNull();
   const repository = { sessionToken: otherToken, repositoryOwner: "repo-owner", repositoryName: "a" };
   await expect(t.query(api.npmSessions.status, repository)).rejects.toThrow();
-  await expect(t.action(api.signingPasskey.ensure, repository)).rejects.toThrow();
   await expect(t.action(api.npmSessions.markPasskeyRegistered, repository)).rejects.toThrow();
-  await expect(t.action(api.signingPasskey.sign, { ...repository, challenge: "AA==" })).rejects.toThrow();
   const result = await t.action(api.provision.default, { sessionToken: otherToken, kind: "convex-deployment", instance: { name: "org-a" }, pipeline: { repository: { owner: "repo-owner", name: "a" } } });
   expect(result.status).toBe("refused");
 });

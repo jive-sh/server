@@ -39,8 +39,6 @@ export const packageRegistryNpm: ResourceImplementation = {
     const npm = components.packageRegistryNpm;
     const organization = caller.organizationId;
     const holder = `repository:${caller.codeRepositoryId}`;
-    const passkeyId = (await ctx.runQuery(components.accountKeys.orgKeychain.lookup, { organizationId: organization, rpId: "www.npmjs.com" }))?.passkeyId;
-    if (passkeyId !== undefined) await ctx.runMutation(npm.passkeyReference.note, { organization, passkeyId });
     const connected = await ctx.runQuery(npm.connection.ofOrganization, { organization });
     if (connected.status === "refused") return { status: "refused", reason: connected.reason };
     if (connected.status === "missing") return { status: "refused", reason: `the organization ${organizationName} has not connected an npm account to Jive` };

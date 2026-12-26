@@ -340,22 +340,15 @@ day later.
 
 An organization's owner adds npm from the Connectors tab and approves the session in npm's browser flow. The npm
 component seals the issued session. The organization's packages keep their repository bindings when the same account
-reconnects. Organizations with an existing legacy credential continue to use the sealed credential in `accountKeys`,
-which also holds the P-256 signing passkey registered on that npm account.
+reconnects. Organizations with an existing legacy credential continue to use the sealed credential in `accountKeys`.
+Organization signing passkeys live on each organization's own Convex server (`jive-abstract-organization`), not on
+`@jive-sh/server`.
 
-`npmSessions` and `signingPasskey` check the Jive session and that repository, then call the component.
-`signingPasskey:ensure` and `signingPasskey:sign` act only on a passkey the caller's own account created: `ensure`
-records the creating account, and any other account is refused with "This organization's signing passkey belongs to
-another account.", a `ConvexError` like every other refusal here. A passkey created before 0.18.1 recorded no
-creator; since 0.61.0 the deploy records the platform admin as its creator (`platformRoles:recordSigningPasskeyCreators`),
-and a passkey with no recorded creator is refused to every account. Both act only for an
-organization whose record names the caller's account as its owner (Who may act for an organization, below). Until 0.18.1 any signed-in Jive account could sign with any organization's npm passkey.
-No
-person's session reads or replaces the token: `npmSessions:token` and `npmSessions:save`, which let any Jive account
-read or replace any organization's token, were removed in 0.18.0, with no caller in the monorepo. `provision` reads the
-token from `accountKeys.npmConnection.token` and passes it to the npm connector's `resource.ensureInstance`, and
-`connectorCredentials:issue` hands it to a deploy job that may hold it (below). How `provision` answers npm's second factor is decided by the auto npm work (Grok's and
-Alex's); today a write npm guards answers `personNeeded` with npm's page (below).
+`npmSessions` checks the Jive session and repository ownership (Who may act for an organization, below), then reads or
+marks legacy npm connection status in `accountKeys`. No person's session reads or replaces the token:
+`npmSessions:token` and `npmSessions:save`, which let any Jive account read or replace any organization's token, were
+removed in 0.18.0, with no caller in the monorepo. `connectorCredentials:issue` hands the sealed token from
+`accountKeys.npmConnection.token` to a deploy job that may hold it (below).
 
 ## How a pipeline calls it
 
@@ -696,7 +689,7 @@ The pipeline needs no change.
 `convex/schema.ts`: `accounts`, `passkeys`, `webAuthnChallenges`, `sessions`, `pipelineSessions`,
 `signInRequests`, `linkedDevices`, `deviceEvents`, `approvalDevices`, `organizations`, `connectionRequests`, `codeRepositories`, `resourceImplementations`. Other
 components hold the rest:
-- `accountKeys` holds SSH keys, npm connections, signing passkeys and each self-hosted Convex server's admin key.
+- `accountKeys` holds SSH keys, legacy npm connections, access token signing keys, worker signing keys, and each self-hosted Convex server's admin key.
 - The npm connector holds each provisioned package and its claims.
 
 Challenges, sign-in requests and pipeline sessions are deleted by a scheduled function when they expire.
@@ -721,8 +714,7 @@ one (`ssh:afterDeploy`), turns each recorded owner into an owner membership (`or
 records the owner of each registered organization that has none, and prints how many organizations have no owner
 membership, which no account sees, and how many registered ones have one (`organizations:membershipCounts`).
 
-The deploy manifest runs `afterDeploy:run` instead: it records the admin on
-unrecorded signing passkeys (`platformRoles.ts`), then audits the provisioning rows (`provisioningAudit:afterDeploy`).
+The deploy manifest runs `afterDeploy:run` instead: it rewrites legacy SSH key comments (`accountKeys` `ssh:setKeyComments`), then audits the provisioning rows (`provisioningAudit:afterDeploy`).
 
 Until `codeRepositories.provision` and a CLI call that creates a connection exist, a deployment admin registers
 repositories and connections by hand.
@@ -788,14 +780,12 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   sealed; a git commit signature assembled from `ssh:sign` the way `ssh-keygen -Y sign` assembles one over an
   agent passes the real `ssh-keygen -Y verify` (and fails for another commit); an SSH authentication blob's
   signature verifies against the public key; a made-up or revoked session, and an account with no key, are refused.
-  For the organization's npm connection: no person's session reads or replaces the token; only the account that
-  created the signing passkey ensures or signs with it, and a second account gets the same `ConvexError` shape as
-  other refusals; a passkey with no recorded creator is refused to every account, its organization's owner included,
-  until the deploy records one.
+  For the organization's npm connection: no person's session reads or replaces the token; only the organization's owner
+  reads `npmSessions:status` or calls `npmSessions:markPasskeyRegistered`, and non-owners or dead sessions are refused.
 - `test/platform-role.test.ts`: any signed-in account creates a self-hosted organization it owns; only an admin may
   start a managed one, and every other account gets the billing message at each step; renaming an account, or giving a
   second account the admin's sign-up name, grants nothing; a deploy records the admin as a registered
-  organization's owner and refuses with several admins; unrecorded signing passkeys get the admin as their creator.
+  organization's owner and refuses with several admins.
 - `test/billing.test.ts`, in Convex's in-memory test runtime: with the setting off, only an admin starts a managed
   organization, whatever the account's billing status, and no billing access token is given; with it on, an account
   without billing details, after a failed payment, or after removing its card is refused at create, reserve and insert,

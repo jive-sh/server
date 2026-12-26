@@ -1231,25 +1231,6 @@ export declare const api: {
       null
     >;
   };
-  signingPasskey: {
-    ensure: FunctionReference<
-      "action",
-      "public",
-      { repositoryName: string; repositoryOwner: string; sessionToken: string },
-      { credentialId: string; publicKeySpki: string }
-    >;
-    sign: FunctionReference<
-      "action",
-      "public",
-      {
-        challenge: string;
-        repositoryName: string;
-        repositoryOwner: string;
-        sessionToken: string;
-      },
-      { signature: string }
-    >;
-  };
   signInRequests: {
     addCaller: FunctionReference<
       "action",
@@ -1374,7 +1355,6 @@ export declare const internal: {
       {
         checkedProvisioningRows: number;
         invalidProvisioningRows: number;
-        signingPasskeyCreatorsRecorded: number;
         sshKeyCommentsRewritten: number;
       }
     >;
@@ -2527,14 +2507,6 @@ export declare const internal: {
         repository: { name: string; owner: string };
         workflowFile: string;
       }
-    >;
-  };
-  platformRoles: {
-    recordSigningPasskeyCreators: FunctionReference<
-      "mutation",
-      "internal",
-      {},
-      number
     >;
   };
   provision: {
