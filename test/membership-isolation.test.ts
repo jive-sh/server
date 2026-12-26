@@ -239,27 +239,21 @@ test("revocation during external usage read withholds the answer", async () => {
   const restoreVariables = rememberVariables(["CONVEX_TEAM_ID", "CONVEX_TEAM_ACCESS_TOKEN"]);
   process.env["CONVEX_TEAM_ID"] = "551884";
   process.env["CONVEX_TEAM_ACCESS_TOKEN"] = "test-only";
-  let reached!: () => void;
-  let release!: () => void;
-  const requested = new Promise<void>((resolve) => {
-    reached = resolve;
-  });
-  const released = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const requested = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
   const restoreFetch = answerRequests(async () => {
-    reached();
-    await released;
+    requested.resolve();
+    await released.promise;
     return Response.json({ seedStatus: "complete", metrics: { calls: { unit: "calls", usage: { current_month: 99 } } } });
   });
   try {
     const pending = t.action(api.organizations.usage, { sessionToken: token });
-    await requested;
+    await requested.promise;
     await t.mutation(internal.organizationMemberships.set, { organizationId: a, accountId: owner, ...encodeRole({ role: Option.none() }) });
-    release();
+    released.resolve();
     expect(await pending).toEqual([]);
   } finally {
-    release();
+    released.resolve();
     restoreFetch();
     restoreVariables();
   }
@@ -269,17 +263,11 @@ test("revocation during person provisioning withholds returned credentials", asy
   const { t, token, owner, a } = await fixture();
   const implementation = firstOf(Option.getOrThrow(Arr.findFirst(RESOURCE_KINDS, (kind) => kind.kind === "convex-deployment")).implementations);
   await t.run((ctx) => ctx.db.insert("resourceImplementations", { organizationId: a, kind: "convex-deployment", implementation: implementation.packageName }));
-  let reached!: () => void;
-  let release!: () => void;
-  const requested = new Promise<void>((resolve) => {
-    reached = resolve;
-  });
-  const released = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const requested = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
   const provider = spyOn(implementation, "ensureInstance").mockImplementation(async () => {
-    reached();
-    await released;
+    requested.resolve();
+    await released.promise;
     return { status: "ready", instanceId: a, instance: { name: "org-a" }, outputs: { deployKey: "must-not-escape" } };
   });
   try {
@@ -289,14 +277,14 @@ test("revocation during person provisioning withholds returned credentials", asy
       instance: { name: "org-a" },
       pipeline: { repository: { owner: "repo-owner", name: "a" } },
     });
-    await requested;
+    await requested.promise;
     await t.mutation(internal.organizationMemberships.set, { organizationId: a, accountId: owner, ...encodeRole({ role: Option.none() }) });
-    release();
+    released.resolve();
     const result = await pending;
     expect(result.status).toBe("refused");
     expect(JSON.stringify(result)).not.toContain("must-not-escape");
   } finally {
-    release();
+    released.resolve();
     provider.mockRestore();
   }
 });
