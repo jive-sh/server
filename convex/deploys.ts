@@ -3,6 +3,9 @@ import { Option } from "effect";
 import { components, internal } from "./_generated/api";
 import { internalAction } from "./_generated/server";
 import { phoneCheckInsSummary } from "./linkedDevices";
+import { managedServerOf } from "./model/convexServers";
+import { deploymentVariable } from "./model/deploymentVariables";
+import { optionalField } from "./model/optionalField";
 import { REGISTRATIONS } from "./model/registrations";
 
 /**
@@ -23,12 +26,12 @@ export const afterDeploy = internalAction({
     const phoneCheckIns = await ctx.runQuery(internal.linkedDevices.phoneCheckIns, {});
     let repositories = 0;
     let npmConnections = 0;
-    let convexServers = 0;
+    const convexServers = 0;
     let ownersRecorded = 0;
     for (const registration of REGISTRATIONS) {
       const organizationId = await ctx.runMutation(internal.seed.organization, {
         organizationName: registration.organizationName,
-        ...(Option.isSome(registration.githubOwner) ? { githubOwner: registration.githubOwner.value } : {}),
+        ...optionalField("githubOwner", registration.githubOwner),
       });
       if (await ctx.runMutation(internal.organizations.recordRegisteredOwner, { organizationName: registration.organizationName })) ownersRecorded += 1;
       for (const repository of registration.repositories) {
@@ -40,17 +43,17 @@ export const afterDeploy = internalAction({
       }
       if (Option.isSome(registration.npmConnectionFromDeploymentVariable)) {
         const variable = registration.npmConnectionFromDeploymentVariable.value;
-        const token = process.env[variable];
-        if (token === undefined || token.trim() === "") {
+        const maybeToken = deploymentVariable(variable);
+        if (Option.isNone(maybeToken)) {
           console.log(`${registration.organizationName}'s npm connection is unchanged: the deployment has no ${variable}`);
         } else {
-          await ctx.runAction(components.accountKeys.npmConnection.save, { organizationId, token: token.trim() });
+          await ctx.runAction(components.accountKeys.npmConnection.save, { organizationId, token: maybeToken.value });
           npmConnections += 1;
         }
       }
       if (registration.managedConvexServer) {
-        const existing = await ctx.runQuery(internal.organizations.convexServerOf, { organizationId });
-        if (existing?.convexServer?.hosting !== "managed") {
+        const maybeExisting = Option.fromNullOr(await ctx.runQuery(internal.organizations.convexServerOf, { organizationId }));
+        if (Option.isNone(managedServerOf(Option.flatMapNullishOr(maybeExisting, (existing) => existing.convexServer)))) {
           throw new Error(`The registered organization ${registration.organizationName} needs its existing managed deployment recorded before deploying.`);
         }
         await ctx.runMutation(internal.organizations.bindConvexServerToRegistered, { organizationId, githubRepositoryId: registration.convexServerRepositoryId });

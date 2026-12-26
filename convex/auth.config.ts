@@ -1,3 +1,4 @@
+import { Option } from "effect";
 import { JIVE_API_AUDIENCE } from "./model/githubActions";
 import { GIT_HOST_PIPELINE_IDENTITIES } from "./model/pipelineIdentity";
 
@@ -12,7 +13,7 @@ export default {
   providers: Object.values(GIT_HOST_PIPELINE_IDENTITIES).map((identity) => ({
     type: "customJwt" as const,
     issuer: identity.issuer,
-    jwks: process.env.GITHUB_ACTIONS_JWKS ?? identity.jwksUrl,
+    jwks: Option.getOrElse(Option.fromUndefinedOr(process.env["GITHUB_ACTIONS_JWKS"]), () => identity.jwksUrl),
     algorithm: "RS256" as const,
     applicationID: JIVE_API_AUDIENCE,
   })),

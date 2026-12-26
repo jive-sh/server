@@ -1,13 +1,19 @@
 import { ConvexError, v, type Infer } from "convex/values";
 import { Effect, Option, Result } from "effect";
 import { components, internal } from "./_generated/api";
-import { action, internalAction, internalMutation, internalQuery, query } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery, query, type DatabaseReader } from "./_generated/server";
 import { billingStatus, managedCreation, managedCreationOf, managedOrganizationsNeedBilling } from "./model/billing";
+import { managedServerOf } from "./model/convexServers";
+import { documentOf } from "./model/documents";
+import { memberOf } from "./model/memberOrganization";
+import { optionalField } from "./model/optionalField";
+import { organizationNamed } from "./model/organizationMembership";
+import { signedInAccount } from "./model/organizationOwner";
 import { usernameOf } from "./model/usernames";
 import { signBillingAccessToken } from "./model/billingAccessToken";
 import { BILLING_ORGANIZATION, publishedKeysOf, readBillingStatusToken, siteUrlOf, verifyBillingStatusToken } from "./model/billingStatusToken";
-import { NOT_SIGNED_IN } from "./model/sessions";
-import { memberOf, parseConnectionKey, resolveSession } from "./model/beforeOption";
+import { deploymentKey } from "./model/sealing";
+import { liveSession, notSignedIn } from "./model/sessions";
 
 /**
  * Billing details before a managed organization (`model/billing.ts`). The app reads what the signed-in account may
@@ -15,7 +21,11 @@ import { memberOf, parseConnectionKey, resolveSession } from "./model/beforeOpti
  * the payment provider, and that server reports each change of status back through `POST /billing-status`.
  */
 
-const BILLING_UNAVAILABLE = "Billing details aren't available yet.";
+const billingUnavailable = () => new ConvexError("Billing details aren't available yet.");
+
+/** Jive's billing organization's server; none before it has one. */
+const billingOrganizationServer = async (db: DatabaseReader) =>
+  Option.flatMapNullishOr(await organizationNamed(db, BILLING_ORGANIZATION), (organization) => organization.convexServer);
 
 /**
  * What the signed-in account sees of billing: whether managed organizations need billing details, whether it may create
@@ -26,17 +36,14 @@ export const mine = query({
   args: { sessionToken: v.string() },
   returns: v.object({ required: v.boolean(), managed: managedCreation, status: v.optional(billingStatus), server: v.optional(v.string()) }),
   handler: async (ctx, { sessionToken }) => {
-    const session = await resolveSession(ctx.db, sessionToken);
-    const account = session === null ? null : await ctx.db.get(session.accountId);
-    if (account === null) throw new ConvexError(NOT_SIGNED_IN);
+    const account = Option.getOrThrowWith(await signedInAccount(ctx.db, sessionToken), notSignedIn);
     const required = await managedOrganizationsNeedBilling(ctx.db);
-    const billingOrganization = required ? await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", BILLING_ORGANIZATION)).unique() : null;
-    const server = billingOrganization?.convexServer?.url;
+    const maybeServer = required ? await billingOrganizationServer(ctx.db) : Option.none();
     return {
       required,
       managed: await managedCreationOf(ctx.db, account),
-      ...(account.billing === undefined ? {} : { status: account.billing.status }),
-      ...(server === undefined ? {} : { server }),
+      ...optionalField("status", Option.map(Option.fromUndefinedOr(account.billing), ({ status }) => status)),
+      ...optionalField("server", Option.map(maybeServer, ({ url }) => url)),
     };
   },
 });
@@ -53,11 +60,12 @@ export const payer = query({
     v.object({ kind: v.literal("account"), username: v.string(), you: v.boolean() }),
   ),
   handler: async (ctx, { sessionToken, name }) => {
-    const { account, organization } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, sessionToken), name });
-    if (organization.convexServer?.hosting !== "managed") return { kind: "none" as const };
-    const paying = organization.paidByAccountId === undefined ? null : await ctx.db.get(organization.paidByAccountId);
-    if (paying === null) return { kind: "jive" as const };
-    return { kind: "account" as const, username: usernameOf(paying), you: paying._id === account._id };
+    const { account, organization } = await memberOf(ctx.db, { maybeSession: await liveSession(ctx.db, sessionToken), name });
+    if (Option.isNone(managedServerOf(Option.fromUndefinedOr(organization.convexServer)))) return { kind: "none" as const };
+    return Option.match(await documentOf(ctx.db, Option.fromUndefinedOr(organization.paidByAccountId)), {
+      onNone: () => ({ kind: "jive" as const }),
+      onSome: (paying) => ({ kind: "account" as const, username: usernameOf(paying), you: paying._id === account._id }),
+    });
   },
 });
 
@@ -66,10 +74,8 @@ export const billingServer = internalQuery({
   args: {},
   returns: v.union(v.null(), v.object({ url: v.string(), siteUrl: v.string() })),
   handler: async (ctx) => {
-    const organization = await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", BILLING_ORGANIZATION)).unique();
-    const url = organization?.convexServer?.hosting === "managed" ? organization.convexServer.url : undefined;
-    const siteUrl = url === undefined ? Option.none() : siteUrlOf(url);
-    return url === undefined || Option.isNone(siteUrl) ? null : { url, siteUrl: siteUrl.value };
+    const maybeUrl = Option.map(managedServerOf(await billingOrganizationServer(ctx.db)), ({ url }) => url);
+    return Option.match(Option.all({ url: maybeUrl, siteUrl: Option.flatMap(maybeUrl, siteUrlOf) }), { onNone: () => {}, onSome: (server) => server });
   },
 });
 
@@ -79,8 +85,7 @@ export const accessTokenAuthority = internalQuery({
   args: { sessionToken: v.string() },
   returns: accessTokenAuthorityAnswer,
   handler: async (ctx, { sessionToken }) => {
-    const session = await resolveSession(ctx.db, sessionToken);
-    if (session === null) throw new ConvexError(NOT_SIGNED_IN);
+    const session = Option.getOrThrowWith(await liveSession(ctx.db, sessionToken), notSignedIn);
     return { account: session.accountId, sessionExpiresAt: session.expiresAt, required: await managedOrganizationsNeedBilling(ctx.db) };
   },
 });
@@ -95,21 +100,22 @@ export const accessToken = action({
   returns: v.object({ token: v.string(), expiresAt: v.number(), server: v.string() }),
   handler: async (ctx, { sessionToken }): Promise<{ token: string; expiresAt: number; server: string }> => {
     const authority: Infer<typeof accessTokenAuthorityAnswer> = await ctx.runQuery(internal.billing.accessTokenAuthority, { sessionToken });
-    if (!authority.required) throw new ConvexError(BILLING_UNAVAILABLE);
-    const server = await ctx.runQuery(internal.billing.billingServer, {});
-    const signingKey = await ctx.runAction(components.accountKeys.accessTokenSigningKey.ensure, {}).catch(() => null);
-    if (server === null || signingKey === null) throw new ConvexError(BILLING_UNAVAILABLE);
-    const result = await Effect.runPromise(Effect.result(Effect.gen(function* () {
-      const sealingKey = yield* parseConnectionKey(process.env.CONNECTION_KEY);
-      return yield* signBillingAccessToken({ ...authority, signingKey, sealingKey, organization: BILLING_ORGANIZATION, now: Date.now() });
+    if (!authority.required) throw billingUnavailable();
+    const server = Option.getOrThrowWith(Option.fromNullOr(await ctx.runQuery(internal.billing.billingServer, {})), billingUnavailable);
+    const signed = await Effect.runPromise(Effect.result(Effect.gen(function* () {
+      const signingKey = yield* Effect.tryPromise(() => ctx.runAction(components.accountKeys.accessTokenSigningKey.ensure, {}));
+      const sealingKey = yield* deploymentKey();
+      const token = yield* signBillingAccessToken({ ...authority, signingKey, sealingKey, organization: BILLING_ORGANIZATION, now: Date.now() });
+      return { token, signingKey };
     })));
-    if (result._tag === "Failure") throw new ConvexError(BILLING_UNAVAILABLE);
+    if (Result.isFailure(signed)) throw billingUnavailable();
+    const { token, signingKey } = signed.success;
     // Read again after signing, as organizations:accessToken does: a session ended or a key replaced meanwhile refuses.
     const latest: Infer<typeof accessTokenAuthorityAnswer> = await ctx.runQuery(internal.billing.accessTokenAuthority, { sessionToken });
-    const latestKey = await ctx.runQuery(components.accountKeys.accessTokenSigningKey.active, {});
-    if (latest.account !== authority.account || !latest.required || result.success.expiresAt > latest.sessionExpiresAt
-      || latestKey?.keyId !== signingKey.keyId || latestKey.sealed !== signingKey.sealed) throw new ConvexError(BILLING_UNAVAILABLE);
-    return { ...result.success, server: server.url };
+    const maybeLatestKey = Option.fromNullOr(await ctx.runQuery(components.accountKeys.accessTokenSigningKey.active, {}));
+    const isSameKey = Option.exists(maybeLatestKey, ({ keyId, sealed }) => keyId === signingKey.keyId && sealed === signingKey.sealed);
+    if (latest.account !== authority.account || !latest.required || token.expiresAt > latest.sessionExpiresAt || !isSameKey) throw billingUnavailable();
+    return { ...token, server: server.url };
   },
 });
 
@@ -121,11 +127,12 @@ export const receiveStatus = internalAction({
   args: { token: v.string() },
   returns: v.union(v.literal("recorded"), v.literal("stale"), v.literal("refused")),
   handler: async (ctx, { token }): Promise<"recorded" | "stale" | "refused"> => {
-    const server = await ctx.runQuery(internal.billing.billingServer, {});
-    if (server === null) return "refused";
+    const maybeServer = Option.fromNullOr(await ctx.runQuery(internal.billing.billingServer, {}));
+    if (Option.isNone(maybeServer)) return "refused";
+    const { siteUrl } = maybeServer.value;
     const checked = await Effect.runPromise(Effect.result(Effect.gen(function* () {
-      const plausible = yield* readBillingStatusToken({ token, issuer: server.siteUrl, now: Date.now() });
-      return yield* verifyBillingStatusToken({ token: plausible, jwks: yield* publishedKeysOf(server.siteUrl) });
+      const plausible = yield* readBillingStatusToken({ token, issuer: siteUrl, now: Date.now() });
+      return yield* verifyBillingStatusToken({ token: plausible, jwks: yield* publishedKeysOf(siteUrl) });
     })));
     if (Result.isFailure(checked)) return "refused";
     return await ctx.runMutation(internal.billing.recordStatus, checked.success);
@@ -137,12 +144,13 @@ export const recordStatus = internalMutation({
   args: { account: v.string(), status: billingStatus, changedAt: v.number() },
   returns: v.union(v.literal("recorded"), v.literal("stale"), v.literal("refused")),
   handler: async (ctx, { account, status, changedAt }) => {
-    const accountId = ctx.db.normalizeId("accounts", account);
-    const row = accountId === null ? null : await ctx.db.get(accountId);
-    if (row === null) return "refused" as const;
+    const maybeAccount = await documentOf(ctx.db, Option.fromNullOr(ctx.db.normalizeId("accounts", account)));
+    if (Option.isNone(maybeAccount)) return "refused" as const;
     // Two changes the provider recorded at the same moment can't be ordered, so the first one recorded stands.
-    if (row.billing !== undefined && (row.billing.changedAt > changedAt || (row.billing.changedAt === changedAt && row.billing.status !== status))) return "stale" as const;
-    await ctx.db.patch(row._id, { billing: { status, changedAt } });
+    const isStale = Option.exists(Option.fromUndefinedOr(maybeAccount.value.billing), (recorded) =>
+      recorded.changedAt > changedAt || (recorded.changedAt === changedAt && recorded.status !== status));
+    if (isStale) return "stale" as const;
+    await ctx.db.patch(maybeAccount.value._id, { billing: { status, changedAt } });
     return "recorded" as const;
   },
 });
@@ -152,9 +160,8 @@ export const setManagedOrganizationsNeedBilling = internalMutation({
   args: { required: v.boolean() },
   returns: v.null(),
   handler: async (ctx, { required }) => {
-    const row = await ctx.db.query("platformSettings").first();
-    if (row === null) await ctx.db.insert("platformSettings", { managedOrganizationsNeedBilling: required });
-    else await ctx.db.patch(row._id, { managedOrganizationsNeedBilling: required });
-    return null;
+    const maybeSettings = Option.fromNullOr(await ctx.db.query("platformSettings").first());
+    if (Option.isNone(maybeSettings)) await ctx.db.insert("platformSettings", { managedOrganizationsNeedBilling: required });
+    else await ctx.db.patch(maybeSettings.value._id, { managedOrganizationsNeedBilling: required });
   },
 });

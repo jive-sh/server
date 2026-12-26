@@ -1,6 +1,7 @@
 import { v, type Infer } from "convex/values";
+import { Array as Arr, Option, Result, Schema } from "effect";
 import { internal } from "./_generated/api";
-import { internalAction, internalMutation, query, type QueryCtx } from "./_generated/server";
+import { internalAction, internalMutation, query, type DatabaseReader } from "./_generated/server";
 
 const conventions = [
   { prefix: "jive-abstract-", kind: "abstraction" },
@@ -11,6 +12,7 @@ const conventions = [
 
 export const packageKinds = conventions.map(({ kind }) => kind);
 export const packageKind = v.union(...conventions.map(({ kind }) => v.literal(kind)));
+type PackageKind = Infer<typeof packageKind>;
 const indexedPackage = v.object({
   name: v.string(),
   kind: packageKind,
@@ -21,22 +23,19 @@ const indexedPackage = v.object({
 const replication = "https://replicate.npmjs.com/registry/_all_docs";
 const pageSize = 100;
 
-export function kindOfPublicPackage(name: string) {
-  return conventions.find(({ prefix }) => name.startsWith(prefix) && name.length > prefix.length)?.kind;
-}
+/** The kind of package a public npm name marks it as; none for a name of no Jive convention. */
+export const kindOfPublicPackage = (name: string): Option.Option<PackageKind> =>
+  Option.map(Arr.findFirst(conventions, ({ prefix }) => name.startsWith(prefix) && name.length > prefix.length), ({ kind }) => kind);
 
-export function packageKindNamed(value: string): Infer<typeof packageKind> | undefined {
-  return conventions.find(({ kind }) => kind === value)?.kind;
-}
+/** The kind a caller names; none for text that is no kind. */
+export const packageKindNamed = (value: string): Option.Option<PackageKind> => Arr.findFirst(packageKinds, (kind) => kind === value);
 
-export async function readPackageNames({ db, kind }: {
-  db: QueryCtx["db"];
-  kind?: Infer<typeof packageKind>;
-}) {
+/** The indexed packages in name order, of one kind or of every kind. */
+export async function readPackageNames({ db, maybeKind }: { readonly db: DatabaseReader; readonly maybeKind: Option.Option<PackageKind> }) {
   const names = db.query("publicPackageNames");
-  const entries = kind === undefined
+  const entries = Option.isNone(maybeKind)
     ? await names.withIndex("by_name").collect()
-    : await names.withIndex("by_kind_and_name", (q) => q.eq("kind", kind)).collect();
+    : await names.withIndex("by_kind_and_name", (q) => q.eq("kind", maybeKind.value)).collect();
   return entries.map(({ name, kind, firstSeenAt }) => ({
     name, kind, firstSeenAt, npmUrl: "https://www.npmjs.com/package/" + encodeURIComponent(name),
   }));
@@ -45,8 +44,22 @@ export async function readPackageNames({ db, kind }: {
 export const list = query({
   args: { kind: v.optional(packageKind) },
   returns: v.array(indexedPackage),
-  handler: ({ db }, args) => readPackageNames({ db, ...args }),
+  handler: ({ db }, args) => readPackageNames({ db, maybeKind: Option.fromUndefinedOr(args.kind) }),
 });
+
+const NamePage = Schema.Struct({ rows: Schema.Array(Schema.Unknown) });
+const NameRow = Schema.Struct({ id: Schema.String });
+
+/** The names of one page of a range, checked: each has the prefix, starts at `start` or later, and comes after the one before it. */
+function namesOnPage(page: unknown, { prefix, start }: { readonly prefix: string; readonly start: string }): ReadonlyArray<string> {
+  const outOfRange = () => new Error("npm name range " + prefix + " returned keys outside its ordered range");
+  const rows = Schema.decodeUnknownResult(NamePage)(page);
+  if (Result.isFailure(rows)) throw new Error("npm name range " + prefix + " was missing its rows");
+  const names = rows.success.rows.map((row) => Option.getOrThrowWith(Schema.decodeUnknownOption(NameRow)(row), outOfRange).id);
+  const isOrdered = names.every((name, index) => name.startsWith(prefix) && name >= start && Option.match(Arr.get(names, index - 1), { onNone: () => true, onSome: (previous) => name > previous }));
+  if (!isOrdered) throw outOfRange();
+  return names;
+}
 
 /** Walk inclusive cursors through the terminal page, including when the registry returns a short page. */
 async function* namesInRange(prefix: string): AsyncGenerator<string[]> {
@@ -64,22 +77,13 @@ async function* namesInRange(prefix: string): AsyncGenerator<string[]> {
       redirect: "error",
     });
     if (!response.ok) throw new Error("npm name range " + prefix + " returned HTTP " + response.status);
-    const page: { rows?: unknown } | null = await response.json();
-    const rows = page?.rows;
-    if (!Array.isArray(rows)) throw new Error("npm name range " + prefix + " was missing its rows");
-    const names: string[] = [];
-    let previous: string | undefined;
-    for (const row of rows) {
-      const id: unknown = row?.id;
-      if (typeof id !== "string" || !id.startsWith(prefix) || id < start || (previous !== undefined && id <= previous)) {
-        throw new Error("npm name range " + prefix + " returned keys outside its ordered range");
-      }
-      previous = id;
-      if (id !== start) names.push(id);
-    }
+    const found = namesOnPage(await response.json(), { prefix, start });
+    // The page a cursor starts at begins with the cursor itself.
+    const names = found.filter((name) => name !== start);
     if (names.length > 0) yield names;
-    if (previous === undefined || (continued && previous === start)) return;
-    start = previous;
+    const maybeLast = Arr.last(found);
+    if (Option.isNone(maybeLast) || (continued && maybeLast.value === start)) return;
+    start = maybeLast.value;
     continued = true;
   }
 }
@@ -90,11 +94,10 @@ export const insertNewNames = internalMutation({
   handler: async (ctx, { names, firstSeenAt }) => {
     let added = 0;
     for (const name of names) {
-      const kind = kindOfPublicPackage(name);
-      if (kind === undefined) continue;
-      const existing = await ctx.db.query("publicPackageNames").withIndex("by_name", (q) => q.eq("name", name)).unique();
-      if (existing !== null) continue;
-      await ctx.db.insert("publicPackageNames", { name, kind, firstSeenAt });
+      const maybeKind = kindOfPublicPackage(name);
+      if (Option.isNone(maybeKind)) continue;
+      if (Option.isSome(Option.fromNullOr(await ctx.db.query("publicPackageNames").withIndex("by_name", (q) => q.eq("name", name)).unique()))) continue;
+      await ctx.db.insert("publicPackageNames", { name, kind: maybeKind.value, firstSeenAt });
       added++;
     }
     return added;

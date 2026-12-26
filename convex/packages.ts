@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import { Option } from "effect";
 import { action } from "./_generated/server";
 import { provisionInstance } from "./provision";
 
@@ -16,7 +17,7 @@ export const provision = action({
     v.object({ status: v.literal("refused"), reason: v.string() }),
   ),
   handler: async (ctx, { sessionToken, packageName }) => {
-    const result = await provisionInstance(ctx, { sessionToken, kind: "connector-package-registry", instance: { packageName } });
+    const result = await provisionInstance(ctx, { sessionToken, kind: "connector-package-registry", instance: { packageName }, maybePipeline: Option.none() });
     switch (result.status) {
       case "ready":
         return { status: "ready" } as const;

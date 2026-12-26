@@ -1,11 +1,12 @@
-import { v } from "convex/values";
-import { Option } from "effect";
+import { v, type Infer } from "convex/values";
+import { Option, Schema, Struct } from "effect";
 import { internal } from "./_generated/api";
 import { action, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
+import { optionalField } from "./model/optionalField";
 import { ownedRepositoryNamed } from "./model/organizationOwner";
 import { ENVIRONMENT_NAME, ProvisionActor, personProvisionCaller, pipelineProvisionCaller, type ProvisionCaller } from "./model/provisionCaller";
-import { RESOURCE_KINDS, provisionResult, type ProvisionResult } from "./model/resourceKinds";
-import { resolveAndExtendSession, resourceKindNamed } from "./model/beforeOption";
+import { RESOURCE_KINDS, installedImplementation, provisionResult, provisionableKind, type ProvisionResult } from "./model/resourceKinds";
+import { extendedSession } from "./model/sessions";
 
 /**
  * `provision`: "make sure this resource instance exists" (Alex, 2026-11-01: "the api is provision"). The default
@@ -22,87 +23,96 @@ export const namedPipeline = v.object({
   repository: v.object({ owner: v.string(), name: v.string() }),
   environment: v.optional(v.string()),
 });
+type NamedPipeline = Infer<typeof namedPipeline>;
 
 export default action({
   args: { sessionToken: v.string(), kind: v.string(), instance: v.any(), pipeline: v.optional(namedPipeline) },
   returns: provisionResult,
-  handler: (ctx, args) => provisionInstance(ctx, args),
+  handler: (ctx, { sessionToken, kind, instance, ...named }) =>
+    provisionInstance(ctx, { sessionToken, kind, instance, maybePipeline: Option.fromUndefinedOr(named.pipeline) }),
 });
 
-const refused = (reason: string): ProvisionResult => ({ status: "refused", reason });
+const refused = (reason: string) => ({ status: "refused" as const, reason });
+
+const personAnswer = v.union(
+  v.object({
+    status: v.literal("allowed"),
+    accountId: v.id("accounts"),
+    organizationId: v.id("organizations"),
+    codeRepositoryId: v.id("codeRepositories"),
+    repository: v.object({ owner: v.string(), name: v.string() }),
+    environment: v.optional(v.string()),
+  }),
+  v.object({ status: v.literal("refused"), reason: v.string() }),
+);
 
 /** The asker, or why it may not ask. */
 type ResolvedCaller =
   | { readonly status: "allowed"; readonly caller: ProvisionCaller }
   | { readonly status: "refused"; readonly reason: string };
 
-interface NamedPipeline {
-  readonly repository: { readonly owner: string; readonly name: string };
-  readonly environment?: string | undefined;
+interface Asked {
+  readonly sessionToken: string;
+  readonly maybePipeline: Option.Option<NamedPipeline>;
 }
+
+const askPerson = (ctx: ActionCtx, { sessionToken, maybePipeline }: Asked): Promise<Infer<typeof personAnswer>> =>
+  ctx.runMutation(internal.provision.personCaller, { sessionToken, ...optionalField("pipeline", maybePipeline) });
 
 /**
  * Resolves who asks from the session token alone: a deploy job's pipeline session, or the session of the person who owns
  * the organization the named repository is registered to. A pipeline's token opens no person's session and the other way
  * round, and which one it is decides every later check.
  */
-async function resolveCaller(ctx: ActionCtx, input: { readonly sessionToken: string; readonly pipeline?: NamedPipeline | undefined }): Promise<ResolvedCaller> {
-  const pipeline = await ctx.runQuery(internal.pipelineSessions.pipeline, { sessionToken: input.sessionToken });
-  if (pipeline !== null) {
-    if (input.pipeline !== undefined) return { status: "refused", reason: "a deploy job provisions for its own pipeline and names none" };
-    return { status: "allowed", caller: pipelineProvisionCaller(pipeline) };
+async function resolveCaller(ctx: ActionCtx, asked: Asked): Promise<ResolvedCaller> {
+  const maybeJob = Option.fromNullOr(await ctx.runQuery(internal.pipelineSessions.pipeline, { sessionToken: asked.sessionToken }));
+  if (Option.isSome(maybeJob)) {
+    if (Option.isSome(asked.maybePipeline)) return refused("a deploy job provisions for its own pipeline and names none");
+    return { status: "allowed", caller: pipelineProvisionCaller(maybeJob.value) };
   }
-  const person = await ctx.runMutation(internal.provision.personCaller, {
-    sessionToken: input.sessionToken,
-    ...(input.pipeline === undefined ? {} : { pipeline: input.pipeline }),
-  });
+  const person = await askPerson(ctx, asked);
   if (person.status === "refused") return person;
   return { status: "allowed", caller: personProvisionCaller({ ...person, maybeEnvironment: Option.fromUndefinedOr(person.environment) }) };
+}
+
+/** Whether the person who asked may still act for the organization, and for the repository, that was resolved for them. */
+async function personStillMay(ctx: ActionCtx, asked: Asked, caller: ProvisionCaller): Promise<Option.Option<string>> {
+  const current = await askPerson(ctx, asked);
+  if (current.status === "refused") return Option.some(current.reason);
+  const isSame = current.organizationId === caller.organizationId && current.codeRepositoryId === caller.codeRepositoryId;
+  return isSame ? Option.none() : Option.some("The organization is unavailable to this account.");
 }
 
 /**
  * Resolves who asks, then the organization's implementation of `kind`, and calls its component's standard call.
  */
-export async function provisionInstance(ctx: ActionCtx, input: {
-  readonly sessionToken: string;
-  readonly kind: string;
-  readonly instance: unknown;
-  readonly pipeline?: NamedPipeline | undefined;
-}): Promise<ProvisionResult> {
+export async function provisionInstance(ctx: ActionCtx, input: Asked & { readonly kind: string; readonly instance: unknown }): Promise<ProvisionResult> {
+  const { kind, instance } = input;
   const resolved = await resolveCaller(ctx, input);
-  if (resolved.status === "refused") return refused(resolved.reason);
+  if (resolved.status === "refused") return resolved;
   const { caller } = resolved;
-  const resourceKind = resourceKindNamed(input.kind);
-  if (resourceKind === undefined) {
-    return refused(`"${input.kind}" is not a resource kind Jive knows; it knows ${RESOURCE_KINDS.map(({ kind }) => kind).join(", ")}`);
-  }
+  const maybeKind = provisionableKind(kind);
+  if (Option.isNone(maybeKind)) return refused(`"${kind}" is not a resource kind Jive knows; it knows ${RESOURCE_KINDS.map((known) => known.kind).join(", ")}`);
+  const resourceKind = maybeKind.value;
   const { actor } = caller;
   if (ProvisionActor.$is("Pipeline")(actor) && resourceKind.requiresProtectedRef && !actor.job.refProtected) {
     return refused(`the job runs on ${actor.job.ref}, an unprotected branch or tag; protect it on GitHub to let it provision`);
   }
-  const configured = await ctx.runQuery(internal.provision.configuredImplementation, { organizationId: caller.organizationId, kind: input.kind });
-  if (configured.implementation === null) {
-    return refused(`the organization ${configured.organizationName} has no implementation configured for ${input.kind}`);
+  const configured = await ctx.runQuery(internal.provision.configuredImplementation, { organizationId: caller.organizationId, kind });
+  const { organizationName } = configured;
+  const maybeConfigured = Option.fromNullOr(configured.implementation);
+  if (Option.isNone(maybeConfigured)) return refused(`the organization ${organizationName} has no implementation configured for ${kind}`);
+  const maybeImplementation = installedImplementation(resourceKind, maybeConfigured.value);
+  if (Option.isNone(maybeImplementation)) {
+    return refused(`the organization ${organizationName} configured ${maybeConfigured.value} for ${kind}, which this server has not installed`);
   }
-  const implementation = resourceKind.implementations.find(({ packageName }) => packageName === configured.implementation);
-  if (implementation === undefined) {
-    return refused(`the organization ${configured.organizationName} configured ${configured.implementation} for ${input.kind}, which this server has not installed`);
-  }
-  const result = await implementation.ensureInstance(ctx, { instance: input.instance, caller, organizationName: configured.organizationName });
+  const result = await maybeImplementation.value.ensureInstance(ctx, { instance, caller, organizationName });
   // External providers can yield while the session or membership is revoked. Never return their credentials then.
-  if (ProvisionActor.$is("Person")(caller.actor)) {
-    const current = await ctx.runMutation(internal.provision.personCaller, {
-      sessionToken: input.sessionToken,
-      ...(input.pipeline === undefined ? {} : { pipeline: input.pipeline }),
-    });
-    if (current.status === "refused") return refused(current.reason);
-    if (current.organizationId !== caller.organizationId || current.codeRepositoryId !== caller.codeRepositoryId) {
-      return refused("The organization is unavailable to this account.");
-    }
-  }
-  const asker = ProvisionActor.$match(caller.actor, { Pipeline: () => "its deploy job", Person: () => "the organization's owner" });
+  const maybeRevoked = ProvisionActor.$is("Person")(actor) ? await personStillMay(ctx, input, caller) : Option.none();
+  if (Option.isSome(maybeRevoked)) return refused(maybeRevoked.value);
+  const asker = ProvisionActor.$match(actor, { Pipeline: () => "its deploy job", Person: () => "the organization's owner" });
   const environment = Option.getOrElse(caller.maybeEnvironment, () => "no environment");
-  console.log(`provision ${input.kind} ${JSON.stringify(input.instance)} for ${caller.repository.owner}/${caller.repository.name} (${environment}), asked by ${asker}: ${result.status}`);
+  console.log(`provision ${kind} ${JSON.stringify(instance)} for ${caller.repository.owner}/${caller.repository.name} (${environment}), asked by ${asker}: ${result.status}`);
   return result;
 }
 
@@ -112,60 +122,55 @@ export async function provisionInstance(ctx: ActionCtx, input: {
  */
 export const personCaller = internalMutation({
   args: { sessionToken: v.string(), pipeline: v.optional(namedPipeline) },
-  returns: v.union(
-    v.object({
-      status: v.literal("allowed"),
-      accountId: v.id("accounts"),
-      organizationId: v.id("organizations"),
-      codeRepositoryId: v.id("codeRepositories"),
-      repository: v.object({ owner: v.string(), name: v.string() }),
-      environment: v.optional(v.string()),
-    }),
-    v.object({ status: v.literal("refused"), reason: v.string() }),
-  ),
-  handler: async (ctx, { sessionToken, pipeline }) => {
-    const denied = (reason: string) => ({ status: "refused" as const, reason });
-    const session = await resolveAndExtendSession(ctx.db, sessionToken);
-    if (session === null) return denied("the session token opens no live session; sign in with `jive login`, or a deploy job with `jive login --cicd`");
-    if (pipeline === undefined) return denied("a person names the pipeline they provision for: its repository, and its GitHub Actions environment when the kind needs one");
+  returns: personAnswer,
+  handler: async (ctx, { sessionToken, ...named }) => {
+    const maybeSession = await extendedSession(ctx.db, sessionToken);
+    if (Option.isNone(maybeSession)) return refused("the session token opens no live session; sign in with `jive login`, or a deploy job with `jive login --cicd`");
+    const { accountId } = maybeSession.value;
+    const maybePipeline = Option.fromUndefinedOr(named.pipeline);
+    if (Option.isNone(maybePipeline)) return refused("a person names the pipeline they provision for: its repository, and its GitHub Actions environment when the kind needs one");
+    const pipeline = maybePipeline.value;
     const { owner, name } = pipeline.repository;
-    if (pipeline.environment !== undefined && !ENVIRONMENT_NAME.test(pipeline.environment)) {
-      return denied("a GitHub Actions environment is named with 1 to 255 letters, digits, dots, underscores and hyphens");
+    if (Option.exists(Option.fromUndefinedOr(pipeline.environment), (environment) => !ENVIRONMENT_NAME.test(environment))) {
+      return refused("a GitHub Actions environment is named with 1 to 255 letters, digits, dots, underscores and hyphens");
     }
-    const found = await ownedRepositoryNamed(ctx.db, { accountId: session.accountId, owner, name });
+    const found = await ownedRepositoryNamed(ctx.db, { accountId, owner, name });
     switch (found.status) {
       // One answer, so it doesn't say whether another account's organization has that repository.
       case "ownsNone":
       case "notOwned":
-        return denied(`${owner}/${name} is not a code repository registered to an organization this account owns`);
+        return refused(`${owner}/${name} is not a code repository registered to an organization this account owns`);
       case "ambiguous":
-        return denied(`several registered code repositories are named ${owner}/${name}, so Jive picks none`);
+        return refused(`several registered code repositories are named ${owner}/${name}, so Jive picks none`);
       case "found":
         return {
           status: "allowed" as const,
-          accountId: session.accountId,
+          accountId,
           organizationId: found.organization._id,
           codeRepositoryId: found.repository._id,
           repository: { owner: found.repository.owner, name: found.repository.name },
-          ...(pipeline.environment === undefined ? {} : { environment: pipeline.environment }),
+          ...Struct.pick(pipeline, ["environment"]),
         };
     }
   },
 });
+
+/** `provisionInstance` reads an organization with none configured as null. */
+const encodeConfigured = Schema.encodeSync(Schema.Struct({ organizationName: Schema.String, implementation: Schema.OptionFromNullOr(Schema.String) }));
 
 /** The organization's name and its configured implementation of `kind`, or null for none. */
 export const configuredImplementation = internalQuery({
   args: { organizationId: v.id("organizations"), kind: v.string() },
   returns: v.object({ organizationName: v.string(), implementation: v.union(v.null(), v.string()) }),
   handler: async (ctx, { organizationId, kind }) => {
-    const organization = await ctx.db.get(organizationId);
-    const configured = await ctx.db
+    const maybeOrganization = Option.fromNullOr(await ctx.db.get(organizationId));
+    const maybeConfigured = Option.fromNullOr(await ctx.db
       .query("resourceImplementations")
       .withIndex("by_organization_and_kind", (q) => q.eq("organizationId", organizationId).eq("kind", kind))
-      .unique();
-    return {
-      organizationName: organization !== null ? organization.name : organizationId,
-      implementation: configured !== null ? configured.implementation : null,
-    };
+      .unique());
+    return encodeConfigured({
+      organizationName: Option.match(maybeOrganization, { onNone: () => organizationId, onSome: ({ name }) => name }),
+      implementation: Option.map(maybeConfigured, ({ implementation }) => implementation),
+    });
   },
 });

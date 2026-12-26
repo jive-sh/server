@@ -1,11 +1,12 @@
-import { httpRouter, makeFunctionReference } from "convex/server";
-import { Schema } from "effect";
+import { httpRouter } from "convex/server";
+import { Array as Arr, Option, Schema, String as Str, Struct, pipe } from "effect";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { api, components, internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
-import { CALLBACK_PATH } from "./model/connectorOAuth";
+import { CALLBACK_PATH, oauthCallbackOf } from "./model/connectorOAuth";
 import { relyingParty } from "./model/ceremony";
+import { optionalField } from "./model/optionalField";
 import { packageKindNamed, packageKinds } from "./packageIndex";
-import { callbackParameters } from "./model/beforeOption";
 
 /**
  * `POST /sign-in-requests` on the deployment's site URL: how `jive-daemon` opens a sign-in request for its machine
@@ -21,16 +22,17 @@ const OpenForMachineBody = Schema.Struct({
   jiveVersion: Schema.optionalKey(Schema.String),
   callers: Schema.Array(Schema.Struct({ programs: Schema.Array(Schema.String), executableNames: Schema.optionalKey(Schema.Array(Schema.String)) })),
 });
-const decodeBody = Schema.decodeUnknownOption(OpenForMachineBody);
+const decodeBody = Schema.decodeUnknownOption(Schema.fromJsonString(OpenForMachineBody));
+
+/** What a header names, trimmed and cut to 64 characters; none when it is absent or blank. */
+const addressIn = (maybeText: Option.Option<string>): Option.Option<string> =>
+  pipe(maybeText, Option.map(Str.trim), Option.filter(Str.isNonEmpty), Option.map(Str.slice(0, 64)));
 
 /** The client's address: the first `x-forwarded-for` entry Convex's edge adds, or none. */
-export function clientAddressOf(headers: Headers): string | undefined {
-  const forwarded = headers.get("x-forwarded-for");
-  const first = forwarded === null ? "" : forwarded.split(",")[0]!.trim();
-  if (first !== "") return first.slice(0, 64);
-  const real = headers.get("x-real-ip");
-  return real === null || real.trim() === "" ? undefined : real.trim().slice(0, 64);
-}
+export const addressOfClient = (headers: Headers): Option.Option<string> => {
+  const maybeForwarded = Option.map(Option.fromNullOr(headers.get("x-forwarded-for")), (forwarded) => Arr.headNonEmpty(Str.split(forwarded, ",")));
+  return Option.orElse(addressIn(maybeForwarded), () => addressIn(Option.fromNullOr(headers.get("x-real-ip"))));
+};
 
 const CheckInBody = Schema.Struct({
   sessionToken: Schema.String,
@@ -48,7 +50,7 @@ const CheckInBody = Schema.Struct({
     })),
   })),
 });
-const decodeCheckIn = Schema.decodeUnknownOption(CheckInBody);
+const decodeCheckIn = Schema.decodeUnknownOption(Schema.fromJsonString(CheckInBody));
 
 const ComputerCheckInBody = Schema.Struct({
   sessionToken: Schema.String,
@@ -56,7 +58,7 @@ const ComputerCheckInBody = Schema.Struct({
   signedAt: Schema.Number,
   signature: Schema.String,
 });
-const decodeComputerCheckIn = Schema.decodeUnknownOption(ComputerCheckInBody);
+const decodeComputerCheckIn = Schema.decodeUnknownOption(Schema.fromJsonString(ComputerCheckInBody));
 
 /** Only the website's pages call `/device-check-in` from a browser; the app and `jive-daemon` are not browsers. */
 const websiteHeaders = async (): Promise<Record<string, string>> => ({
@@ -65,6 +67,9 @@ const websiteHeaders = async (): Promise<Record<string, string>> => ({
   "access-control-allow-headers": "content-type",
   vary: "origin",
 });
+
+/** A status alone, with no body: a 204 may not carry one, not even an empty text. */
+const emptyResponse = (status: number, headers: Record<string, string> = {}): Response => HttpServerResponse.toWeb(HttpServerResponse.empty({ status, headers }));
 
 /**
  * `POST /connectors/compute/digitalocean/worker-report`: where each DigitalOcean worker's droplet posts its result
@@ -82,7 +87,9 @@ const WorkerReportBody = Schema.Struct({
   timedOut: Schema.Boolean,
   outputBase64: Schema.String,
 });
-const decodeWorkerReport = Schema.decodeUnknownOption(WorkerReportBody);
+const decodeWorkerReport = Schema.decodeUnknownOption(Schema.fromJsonString(WorkerReportBody));
+/** The component's answer, whose type its generated API leaves out. */
+const decodeReportAnswer = Schema.decodeUnknownSync(Schema.Struct({ status: Schema.String }));
 
 const http = httpRouter();
 
@@ -91,12 +98,11 @@ http.route({
   method: "POST",
   handler: httpAction(async (ctx, request) => {
     const text = await request.text();
-    if (new TextEncoder().encode(text).length > WORKER_REPORT_MAX_BYTES) return new Response(null, { status: 413 });
-    const json: unknown = (() => { try { return JSON.parse(text); } catch { return null; } })();
-    const body = decodeWorkerReport(json);
-    if (body._tag === "None") return new Response(null, { status: 400 });
-    const taken = await ctx.runAction(components.computeDigitalOcean.reports.report, { ...body.value });
-    return new Response(null, { status: taken.status === "accepted" ? 204 : 403 });
+    if (new TextEncoder().encode(text).length > WORKER_REPORT_MAX_BYTES) return emptyResponse(413);
+    const maybeReport = decodeWorkerReport(text);
+    if (Option.isNone(maybeReport)) return emptyResponse(400);
+    const taken = decodeReportAnswer(await ctx.runAction(components.computeDigitalOcean.reports.report, { ...maybeReport.value }));
+    return emptyResponse(taken.status === "accepted" ? 204 : 403);
   }),
 });
 
@@ -106,15 +112,15 @@ http.route({
  * one, 403 when the token doesn't check.
  */
 const BillingStatusBody = Schema.Struct({ token: Schema.String.check(Schema.isMaxLength(4096)) });
-const decodeBillingStatus = Schema.decodeUnknownOption(BillingStatusBody);
+const decodeBillingStatus = Schema.decodeUnknownOption(Schema.fromJsonString(BillingStatusBody));
 http.route({
   path: "/billing-status",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    const body = decodeBillingStatus(await request.json().catch(() => null));
-    if (body._tag === "None") return new Response(null, { status: 400 });
-    const outcome = await ctx.runAction(internal.billing.receiveStatus, body.value);
-    return new Response(null, { status: outcome === "refused" ? 403 : 204 });
+    const maybeReport = decodeBillingStatus(await request.text());
+    if (Option.isNone(maybeReport)) return emptyResponse(400);
+    const outcome = await ctx.runAction(internal.billing.receiveStatus, maybeReport.value);
+    return emptyResponse(outcome === "refused" ? 403 : 204);
   }),
 });
 
@@ -122,8 +128,9 @@ http.route({
   path: CALLBACK_PATH,
   method: "GET",
   handler: httpAction(async (ctx, request) => {
-    const parameters = callbackParameters(new URL(request.url));
-    const connected = parameters !== null && await ctx.runAction(internal.connectorSignIns.receiveOAuth, parameters);
+    const maybeCallback = oauthCallbackOf(new URL(request.url));
+    const connected = Option.isSome(maybeCallback)
+      && await ctx.runAction(internal.connectorSignIns.receiveOAuth, { state: maybeCallback.value.state, ...optionalField("code", maybeCallback.value.maybeCode) });
     const message = connected ? "Connection complete. Return to Jive." : "Connection could not be completed. Return to Jive.";
     return new Response(message, {
       status: connected ? 200 : 400,
@@ -137,14 +144,13 @@ http.route({
   method: "GET",
   handler: httpAction(async (ctx, request) => {
     const values = new URL(request.url).searchParams.getAll("kind");
-    const kind = values[0] === undefined ? undefined : packageKindNamed(values[0]);
+    const maybeKind = Option.flatMap(Arr.head(values), packageKindNamed);
     const headers = { "access-control-allow-origin": "*" };
-    if (values.length > 1 || (values.length === 1 && kind === undefined)) {
-      const allowed = [...packageKinds.slice(0, -1), "or " + packageKinds[packageKinds.length - 1]].join(", ");
+    if (values.length > 1 || (values.length === 1 && Option.isNone(maybeKind))) {
+      const allowed = packageKinds.map((kind, index) => (index === packageKinds.length - 1 ? "or " + kind : kind)).join(", ");
       return Response.json({ error: "kind must be " + allowed + "." }, { status: 400, headers });
     }
-    const packages = await ctx.runQuery(api.packageIndex.list, kind === undefined ? {} : { kind });
-    return Response.json(packages, { headers });
+    return Response.json(await ctx.runQuery(api.packageIndex.list, optionalField("kind", maybeKind)), { headers });
   }),
 });
 
@@ -156,9 +162,9 @@ http.route({
   path: "/.well-known/jwks.json",
   method: "GET",
   handler: httpAction(async (ctx) => {
-    const workerKeys = await ctx.runQuery(makeFunctionReference<"query">("organizations:workerPublicKeys"), {});
-    const accessTokenKey = await ctx.runQuery(components.accountKeys.accessTokenSigningKey.active, {});
-    const keys = accessTokenKey === null ? workerKeys : [...workerKeys, accessTokenKey.publicKey];
+    const workerKeys = await ctx.runQuery(internal.organizations.workerPublicKeys, {});
+    const maybeAccessTokenKey = Option.fromNullOr(await ctx.runQuery(components.accountKeys.accessTokenSigningKey.active, {}));
+    const keys = [...workerKeys, ...Option.toArray(Option.map(maybeAccessTokenKey, ({ publicKey }) => publicKey))];
     return Response.json({ keys }, { headers: { "cache-control": "no-store" } });
   }),
 });
@@ -169,10 +175,9 @@ http.route({
   method: "POST",
   handler: httpAction(async (ctx, request) => {
     const headers = await websiteHeaders();
-    const maybeBody = decodeCheckIn(await request.json().catch(() => null));
-    if (maybeBody._tag === "None") return Response.json({ status: "refused", reason: "that is not a check-in of this server's shape" }, { status: 400, headers });
-    const ipAddress = clientAddressOf(request.headers);
-    const outcome = await ctx.runAction(internal.linkedDevices.checkInWithSecret, { ...maybeBody.value, ...(ipAddress === undefined ? {} : { ipAddress }) });
+    const maybeBody = decodeCheckIn(await request.text());
+    if (Option.isNone(maybeBody)) return Response.json({ status: "refused", reason: "that is not a check-in of this server's shape" }, { status: 400, headers });
+    const outcome = await ctx.runAction(internal.linkedDevices.checkInWithSecret, { ...maybeBody.value, ...optionalField("ipAddress", addressOfClient(request.headers)) });
     return Response.json(outcome, { status: outcome.status === "recorded" ? 200 : 403, headers });
   }),
 });
@@ -180,7 +185,7 @@ http.route({
 http.route({
   path: "/device-check-in",
   method: "OPTIONS",
-  handler: httpAction(async () => new Response(null, { status: 204, headers: await websiteHeaders() })),
+  handler: httpAction(async () => emptyResponse(204, await websiteHeaders())),
 });
 
 /** `POST /computer-check-in`: `jive-daemon` says which computer its session is on, signed with the machine's key. */
@@ -188,10 +193,9 @@ http.route({
   path: "/computer-check-in",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    const maybeBody = decodeComputerCheckIn(await request.json().catch(() => null));
-    if (maybeBody._tag === "None") return Response.json({ status: "refused", reason: "that is not a check-in of this server's shape; upgrade jive" }, { status: 400 });
-    const ipAddress = clientAddressOf(request.headers);
-    const outcome = await ctx.runAction(internal.linkedDevices.checkInWithKey, { ...maybeBody.value, ...(ipAddress === undefined ? {} : { ipAddress }) });
+    const maybeBody = decodeComputerCheckIn(await request.text());
+    if (Option.isNone(maybeBody)) return Response.json({ status: "refused", reason: "that is not a check-in of this server's shape; upgrade jive" }, { status: 400 });
+    const outcome = await ctx.runAction(internal.linkedDevices.checkInWithKey, { ...maybeBody.value, ...optionalField("ipAddress", addressOfClient(request.headers)) });
     return Response.json(outcome, { status: outcome.status === "recorded" ? 200 : 403 });
   }),
 });
@@ -200,18 +204,13 @@ http.route({
   path: "/sign-in-requests",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    const maybeBody = decodeBody(await request.json().catch(() => null));
-    if (maybeBody._tag === "None") return Response.json({ status: "refused", reason: "that is not a sign-in request of this server's shape; upgrade jive" }, { status: 400 });
+    const maybeBody = decodeBody(await request.text());
+    if (Option.isNone(maybeBody)) return Response.json({ status: "refused", reason: "that is not a sign-in request of this server's shape; upgrade jive" }, { status: 400 });
     const body = maybeBody.value;
-    const ipAddress = clientAddressOf(request.headers);
     const outcome = await ctx.runAction(internal.signInRequests.openForMachine, {
-      ...(body.previousSessionToken === undefined ? {} : { previousSessionToken: body.previousSessionToken }),
-      machine: body.machine,
-      signedAt: body.signedAt,
-      signature: body.signature,
-      ...(body.jiveVersion === undefined ? {} : { jiveVersion: body.jiveVersion }),
-      callers: body.callers.map(({ executableNames }) => ({ programs: [], executableNames: [...executableNames ?? []] })),
-      ...(ipAddress === undefined ? {} : { ipAddress }),
+      ...Struct.omit(body, ["callers"]),
+      callers: body.callers.map((caller) => ({ programs: [], executableNames: Option.match(Option.fromUndefinedOr(caller.executableNames), { onNone: () => [], onSome: (names) => [...names] }) })),
+      ...optionalField("ipAddress", addressOfClient(request.headers)),
     });
     return Response.json(outcome, { status: outcome.status === "opened" ? 200 : 403 });
   }),
