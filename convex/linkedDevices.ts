@@ -1,20 +1,23 @@
 import { executableCaller } from "./model/signInCallers";
 import { ConvexError, v, type Infer } from "convex/values";
+import { Array as Arr, Option, Schema, Struct, pipe } from "effect";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
-import { registerApproval } from "./model/approvalDevices";
-import { EVENTS_KEPT_MS } from "./model/deviceEvents";
-import { ACTIVE_WITHIN_MS, insertDevice, isRecognisable, forgetDevice, joinDevices, liveSessionsOf, signOutDevice, turnOffApproval } from "./model/linkedDevices";
+import { placeOfAddress } from "./model/ipLocation";
+import { isHeldByAnother, registerApproval, registrationWithToken } from "./model/approvalDevices";
+import { EVENTS_KEPT_MS, eventsOf } from "./model/deviceEvents";
+import { documentOf } from "./model/documents";
+import { ACTIVE_WITHIN_MS, changeNickname, computerWithKey, deviceHoldingSecret, insertDevice, isRecognisable, isSessionAdmin, forgetDevice, joinDevices, lastUseOf, liveSessionsOf, shownNameOf, signOutDevice, signedOutSince, turnOffApproval } from "./model/linkedDevices";
 import { challengeFor, authorize } from "./keychain";
-import { NO_LINKED_DEVICE, UPDATE_FOR_SESSIONS, requireSessionAdmin } from "./model/sessionAdmins";
+import { NO_LINKED_DEVICE, UPDATE_FOR_SESSIONS, deviceOfSession, requireSessionAdmin } from "./model/sessionAdmins";
 import { OPEN_SIGNATURE_WINDOW_MS, checkInMessage, verifyMachineSignature } from "./model/machineKeys";
-import { nicknameOf } from "./model/machines";
+import { typedNickname } from "./model/machines";
 import { machineKeyNameOf } from "./model/naming";
-import { NOT_SIGNED_IN, extendLiveSession } from "./model/sessions";
+import { optionalField } from "./model/optionalField";
+import { NOT_SIGNED_IN, extendLiveSession, extendedSession, isOnDevice, isRevoked, liveSession, newestPasskeyProviderReport, notSignedIn } from "./model/sessions";
 import { sha256Hex } from "./model/tokens";
 import { coarseLocation, deviceEventKind, deviceEventOutcome, deviceKind, runningVersion } from "./schema";
-import { coarseLocationOf, deviceWithKey, deviceWithSecret, eventsOf, isHeldByAnother, lastActiveOf, latestPasskeyProviderReport, nameOf, resolveAndExtendSession, resolveSession, sessionDevice, signedOutSince } from "./model/beforeOption";
 
 /**
  * The devices signed in to the account (Alex, 2026-11-30: "there can be some indicator as to what the active devices are
@@ -26,7 +29,7 @@ import { coarseLocationOf, deviceWithKey, deviceWithSecret, eventsOf, isHeldByAn
  * check-in says lets anyone in or makes a device trusted. Each valid check-in renews its live session.
  */
 
-const NO_SUCH_DEVICE = "That device is not one of this account's devices.";
+const noSuchDevice = () => new ConvexError("That device is not one of this account's devices.");
 const NOT_A_COMPUTER = "Only a computer that has proved its key can be trusted.";
 
 const deviceShown = v.object({
@@ -56,67 +59,67 @@ const deviceShown = v.object({
   passkeyProviderUpdatedAt: v.optional(v.number()),
 });
 
+/** The device as the caller's list shows it; none for one that has left the list. */
+async function showDevice(db: DatabaseReader, device: Doc<"linkedDevices">, caller: Doc<"sessions">) {
+  const live = await liveSessionsOf(db, device._id);
+  const signedIn = live.length > 0;
+  // One nothing can recognise again will never sign in again: it leaves the list with its session.
+  if (!signedIn && !isSessionAdmin(device) && !isRecognisable(device)) return Option.none();
+  const thisDevice = isOnDevice(caller, device._id);
+  const maybeStartedAt = thisDevice ? Option.some(caller.createdAt) : signedIn ? Option.some(Math.max(...live.map(({ createdAt }) => createdAt))) : Option.none();
+  const maybeActiveAt = await lastUseOf(db, device);
+  const maybePublicKey = Option.fromUndefinedOr(device.publicKey);
+  const maybeKeyName = Option.isNone(maybePublicKey) ? Option.none() : Option.some(await machineKeyNameOf(maybePublicKey.value));
+  return Option.some({
+    // One never used comes last among the others.
+    lastActiveAt: Option.getOrElse(maybeActiveAt, () => 0),
+    shown: {
+      deviceId: device._id,
+      ...optionalField("name", shownNameOf(device)),
+      ...Struct.pick(device, ["osName", "phoneLinkedAt"]),
+      ...Option.match(maybeKeyName, { onNone: () => ({}), onSome: (keyName) => ({ keyName, trusted: device.trusted }) }),
+      kind: device.kind,
+      thisDevice,
+      signedIn,
+      activeNow: signedIn && Option.exists(maybeActiveAt, (at) => at > Date.now() - ACTIVE_WITHIN_MS),
+      ...optionalField("lastActiveAt", maybeActiveAt),
+      ...optionalField("signedInAt", Option.fromUndefinedOr(device.lastSignedInAt)),
+      ...optionalField("ipAddress", Option.fromUndefinedOr(device.lastIpAddress)),
+      ...optionalField("location", Option.fromUndefinedOr(device.lastLocation)),
+      sessionAdmin: isSessionAdmin(device),
+      ...optionalField("sessionStartedAt", maybeStartedAt),
+      ...Option.match(newestPasskeyProviderReport(live), {
+        onNone: () => ({}),
+        onSome: ({ enabled, maybeUpdatedAt }) => ({ passkeyProviderEnabled: enabled, ...optionalField("passkeyProviderUpdatedAt", maybeUpdatedAt) }),
+      }),
+    },
+  });
+}
+
 /** The account's devices, the caller's own first, then the last active. A query, so asking does not extend the session. */
 export const list = query({
   args: { sessionToken: v.string() },
   returns: v.object({ activeWithinMs: v.number(), devices: v.array(deviceShown) }),
   handler: async (ctx, { sessionToken }) => {
-    const session = await resolveSession(ctx.db, sessionToken);
-    if (session === null) throw new ConvexError(NOT_SIGNED_IN);
+    const session = Option.getOrThrowWith(await liveSession(ctx.db, sessionToken), notSignedIn);
     const devices = await ctx.db.query("linkedDevices").withIndex("by_account", (q) => q.eq("accountId", session.accountId)).collect();
-    const now = Date.now();
-    const shown = await Promise.all(devices.map(async (device) => {
-      const live = await liveSessionsOf(ctx.db, device._id);
-      const signedIn = live.length > 0;
-      const sessionStartedAt = device._id === session.deviceId ? session.createdAt
-        : live.reduce<number | undefined>((latest, entry) => Math.max(latest ?? 0, entry.createdAt), undefined);
-      // One nothing can recognise again will never sign in again: it leaves the list with its session.
-      if (!signedIn && device.sessionAdmin !== true && !isRecognisable(device)) return undefined;
-      const lastActiveAt = await lastActiveOf(ctx.db, device);
-      const name = nameOf(device);
-      const passkeyProvider = latestPasskeyProviderReport(live);
-      return {
-        deviceId: device._id as string,
-        ...(name === undefined ? {} : { name }),
-        ...(device.osName === undefined ? {} : { osName: device.osName }),
-        ...(device.publicKey === undefined ? {} : { keyName: await machineKeyNameOf(device.publicKey), trusted: device.trusted }),
-        kind: device.kind,
-        thisDevice: device._id === session.deviceId,
-        signedIn,
-        activeNow: signedIn && lastActiveAt !== undefined && lastActiveAt > now - ACTIVE_WITHIN_MS,
-        ...(lastActiveAt === undefined ? {} : { lastActiveAt }),
-        ...(device.lastSignedInAt === undefined ? {} : { signedInAt: device.lastSignedInAt }),
-        ...(device.phoneLinkedAt === undefined ? {} : { phoneLinkedAt: device.phoneLinkedAt }),
-        ...(device.lastIpAddress === undefined ? {} : { ipAddress: device.lastIpAddress }),
-        ...(device.lastLocation === undefined ? {} : { location: device.lastLocation }),
-        sessionAdmin: device.sessionAdmin === true,
-        ...(sessionStartedAt === undefined ? {} : { sessionStartedAt }),
-        ...(passkeyProvider === undefined ? {} : {
-          passkeyProviderEnabled: passkeyProvider.enabled,
-          ...(passkeyProvider.updatedAt === undefined ? {} : { passkeyProviderUpdatedAt: passkeyProvider.updatedAt }),
-        }),
-      };
-    }));
+    const listed = Arr.getSomes(await Promise.all(devices.map((device) => showDevice(ctx.db, device, session))));
     return {
       activeWithinMs: ACTIVE_WITHIN_MS,
-      devices: shown.filter((device) => device !== undefined)
-        .sort((a, b) => Number(b.thisDevice) - Number(a.thisDevice) || (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0)),
+      devices: listed.sort((a, b) => Number(b.shown.thisDevice) - Number(a.shown.thisDevice) || b.lastActiveAt - a.lastActiveAt).map(({ shown }) => shown),
     };
   },
 });
 
 /** The account's device `deviceId` names; refuses one of another account. */
 async function deviceOf(db: DatabaseReader, input: { readonly accountId: Id<"accounts">; readonly deviceId: string }): Promise<Doc<"linkedDevices">> {
-  const id = db.normalizeId("linkedDevices", input.deviceId);
-  const device = id === null ? null : await db.get(id);
-  if (device === null || device.accountId !== input.accountId) throw new ConvexError(NO_SUCH_DEVICE);
-  return device;
+  const maybeDevice = await documentOf(db, Option.fromNullOr(db.normalizeId("linkedDevices", input.deviceId)));
+  return Option.getOrThrowWith(Option.filter(maybeDevice, (device) => device.accountId === input.accountId), noSuchDevice);
 }
 
 /** `deviceOf` for a call that changes it, after extending the session. */
 async function ownDevice(db: DatabaseWriter, input: { readonly sessionToken: string; readonly deviceId: string }): Promise<Doc<"linkedDevices">> {
-  const session = await resolveAndExtendSession(db, input.sessionToken);
-  if (session === null) throw new ConvexError(NOT_SIGNED_IN);
+  const session = Option.getOrThrowWith(await extendedSession(db, input.sessionToken), notSignedIn);
   return await deviceOf(db, { accountId: session.accountId, deviceId: input.deviceId });
 }
 
@@ -138,24 +141,18 @@ export const history = query({
     approvedBy: v.optional(v.object({ deviceId: v.string(), name: v.optional(v.string()) })),
   })),
   handler: async (ctx, { sessionToken, deviceId }) => {
-    const session = await resolveSession(ctx.db, sessionToken);
-    if (session === null) throw new ConvexError(NOT_SIGNED_IN);
-    const device = await deviceOf(ctx.db, { accountId: session.accountId, deviceId });
+    const { accountId } = Option.getOrThrowWith(await liveSession(ctx.db, sessionToken), notSignedIn);
+    const device = await deviceOf(ctx.db, { accountId, deviceId });
     const outcomes = ["signedIn", "approved", "refused", "pending", "expired"] as const;
-    const each = await Promise.all(outcomes.map((outcome) => eventsOf(ctx.db, { accountId: session.accountId, deviceId: device._id, outcome }).take(HISTORY_SHOWN)));
+    const each = await Promise.all(outcomes.map((outcome) => eventsOf(ctx.db, { accountId, maybeDeviceId: Option.some(device._id), outcome }).take(HISTORY_SHOWN)));
     const events = each.flat().filter(({ at }) => at > Date.now() - EVENTS_KEPT_MS).sort((a, b) => b.at - a.at);
     return await Promise.all(events.map(async (event) => {
-      const decider = event.decidedBySessionId === undefined ? null : await ctx.db.get(event.decidedBySessionId);
-      const deciding = decider?.deviceId === undefined ? null : await ctx.db.get(decider.deviceId);
-      const name = deciding === null ? undefined : nameOf(deciding);
+      const maybeDecider = await documentOf(ctx.db, Option.fromUndefinedOr(event.decidedBySessionId));
+      const maybeDeciding = await documentOf(ctx.db, Option.flatMapNullishOr(maybeDecider, (decider) => decider.deviceId));
       return {
-        at: event.at,
-        event: event.event,
-        outcome: event.outcome,
-        ...(event.ipAddress === undefined ? {} : { ipAddress: event.ipAddress }),
-        ...(event.location === undefined ? {} : { location: event.location }),
-        ...(event.callers === undefined ? {} : { programs: event.callers.map(caller => executableCaller(caller).programs) }),
-        ...(deciding === null ? {} : { approvedBy: { deviceId: deciding._id as string, ...(name === undefined ? {} : { name }) } }),
+        ...Struct.pick(event, ["at", "event", "outcome", "ipAddress", "location"]),
+        ...optionalField("programs", Option.map(Option.fromUndefinedOr(event.callers), (callers) => callers.map((caller) => executableCaller(caller).programs))),
+        ...optionalField("approvedBy", Option.map(maybeDeciding, (deciding) => ({ deviceId: deciding._id, ...optionalField("name", shownNameOf(deciding)) }))),
       };
     }));
   },
@@ -167,25 +164,17 @@ export const rename = mutation({
   returns: v.null(),
   handler: async (ctx, { sessionToken, deviceId, name }) => {
     const device = await ownDevice(ctx.db, { sessionToken, deviceId });
-    await renameDevice(ctx.db, { device, nickname: name });
-    return null;
+    await changeNickname(ctx.db, device, typedNickname(name));
   },
 });
 
-async function renameDevice(db: DatabaseWriter, input: { readonly device: Doc<"linkedDevices">; readonly nickname: string }): Promise<void> {
-  const nickname = nicknameOf({ typed: input.nickname, fallback: "" });
-  await db.patch(input.device._id, { nickname: nickname === "" ? undefined : nickname });
-}
-
-/** A caller can manage itself. Managing another device first requires the role on the caller's device. */
-async function managedDevice(db: DatabaseWriter, input: { sessionToken: string; deviceId: string; requireOther?: boolean }): Promise<Doc<"linkedDevices">> {
-  const session = await resolveSession(db, input.sessionToken);
-  if (session === null) throw new ConvexError(NOT_SIGNED_IN);
-  const self = session.deviceId === input.deviceId;
-  if (input.requireOther && self) throw new ConvexError("Sign out of this device to end its own session.");
-  if (!self) await requireSessionAdmin(db, session);
-  const device = await deviceOf(db, { accountId: session.accountId, deviceId: input.deviceId });
-  if (!self) await extendLiveSession(db, session);
+/** The device a caller manages: its own, or another of the account's, which first requires the role on the caller's device. */
+async function managedDevice(db: DatabaseWriter, { sessionToken, deviceId }: { readonly sessionToken: string; readonly deviceId: string }) {
+  const session = Option.getOrThrowWith(await liveSession(db, sessionToken), notSignedIn);
+  const isSelf = Option.exists(Option.fromUndefinedOr(session.deviceId), (own) => own === deviceId);
+  if (!isSelf) await requireSessionAdmin(db, session);
+  const device = await deviceOf(db, { accountId: session.accountId, deviceId });
+  if (!isSelf) await extendLiveSession(db, session);
   return device;
 }
 
@@ -206,7 +195,6 @@ export const turnOffSessionAdmin = mutation({
     const device = await managedDevice(ctx.db, args);
     await turnOffApproval(ctx.db, device._id);
     await ctx.db.patch(device._id, { sessionAdmin: false });
-    return null;
   },
 });
 
@@ -214,9 +202,9 @@ export const forget = mutation({
   args: { sessionToken: v.string(), deviceId: v.string() },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const device = await managedDevice(ctx.db, { ...args, requireOther: true });
-    await forgetDevice(ctx.db, device);
-    return null;
+    const session = Option.getOrThrowWith(await liveSession(ctx.db, args.sessionToken), notSignedIn);
+    if (Option.exists(Option.fromUndefinedOr(session.deviceId), (own) => own === args.deviceId)) throw new ConvexError("Sign out of this device to end its own session.");
+    await forgetDevice(ctx.db, await managedDevice(ctx.db, args));
   },
 });
 
@@ -224,11 +212,9 @@ export const sessionAdminSubject = internalQuery({
   args: { sessionToken: v.string() },
   returns: v.id("linkedDevices"),
   handler: async (ctx, { sessionToken }) => {
-    const session = await resolveSession(ctx.db, sessionToken);
-    if (session === null) throw new ConvexError(NOT_SIGNED_IN);
-    const device = await sessionDevice(ctx.db, session);
-    if (device === null || !isRecognisable(device)) throw new ConvexError(NO_LINKED_DEVICE);
-    return device._id;
+    const session = Option.getOrThrowWith(await liveSession(ctx.db, sessionToken), notSignedIn);
+    const maybeDevice = Option.filter(await deviceOfSession(ctx.db, session), isRecognisable);
+    return Option.getOrThrowWith(maybeDevice, () => new ConvexError(NO_LINKED_DEVICE))._id;
   },
 });
 
@@ -236,37 +222,38 @@ export const sessionAdminChallenge = action({
   args: { sessionToken: v.string() },
   returns: v.object({ options: v.any() }),
   handler: async (ctx, { sessionToken }): Promise<{ options: unknown }> => {
-    const deviceId = await ctx.runQuery(internal.linkedDevices.sessionAdminSubject, { sessionToken });
-    return await challengeFor(ctx, { sessionToken, deviceId, purpose: "enableSessionAdmin" });
+    const deviceId: Id<"linkedDevices"> = await ctx.runQuery(internal.linkedDevices.sessionAdminSubject, { sessionToken });
+    return await challengeFor(ctx, { sessionToken, change: { purpose: "enableSessionAdmin", deviceId } });
   },
 });
 
 export const turnOnSessionAdmin = action({
   args: { sessionToken: v.string(), challenge: v.string(), response: v.any(), expoPushToken: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx, { sessionToken, challenge, response, expoPushToken }): Promise<null> => {
-    const deviceId = await ctx.runQuery(internal.linkedDevices.sessionAdminSubject, { sessionToken });
-    const { passkeyId } = await authorize(ctx, { sessionToken, deviceId, challenge, response, purpose: "enableSessionAdmin" });
-    return await ctx.runMutation(internal.linkedDevices.grantSessionAdmin, { sessionToken, deviceId, passkeyId, expoPushToken });
+  handler: async (ctx, { sessionToken, challenge, response, ...push }) => {
+    const deviceId: Id<"linkedDevices"> = await ctx.runQuery(internal.linkedDevices.sessionAdminSubject, { sessionToken });
+    const { passkeyId } = await authorize(ctx, { sessionToken, change: { purpose: "enableSessionAdmin", deviceId }, challenge, response });
+    await ctx.runMutation(internal.linkedDevices.grantSessionAdmin, { sessionToken, deviceId, passkeyId, ...push });
   },
 });
 
 export const grantSessionAdmin = internalMutation({
   args: { sessionToken: v.string(), deviceId: v.id("linkedDevices"), passkeyId: v.id("passkeys"), expoPushToken: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx, { sessionToken, deviceId, passkeyId, expoPushToken }) => {
-    const session = await resolveSession(ctx.db, sessionToken);
-    if (session === null) throw new ConvexError(NOT_SIGNED_IN);
-    const device = await sessionDevice(ctx.db, session);
-    const passkey = await ctx.db.get(passkeyId);
-    if (device?._id !== deviceId || !isRecognisable(device) || passkey?.accountId !== session.accountId) {
-      throw new ConvexError("This passkey prompt expired. Try again.");
+  handler: async (ctx, { sessionToken, deviceId, passkeyId, ...push }) => {
+    const session = Option.getOrThrowWith(await liveSession(ctx.db, sessionToken), notSignedIn);
+    const maybeDevice = Option.filter(await deviceOfSession(ctx.db, session), (device) => device._id === deviceId && isRecognisable(device));
+    const isPasskeyOfAccount = Option.exists(Option.fromNullOr(await ctx.db.get(passkeyId)), (passkey) => passkey.accountId === session.accountId);
+    if (Option.isNone(maybeDevice) || !isPasskeyOfAccount) throw new ConvexError("This passkey prompt expired. Try again.");
+    const maybeToken = Option.fromUndefinedOr(push.expoPushToken);
+    if (Option.isSome(maybeToken)) {
+      // A blank label registers the phone as "Phone".
+      const label = Option.getOrElse(shownNameOf(maybeDevice.value), () => "");
+      await registerApproval(ctx.db, { session, expoPushToken: maybeToken.value, label });
     }
-    if (expoPushToken !== undefined) await registerApproval(ctx.db, { session, expoPushToken, label: nameOf(device) ?? "" });
     await ctx.db.patch(deviceId, { sessionAdmin: true });
     await ctx.db.patch(passkeyId, { lastUsedAt: Date.now() });
     await extendLiveSession(ctx.db, session);
-    return null;
   },
 });
 
@@ -289,10 +276,8 @@ export const trust = mutation({
   returns: v.null(),
   handler: async (ctx, { sessionToken, deviceId, nickname }) => {
     const device = await ownDevice(ctx.db, { sessionToken, deviceId });
-    if (device.publicKey === undefined) throw new ConvexError(NOT_A_COMPUTER);
-    await renameDevice(ctx.db, { device, nickname });
-    await ctx.db.patch(device._id, { trusted: true });
-    return null;
+    if (Option.isNone(Option.fromUndefinedOr(device.publicKey))) throw new ConvexError(NOT_A_COMPUTER);
+    await changeNickname(ctx.db, { ...device, trusted: true }, typedNickname(nickname));
   },
 });
 
@@ -303,7 +288,6 @@ export const untrust = mutation({
   handler: async (ctx, { sessionToken, deviceId }) => {
     const device = await ownDevice(ctx.db, { sessionToken, deviceId });
     await ctx.db.patch(device._id, { trusted: false });
-    return null;
   },
 });
 
@@ -312,8 +296,9 @@ const identity = v.union(
   v.object({ kind: v.literal("computer"), publicKey: v.string(), keyStorage: v.string(), osName: v.string() }),
   v.object({ kind: v.union(v.literal("phone"), v.literal("browser")), secretHash: v.string(), osName: v.string(), expoPushToken: v.optional(v.string()), running: v.optional(runningVersion) }),
 );
+type Identity = Infer<typeof identity>;
 const outcome = v.union(v.object({ status: v.literal("recorded") }), v.object({ status: v.literal("refused"), reason: v.string() }));
-type Outcome = { readonly status: "recorded" } | { readonly status: "refused"; readonly reason: string };
+type Outcome = Infer<typeof outcome>;
 
 const NO_LIVE_SESSION = { status: "refused", reason: NOT_SIGNED_IN } as const;
 const ANOTHER_DEVICE = { status: "refused", reason: "that session belongs to another device" } as const;
@@ -322,17 +307,20 @@ const ANOTHER_DEVICE = { status: "refused", reason: "that session belongs to ano
 const DEVICE_SECRET = /^[A-Za-z0-9_-]{43,128}$/;
 const trimmedName = (name: string) => name.trim().slice(0, 80);
 
+type RunningVersion = Infer<typeof runningVersion>;
+type RunningApp = Required<Pick<RunningVersion, "app">>["app"];
+
+const boundedApp = (app: RunningApp): RunningApp => ({
+  runtime: trimmedName(app.runtime),
+  ...optionalField("channel", Option.map(Option.fromUndefinedOr(app.channel), trimmedName)),
+  ...optionalField("update", Option.map(Option.fromUndefinedOr(app.update), ({ id, publishedAt }) => ({ id: trimmedName(id), publishedAt }))),
+  ...optionalField("updateCheck", Option.map(Option.fromUndefinedOr(app.updateCheck), trimmedName)),
+});
+
 /** What a device says it runs, each name cut to the length `trimmedName` allows. */
-const boundedRunning = ({ release, app }: Infer<typeof runningVersion>): Infer<typeof runningVersion> => ({
-  release: trimmedName(release),
-  ...(app === undefined ? {} : {
-    app: {
-      runtime: trimmedName(app.runtime),
-      ...(app.channel === undefined ? {} : { channel: trimmedName(app.channel) }),
-      ...(app.update === undefined ? {} : { update: { id: trimmedName(app.update.id), publishedAt: app.update.publishedAt } }),
-      ...(app.updateCheck === undefined ? {} : { updateCheck: trimmedName(app.updateCheck) }),
-    },
-  }),
+const boundedRunning = (running: RunningVersion): RunningVersion => ({
+  release: trimmedName(running.release),
+  ...optionalField("app", Option.map(Option.fromUndefinedOr(running.app), boundedApp)),
 });
 
 /** A phone's app or a browser reports itself; `http.ts` calls it with the address the report came from. */
@@ -347,16 +335,13 @@ export const checkInWithSecret = internalAction({
     ipAddress: v.optional(v.string()),
   },
   returns: outcome,
-  handler: async (ctx, { sessionToken, deviceSecret, kind, osName, expoPushToken, running, ipAddress }): Promise<Outcome> => {
+  handler: async (ctx, { sessionToken, deviceSecret, kind, osName, ...said }): Promise<Outcome> => {
     if (!DEVICE_SECRET.test(deviceSecret)) return { status: "refused", reason: "deviceSecret must be at least 32 random bytes, base64url" };
-    const device = {
+    return await checkInFrom(ctx, { sessionToken, maybeIpAddress: Option.fromUndefinedOr(said.ipAddress), device: {
       kind, secretHash: await sha256Hex(deviceSecret), osName: trimmedName(osName),
-      ...(expoPushToken === undefined ? {} : { expoPushToken }),
-      ...(running === undefined ? {} : { running: boundedRunning(running) }),
-    };
-    const where = await placeOf(ctx, { sessionToken, ipAddress });
-    if (where === null) return NO_LIVE_SESSION;
-    return await ctx.runMutation(internal.linkedDevices.checkIn, { sessionToken, device, ...where });
+      ...Struct.pick(said, ["expoPushToken"]),
+      ...optionalField("running", Option.map(Option.fromUndefinedOr(said.running), boundedRunning)),
+    } });
   },
 });
 
@@ -370,49 +355,60 @@ export const checkInWithKey = internalAction({
     ipAddress: v.optional(v.string()),
   },
   returns: outcome,
-  handler: async (ctx, { sessionToken, machine, signedAt, signature, ipAddress }): Promise<Outcome> => {
+  handler: async (ctx, { sessionToken, machine, signedAt, signature, ...said }): Promise<Outcome> => {
     if (Math.abs(Date.now() - signedAt) > OPEN_SIGNATURE_WINDOW_MS) return { status: "refused", reason: "the machine's clock is more than 5 minutes from Jive's" };
     const message = checkInMessage({ ...machine, signedAt, sessionTokenHash: await sha256Hex(sessionToken) });
     if (!await verifyMachineSignature({ publicKey: machine.publicKey, message, signature })) {
       return { status: "refused", reason: "the check-in was not signed by the machine key it names" };
     }
-    const where = await placeOf(ctx, { sessionToken, ipAddress });
-    if (where === null) return NO_LIVE_SESSION;
-    const device = { kind: "computer" as const, publicKey: machine.publicKey, keyStorage: machine.keyStorage.slice(0, 40), osName: trimmedName(machine.osName) };
-    return await ctx.runMutation(internal.linkedDevices.checkIn, { sessionToken, device, ...where });
+    return await checkInFrom(ctx, { sessionToken, maybeIpAddress: Option.fromUndefinedOr(said.ipAddress), device: {
+      kind: "computer", publicKey: machine.publicKey, keyStorage: machine.keyStorage.slice(0, 40), osName: trimmedName(machine.osName),
+    } });
   },
 });
 
-/** The address a check-in came from and its place, looked up only for a live session and an address not placed yet; null when no session is live. */
-async function placeOf(ctx: Pick<ActionCtx, "runQuery">, input: {
-  readonly sessionToken: string;
-  readonly ipAddress: string | undefined;
-}): Promise<{ ipAddress?: string; location?: NonNullable<LastSeen["location"]> } | null> {
-  const last: LastSeen | null = await ctx.runQuery(internal.linkedDevices.lastSeenBySession, { sessionToken: input.sessionToken });
-  if (last === null) return null;
-  if (input.ipAddress === undefined) return {};
-  const location = last.ipAddress === input.ipAddress && last.location !== undefined ? last.location : await coarseLocationOf(input.ipAddress);
-  return { ipAddress: input.ipAddress, ...(location === undefined ? {} : { location }) };
-}
+const lastSeen = v.object({ ipAddress: v.optional(v.string()), location: v.optional(coarseLocation) });
 
-interface LastSeen {
-  readonly ipAddress?: string;
-  readonly location?: { city?: string; region?: string; countryCode?: string; latitude: number; longitude: number };
+/** Records a check-in with the address it came from and its place, looked up only for a live session and an address not placed yet. */
+async function checkInFrom(ctx: Pick<ActionCtx, "runQuery" | "runMutation">, input: {
+  readonly sessionToken: string;
+  readonly maybeIpAddress: Option.Option<string>;
+  readonly device: Identity;
+}): Promise<Outcome> {
+  const { sessionToken, maybeIpAddress, device } = input;
+  const maybeLast = Option.fromNullOr(await ctx.runQuery(internal.linkedDevices.lastSeenBySession, { sessionToken }));
+  if (Option.isNone(maybeLast)) return NO_LIVE_SESSION;
+  const last = maybeLast.value;
+  const placeOf = async (ipAddress: string) => {
+    const isLastAddress = Option.contains(Option.fromUndefinedOr(last.ipAddress), ipAddress);
+    const maybeKnown = isLastAddress ? Option.fromUndefinedOr(last.location) : Option.none();
+    return Option.isSome(maybeKnown) ? maybeKnown : await placeOfAddress(ipAddress);
+  };
+  const maybeLocation = Option.isNone(maybeIpAddress) ? Option.none() : await placeOf(maybeIpAddress.value);
+  return await ctx.runMutation(internal.linkedDevices.checkIn, {
+    sessionToken, device, ...optionalField("ipAddress", maybeIpAddress), ...optionalField("location", maybeLocation),
+  });
 }
 
 export const lastSeenBySession = internalQuery({
   args: { sessionToken: v.string() },
-  returns: v.union(v.null(), v.object({ ipAddress: v.optional(v.string()), location: v.optional(coarseLocation) })),
+  returns: v.union(v.null(), lastSeen),
   handler: async (ctx, { sessionToken }) => {
-    const session = await resolveSession(ctx.db, sessionToken);
-    if (session === null) return null;
-    const device = session.deviceId === undefined ? null : await ctx.db.get(session.deviceId);
+    const maybeSession = await liveSession(ctx.db, sessionToken);
+    if (Option.isNone(maybeSession)) return;
+    const maybeDevice = await documentOf(ctx.db, Option.fromUndefinedOr(maybeSession.value.deviceId));
     return {
-      ...(device?.lastIpAddress === undefined ? {} : { ipAddress: device.lastIpAddress }),
-      ...(device?.lastLocation === undefined ? {} : { location: device.lastLocation }),
+      ...optionalField("ipAddress", Option.flatMapNullishOr(maybeDevice, (device) => device.lastIpAddress)),
+      ...optionalField("location", Option.flatMapNullishOr(maybeDevice, (device) => device.lastLocation)),
     };
   },
 });
+
+/** Whether the row is the device that reports itself, by the key or secret it proves. */
+const isReportedAs = (known: Doc<"linkedDevices">, device: Identity): boolean =>
+  device.kind === "computer"
+    ? Option.contains(Option.fromUndefinedOr(known.publicKey), device.publicKey)
+    : Option.contains(Option.fromUndefinedOr(known.secretHash), device.secretHash);
 
 /**
  * Records what a device reported on the session's device. A session whose device nothing identifies yet becomes the
@@ -421,53 +417,74 @@ export const lastSeenBySession = internalQuery({
  * hide in another device. A successful check-in renews its live session.
  */
 export const checkIn = internalMutation({
-  args: { sessionToken: v.string(), device: identity, ipAddress: v.optional(v.string()), location: v.optional(coarseLocation) },
+  args: { sessionToken: v.string(), device: identity, ...lastSeen.fields },
   returns: outcome,
-  handler: async (ctx, { sessionToken, device, ipAddress, location }): Promise<Outcome> => {
-    const session = await resolveSession(ctx.db, sessionToken);
-    if (session === null) return NO_LIVE_SESSION;
+  handler: async (ctx, { sessionToken, device, ...from }): Promise<Outcome> => {
+    const maybeSession = await liveSession(ctx.db, sessionToken);
+    if (Option.isNone(maybeSession)) return NO_LIVE_SESSION;
+    const session = maybeSession.value;
     const { accountId } = session;
     const now = Date.now();
-    const current = session.deviceId === undefined ? null : await ctx.db.get(session.deviceId);
-    const proof = device.kind === "computer" ? { publicKey: device.publicKey } : { secretHash: device.secretHash };
-    const isReported = (known: Doc<"linkedDevices">) =>
-      device.kind === "computer" ? known.publicKey === device.publicKey : known.secretHash === device.secretHash;
-    if (current !== null && isRecognisable(current) && !isReported(current)) return ANOTHER_DEVICE;
-    const known = device.kind === "computer"
-      ? await deviceWithKey(ctx.db, { accountId, publicKey: device.publicKey })
-      : await deviceWithSecret(ctx.db, { accountId, secretHash: device.secretHash });
+    const maybeCurrent = await documentOf(ctx.db, Option.fromUndefinedOr(session.deviceId));
+    if (Option.exists(maybeCurrent, (current) => isRecognisable(current) && !isReportedAs(current, device))) return ANOTHER_DEVICE;
+    const maybeKnown = device.kind === "computer"
+      ? await computerWithKey(ctx.db, { accountId, publicKey: device.publicKey })
+      : await deviceHoldingSecret(ctx.db, { accountId, secretHash: device.secretHash });
+    // The unnamed row the session had, when the device turns out to be one the account already knows.
+    const maybeJoining = Option.filter(Option.all({ from: maybeCurrent, into: maybeKnown }), ({ from, into }) => from._id !== into._id);
     // A session of this device that was not known to be when it was signed out ends now, as it would have then.
-    if (known !== null && known._id !== current?._id && signedOutSince(known, session.createdAt)) {
-      await ctx.db.patch(session._id, { deviceId: known._id, revokedAt: now });
-      if (current !== null) await joinDevices(ctx.db, { from: current, into: known });
+    const maybeSignedOut = Option.filter(maybeKnown, (known) => !isOnDevice(session, known._id) && signedOutSince(known, session.createdAt));
+    if (Option.isSome(maybeSignedOut)) {
+      await ctx.db.patch(session._id, { deviceId: maybeSignedOut.value._id, revokedAt: now });
+      if (Option.isSome(maybeJoining)) await joinDevices(ctx.db, maybeJoining.value);
       return NO_LIVE_SESSION;
     }
-    const deviceId = known?._id ?? current?._id ?? await insertDevice(ctx.db, { accountId, kind: device.kind, trusted: false, firstSeenAt: session.createdAt, lastSignedInAt: session.createdAt });
-    if (session.deviceId !== deviceId) {
-      if (current !== null && known !== null) await joinDevices(ctx.db, { from: current, into: known });
-      await ctx.db.patch(session._id, { deviceId });
-    }
-    await ctx.db.patch(deviceId, {
-      ...proof,
-      kind: device.kind,
-      ...(device.osName === "" ? {} : { osName: device.osName }),
-      ...(device.kind === "computer" ? { keyStorage: device.keyStorage } : {}),
-      ...(device.kind !== "computer" && device.running !== undefined ? { running: device.running } : {}),
-      lastCheckInAt: now,
-      lastIpAddress: ipAddress,
-      lastLocation: location,
-    });
-    const signedIn = await ctx.db.query("deviceEvents").withIndex("by_session", (q) => q.eq("sessionId", session._id)).first();
-    if (signedIn !== null && signedIn.ipAddress === undefined && ipAddress !== undefined) {
-      await ctx.db.patch(signedIn._id, { ipAddress, ...(location === undefined ? {} : { location }) });
-    }
-    if (device.kind === "phone" && device.expoPushToken !== undefined) {
-      await takeApproval(ctx.db, { accountId, deviceId, expoPushToken: device.expoPushToken });
+    const maybeRow = Option.orElse(maybeKnown, () => maybeCurrent);
+    const deviceId = Option.isSome(maybeRow)
+      ? maybeRow.value._id
+      : await insertDevice(ctx.db, { accountId, kind: device.kind, trusted: false, firstSeenAt: session.createdAt, lastSignedInAt: session.createdAt });
+    if (Option.isSome(maybeJoining)) await joinDevices(ctx.db, maybeJoining.value);
+    if (!isOnDevice(session, deviceId)) await ctx.db.patch(session._id, { deviceId });
+    await recordCheckIn(ctx.db, { deviceId, device, from, now });
+    await placeSignIn(ctx.db, session._id, from);
+    if (device.kind === "phone") {
+      const maybeToken = Option.fromUndefinedOr(device.expoPushToken);
+      if (Option.isSome(maybeToken)) await takeApproval(ctx.db, { accountId, deviceId, expoPushToken: maybeToken.value });
     }
     await extendLiveSession(ctx.db, session);
     return { status: "recorded" };
   },
 });
+
+/** Writes what a check-in said on the device's row. The address and place are this check-in's: one that has none leaves none from before. */
+async function recordCheckIn(db: DatabaseWriter, input: {
+  readonly deviceId: Id<"linkedDevices">;
+  readonly device: Identity;
+  readonly from: Infer<typeof lastSeen>;
+  readonly now: number;
+}): Promise<void> {
+  const { deviceId, device, from, now } = input;
+  // Read again, since joining another row to it may have changed it in this transaction.
+  const row = Option.getOrThrow(Option.fromNullOr(await db.get(deviceId)));
+  await db.replace(deviceId, {
+    ...Struct.omit(row, ["lastIpAddress", "lastLocation"]),
+    ...(device.kind === "computer"
+      ? { publicKey: device.publicKey, keyStorage: device.keyStorage }
+      : { secretHash: device.secretHash, ...Struct.pick(device, ["running"]) }),
+    kind: device.kind,
+    ...(device.osName === "" ? {} : { osName: device.osName }),
+    lastCheckInAt: now,
+    ...optionalField("lastIpAddress", Option.fromUndefinedOr(from.ipAddress)),
+    ...optionalField("lastLocation", Option.fromUndefinedOr(from.location)),
+  });
+}
+
+/** Gives the session's sign-in in the history the address of its first check-in, since a passkey's sign-in sees none. */
+async function placeSignIn(db: DatabaseWriter, sessionId: Id<"sessions">, from: Infer<typeof lastSeen>): Promise<void> {
+  const maybeSignedIn = Option.fromNullOr(await db.query("deviceEvents").withIndex("by_session", (q) => q.eq("sessionId", sessionId)).first());
+  const maybeUnplaced = Option.filter(maybeSignedIn, (entry) => Option.isNone(Option.fromUndefinedOr(entry.ipAddress)));
+  if (Option.isSome(maybeUnplaced) && Option.isSome(Option.fromUndefinedOr(from.ipAddress))) await db.patch(maybeUnplaced.value._id, from);
+}
 
 /**
  * A phone that turned on approval before it had a row of its own: its registration, which only it knows the push token
@@ -475,19 +492,25 @@ export const checkIn = internalMutation({
  * and the row it leaves goes only when nothing else is in it.
  */
 async function takeApproval(db: DatabaseWriter, input: { readonly accountId: Id<"accounts">; readonly deviceId: Id<"linkedDevices">; readonly expoPushToken: string }): Promise<void> {
-  const approval = await db.query("approvalDevices").withIndex("by_expo_push_token", (q) => q.eq("expoPushToken", input.expoPushToken)).unique();
-  if (approval === null || approval.accountId !== input.accountId || approval.deviceId === input.deviceId) return;
-  if (await isHeldByAnother(db, { approval, deviceId: input.deviceId })) return;
-  const before = approval.deviceId === undefined ? null : await db.get(approval.deviceId);
-  const legacyAdmin = approval.deviceId === undefined || (before !== null && before.sessionAdmin !== false
-    && !signedOutSince(before, approval.createdAt));
+  const maybeApproval = await registrationWithToken(db, input.expoPushToken);
+  if (Option.isNone(maybeApproval) || maybeApproval.value.accountId !== input.accountId) return;
+  const approval = maybeApproval.value;
+  const maybeHolderId = Option.fromUndefinedOr(approval.deviceId);
+  if (Option.contains(maybeHolderId, input.deviceId)) return;
+  if (await isHeldByAnother(db, { approval, maybeDeviceId: Option.some(input.deviceId) })) return;
+  const maybeBefore = await documentOf(db, maybeHolderId);
+  const wasAdmin = (before: Doc<"linkedDevices">) => !Option.contains(Option.fromUndefinedOr(before.sessionAdmin), false) && !signedOutSince(before, approval.createdAt);
+  const isLegacyAdmin = Option.isNone(maybeHolderId) || Option.exists(maybeBefore, wasAdmin);
   await db.patch(approval._id, { deviceId: input.deviceId });
-  if (legacyAdmin) await db.patch(input.deviceId, { sessionAdmin: true });
-  if (before === null) return;
+  if (isLegacyAdmin) await db.patch(input.deviceId, { sessionAdmin: true });
+  if (Option.isNone(maybeBefore)) return;
+  const before = maybeBefore.value;
   await db.patch(before._id, { sessionAdmin: false });
-  const session = await db.query("sessions").withIndex("by_device_and_expiry", (q) => q.eq("deviceId", before._id)).first();
-  if (session === null) await db.delete(before._id);
+  const maybeSession = Option.fromNullOr(await db.query("sessions").withIndex("by_device_and_expiry", (q) => q.eq("deviceId", before._id)).first());
+  if (Option.isNone(maybeSession)) await db.delete(before._id);
 }
+
+const isDeviceless = (row: Pick<Doc<"sessions">, "deviceId">): boolean => Option.isNone(Option.fromUndefinedOr(row.deviceId));
 
 /**
  * Run by every deploy: gives each live session and phone approval registered before 0.26.0 a device of its own, with only
@@ -497,23 +520,29 @@ export const backfill = internalMutation({
   args: {},
   returns: v.object({ sessions: v.number(), machines: v.number(), approvalDevices: v.number() }),
   handler: async (ctx) => {
-    const live = await ctx.db.query("sessions").withIndex("by_expiry", (q) => q.gt("expiresAt", Date.now())).collect();
-    let sessions = 0;
-    for (const session of live) {
-      if (session.revokedAt !== undefined || session.deviceId !== undefined) continue;
+    const unexpired = await ctx.db.query("sessions").withIndex("by_expiry", (q) => q.gt("expiresAt", Date.now())).collect();
+    const sessions = unexpired.filter((session) => !isRevoked(session) && isDeviceless(session));
+    for (const session of sessions) {
       const deviceId = await insertDevice(ctx.db, { accountId: session.accountId, kind: "unknown", trusted: false, firstSeenAt: session.createdAt, lastSignedInAt: session.createdAt });
       // No passkey had ever been removed, so when the account had one when the session opened, that one opened it.
       const passkeys = await ctx.db.query("passkeys").withIndex("by_account", (q) => q.eq("accountId", session.accountId)).collect();
       const candidates = passkeys.filter(({ createdAt }) => createdAt <= session.createdAt);
-      await ctx.db.patch(session._id, { deviceId, ...(candidates.length === 1 ? { passkeyId: candidates[0]!._id } : {}) });
-      sessions += 1;
+      const maybeOnly = candidates.length === 1 ? Arr.head(candidates) : Option.none();
+      await ctx.db.patch(session._id, { deviceId, ...optionalField("passkeyId", Option.map(maybeOnly, ({ _id }) => _id)) });
     }
     const machines = await ctx.db.query("machines").collect();
     for (const machine of machines) {
-      const nickname = machine.osName !== undefined && machine.osName === machine.name ? {} : { nickname: machine.name };
-      const known = await deviceWithKey(ctx.db, { accountId: machine.accountId, publicKey: machine.publicKey });
-      if (known !== null) await ctx.db.patch(known._id, { trusted: known.trusted || machine.trusted, ...(known.nickname === undefined ? nickname : {}), firstSeenAt: Math.min(known.firstSeenAt, machine.firstApprovedAt) });
-      else {
+      // A machine nobody named has its OS name in place of a nickname.
+      const maybeNickname = Option.contains(Option.fromUndefinedOr(machine.osName), machine.name) ? Option.none() : Option.some(machine.name);
+      const maybeKnown = await computerWithKey(ctx.db, { accountId: machine.accountId, publicKey: machine.publicKey });
+      if (Option.isSome(maybeKnown)) {
+        const known = maybeKnown.value;
+        await ctx.db.patch(known._id, {
+          trusted: known.trusted || machine.trusted,
+          ...optionalField("nickname", Option.orElse(Option.fromUndefinedOr(known.nickname), () => maybeNickname)),
+          firstSeenAt: Math.min(known.firstSeenAt, machine.firstApprovedAt),
+        });
+      } else {
         await insertDevice(ctx.db, {
           accountId: machine.accountId,
           kind: "computer",
@@ -522,23 +551,23 @@ export const backfill = internalMutation({
           trusted: machine.trusted,
           firstSeenAt: machine.firstApprovedAt,
           lastSignedInAt: machine.lastApprovedAt,
-          ...nickname,
-          ...(machine.osName === undefined ? {} : { osName: machine.osName }),
-          ...(machine.lastLocation === undefined ? {} : { lastLocation: machine.lastLocation }),
+          ...optionalField("nickname", maybeNickname),
+          ...Struct.pick(machine, ["osName", "lastLocation"]),
         });
       }
       await ctx.db.delete(machine._id);
     }
-    let approvalDevices = 0;
-    for (const approval of await ctx.db.query("approvalDevices").collect()) {
-      if (approval.deviceId !== undefined) continue;
-      const deviceId = await insertDevice(ctx.db, { accountId: approval.accountId, kind: "phone", osName: approval.label, trusted: false, sessionAdmin: true, firstSeenAt: approval.createdAt });
-      await ctx.db.patch(approval._id, { deviceId });
-      approvalDevices += 1;
-    }
-    return { sessions, machines: machines.length, approvalDevices };
+    const approvals = (await ctx.db.query("approvalDevices").collect()).filter(isDeviceless);
+    for (const approval of approvals) await giveApprovalDevice(ctx.db, approval);
+    return { sessions: sessions.length, machines: machines.length, approvalDevices: approvals.length };
   },
 });
+
+/** Gives a registration from before linked devices a phone of its own, which keeps the role its registration had. */
+async function giveApprovalDevice(db: DatabaseWriter, approval: Doc<"approvalDevices">): Promise<void> {
+  const deviceId = await insertDevice(db, { accountId: approval.accountId, kind: "phone", osName: approval.label, trusted: false, sessionAdmin: true, firstSeenAt: approval.createdAt });
+  await db.patch(approval._id, { deviceId });
+}
 
 /** Preserve the devices that already received remote approvals. Explicit off values survive later deploys. */
 export const migrateSessionAdmins = internalMutation({
@@ -546,28 +575,22 @@ export const migrateSessionAdmins = internalMutation({
   returns: v.null(),
   handler: async (ctx) => {
     // Older registrations had no link to a device. Keep their role on a placeholder until the phone checks in.
-    for (const approval of await ctx.db.query("approvalDevices").collect()) {
-      const holder = approval.deviceId === undefined ? null : await ctx.db.get(approval.deviceId);
-      if (holder === null && approval.deviceId === undefined) {
-        const deviceId = await insertDevice(ctx.db, { accountId: approval.accountId, kind: "phone", trusted: false,
-          sessionAdmin: true, osName: approval.label, firstSeenAt: approval.createdAt });
-        await ctx.db.patch(approval._id, { deviceId });
-      }
-    }
+    for (const approval of (await ctx.db.query("approvalDevices").collect()).filter(isDeviceless)) await giveApprovalDevice(ctx.db, approval);
     for (const device of await ctx.db.query("linkedDevices").collect()) {
-      if (device.sessionAdmin !== undefined) continue;
+      if (Option.isSome(Option.fromUndefinedOr(device.sessionAdmin))) continue;
       const approvals = await ctx.db.query("approvalDevices").withIndex("by_device", (q) => q.eq("deviceId", device._id)).collect();
       await ctx.db.patch(device._id, { sessionAdmin: approvals.some((approval) =>
         approval.accountId === device.accountId && !signedOutSince(device, approval.createdAt)) });
     }
-    return null;
   },
 });
 
 export const migrateSessionAdminsOnDeploy = internalAction({
   args: { sourceCommitSha: v.string(), environment: v.string() },
   returns: v.null(),
-  handler: (ctx): Promise<null> => ctx.runMutation(internal.linkedDevices.migrateSessionAdmins, {}),
+  handler: async (ctx) => {
+    await ctx.runMutation(internal.linkedDevices.migrateSessionAdmins, {});
+  },
 });
 
 export const phoneCheckInsSummary = v.object({
@@ -585,24 +608,52 @@ export const phoneCheckIns = internalQuery({
   args: {},
   returns: phoneCheckInsSummary,
   handler: async (ctx) => {
-    const phones = (await ctx.db.query("linkedDevices").collect()).filter(({ kind, lastCheckInAt }) => kind === "phone" && lastCheckInAt !== undefined);
-    const times = phones.map(({ lastCheckInAt }) => lastCheckInAt!);
-    const byVersion = new Map<string, { running: Infer<typeof runningVersion>; phones: number; lastAt: number }>();
-    for (const { running, lastCheckInAt } of phones) {
-      if (running === undefined) continue;
-      const key = JSON.stringify([running.release, running.app?.runtime, running.app?.channel, running.app?.update?.id, running.app?.update?.publishedAt, running.app?.updateCheck]);
-      const seen = byVersion.get(key);
-      byVersion.set(key, seen === undefined
-        ? { running, phones: 1, lastAt: lastCheckInAt! }
-        : { running, phones: seen.phones + 1, lastAt: Math.max(seen.lastAt, lastCheckInAt!) });
+    const devices = (await ctx.db.query("linkedDevices").collect()).filter(({ kind }) => kind === "phone");
+    const phones = Arr.getSomes(devices.map((device) =>
+      Option.map(Option.fromUndefinedOr(device.lastCheckInAt), (lastAt) => ({ lastAt, maybeRunning: Option.fromUndefinedOr(device.running) }))));
+    const byVersion = new Map<string, { running: RunningVersion; phones: number; lastAt: number }>();
+    for (const { lastAt, maybeRunning } of phones) {
+      if (Option.isNone(maybeRunning)) continue;
+      const running = maybeRunning.value;
+      const key = versionKey(running);
+      const counted = Option.match(Option.fromUndefinedOr(byVersion.get(key)), {
+        onNone: () => ({ running, phones: 1, lastAt }),
+        onSome: (seen) => ({ running, phones: seen.phones + 1, lastAt: Math.max(seen.lastAt, lastAt) }),
+      });
+      byVersion.set(key, counted);
     }
-    const running = [...byVersion.values()].sort((a, b) => b.lastAt - a.lastAt);
-    return { phones: times.length, ...(times.length === 0 ? {} : { lastAt: Math.max(...times) }), running };
+    return {
+      phones: phones.length,
+      ...(phones.length === 0 ? {} : { lastAt: Math.max(...phones.map(({ lastAt }) => lastAt)) }),
+      running: [...byVersion.values()].sort((a, b) => b.lastAt - a.lastAt),
+    };
   },
 });
 
+/** What tells one running version from another: every field it says, in one order. */
+function versionKey(running: RunningVersion): string {
+  const maybeApp = Option.fromUndefinedOr(running.app);
+  const maybeUpdate = Option.flatMapNullishOr(maybeApp, (app) => app.update);
+  return Schema.encodeSync(VersionKey)([
+    running.release,
+    Option.map(maybeApp, ({ runtime }) => runtime),
+    Option.flatMapNullishOr(maybeApp, (app) => app.channel),
+    Option.map(maybeUpdate, ({ id }) => id),
+    Option.map(maybeUpdate, ({ publishedAt }) => publishedAt),
+    Option.flatMapNullishOr(maybeApp, (app) => app.updateCheck),
+  ]);
+}
+const MaybeText = Schema.OptionFromNullOr(Schema.String);
+const VersionKey = Schema.fromJsonString(Schema.Tuple([Schema.String, MaybeText, MaybeText, MaybeText, Schema.OptionFromNullOr(Schema.Number), MaybeText]));
+
 /** How many rows one step of `prune` reads of each table; it schedules the next step until it has read them all. */
 const PRUNED_AT_ONCE = 200;
+
+/** Where a page of devices starts, as Convex takes it and `prune` hands it on: null for the first. */
+const Cursor = Schema.OptionFromNullOr(Schema.String);
+const decodePage = Schema.decodeUnknownSync(Schema.Struct({ before: Schema.Number, cursor: Cursor }));
+const encodePage = Schema.encodeSync(Schema.Struct({ before: Schema.Number, cursor: Cursor }));
+const encodePagination = Schema.encodeSync(Schema.Struct({ numItems: Schema.Number, cursor: Cursor }));
 
 /**
  * Run daily (`crons.ts`), each step paging with the first one's `before`, the bound its cursor belongs to: deletes history older than `EVENTS_KEPT_MS`, and devices unused for as long that nothing
@@ -611,23 +662,27 @@ const PRUNED_AT_ONCE = 200;
 export const prune = internalMutation({
   args: { page: v.optional(v.object({ before: v.number(), cursor: v.union(v.null(), v.string()) })) },
   returns: v.null(),
-  handler: async (ctx, { page: asked }) => {
-    const { before, cursor } = asked ?? { before: Date.now() - EVENTS_KEPT_MS, cursor: null };
+  handler: async (ctx, args) => {
+    const { before, cursor } = pipe(
+      Option.fromUndefinedOr(args.page),
+      Option.map(decodePage),
+      Option.getOrElse(() => ({ before: Date.now() - EVENTS_KEPT_MS, cursor: Option.none() })),
+    );
     const oldEvents = await ctx.db.query("deviceEvents").withIndex("by_time", (q) => q.lt("at", before)).take(PRUNED_AT_ONCE);
     for (const event of oldEvents) await ctx.db.delete(event._id);
     const page = await ctx.db.query("linkedDevices").withIndex("by_creation_time", (q) => q.lt("_creationTime", before))
-      .paginate({ numItems: PRUNED_AT_ONCE, cursor });
+      .paginate(encodePagination({ numItems: PRUNED_AT_ONCE, cursor }));
     if (oldEvents.length === PRUNED_AT_ONCE || !page.isDone) {
       // The last page is read again while only events are left; nothing on it is deleted twice.
-      await ctx.scheduler.runAfter(0, internal.linkedDevices.prune, { page: { before, cursor: page.isDone ? cursor : page.continueCursor } });
+      const next = encodePage({ before, cursor: page.isDone ? cursor : Option.some(page.continueCursor) });
+      await ctx.scheduler.runAfter(0, internal.linkedDevices.prune, { page: next });
     }
     for (const device of page.page) {
-      if (isRecognisable(device) || device.nickname !== undefined) continue;
-      if ((await lastActiveOf(ctx.db, device) ?? 0) >= before || (await liveSessionsOf(ctx.db, device._id)).length > 0) continue;
-      if (await ctx.db.query("approvalDevices").withIndex("by_device", (q) => q.eq("deviceId", device._id)).first() !== null) continue;
-      if (await ctx.db.query("deviceEvents").withIndex("by_device", (q) => q.eq("deviceId", device._id)).first() !== null) continue;
+      if (isRecognisable(device) || Option.isSome(Option.fromUndefinedOr(device.nickname))) continue;
+      if (Option.exists(await lastUseOf(ctx.db, device), (at) => at >= before) || (await liveSessionsOf(ctx.db, device._id)).length > 0) continue;
+      if (Option.isSome(Option.fromNullOr(await ctx.db.query("approvalDevices").withIndex("by_device", (q) => q.eq("deviceId", device._id)).first()))) continue;
+      if (Option.isSome(Option.fromNullOr(await ctx.db.query("deviceEvents").withIndex("by_device", (q) => q.eq("deviceId", device._id)).first()))) continue;
       await ctx.db.delete(device._id);
     }
-    return null;
   },
 });

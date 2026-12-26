@@ -1,13 +1,12 @@
 import { v } from "convex/values";
-import { Effect, Result } from "effect";
+import { Effect, Option, Result } from "effect";
 import { internal } from "./_generated/api";
 import { action, internalMutation, internalQuery } from "./_generated/server";
 import { JIVE_API_AUDIENCE } from "./model/githubActions";
 import { authorizePipelineCaller } from "./model/pipelineCaller";
-import { insertPipelineSession } from "./model/pipelineSessions";
+import { insertPipelineSession, livePipelineSession } from "./model/pipelineSessions";
 import { SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
 import { pipelineJob } from "./schema";
-import { resolvePipelineSession } from "./model/beforeOption";
 
 /**
  * Signing in a code repository's pipeline: a deploy job exchanges its GitHub Actions ID token for a session token,
@@ -36,11 +35,11 @@ export const signIn = action({
     v.object({ status: v.literal("refused"), reason: v.string() }),
   ),
   handler: async (ctx) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (identity === null) {
+    const maybeIdentity = Option.fromNullOr(await ctx.auth.getUserIdentity());
+    if (Option.isNone(maybeIdentity)) {
       return { status: "refused", reason: `the call carries no GitHub Actions ID token for ${JIVE_API_AUDIENCE}` } as const;
     }
-    const authorized = await Effect.runPromise(Effect.result(authorizePipelineCaller(identity)));
+    const authorized = await Effect.runPromise(Effect.result(authorizePipelineCaller(maybeIdentity.value)));
     if (Result.isFailure(authorized)) return { status: "refused", reason: authorized.failure.reason } as const;
     const caller = authorized.success;
     const sessionToken = mintSecret(SESSION_TOKEN_PREFIX);
@@ -80,8 +79,7 @@ export const deleteSession = internalMutation({
   args: { id: v.id("pipelineSessions") },
   returns: v.null(),
   handler: async (ctx, { id }) => {
-    if (await ctx.db.get(id) !== null) await ctx.db.delete(id);
-    return null;
+    if (Option.isSome(Option.fromNullOr(await ctx.db.get(id)))) await ctx.db.delete(id);
   },
 });
 
@@ -89,5 +87,5 @@ export const deleteSession = internalMutation({
 export const pipeline = internalQuery({
   args: { sessionToken: v.string() },
   returns: v.union(v.null(), pipelineSession),
-  handler: async (ctx, { sessionToken }) => await resolvePipelineSession(ctx.db, sessionToken),
+  handler: async (ctx, { sessionToken }) => Option.match(await livePipelineSession(ctx.db, sessionToken), { onNone: () => {}, onSome: (session) => session }),
 });

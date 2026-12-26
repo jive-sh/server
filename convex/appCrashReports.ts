@@ -1,11 +1,20 @@
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
+import { Array as Arr, Option, Struct } from "effect";
+import type { Doc } from "./_generated/dataModel";
 import { internalQuery, mutation } from "./_generated/server";
+import { optionalField } from "./model/optionalField";
+import { deviceOfSession } from "./model/sessionAdmins";
+import { liveSession } from "./model/sessions";
 import { sha256Hex } from "./model/tokens";
+import { accountShowing } from "./model/usernames";
 import { appCrashReport, runningVersion } from "./schema";
-import { accountShownAs, resolveSession } from "./model/beforeOption";
 
 const MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 const trim = (value: string) => value.slice(0, 80);
+
+/** The device's reports since `cutoff`. */
+const reportsSince = (device: Doc<"linkedDevices">, cutoff: number): ReadonlyArray<Infer<typeof appCrashReport>> =>
+  Option.getOrElse(Option.fromUndefinedOr(device.appCrashReports), () => []).filter(({ at }) => at > cutoff);
 
 /** An Android installation can attach a diagnostic only to its already linked device. */
 export const record = mutation({
@@ -13,23 +22,24 @@ export const record = mutation({
   returns: v.boolean(),
   handler: async ({ db }, { sessionToken, deviceSecret, report }) => {
     if (!/^[A-Za-z0-9_-]{43}$/.test(deviceSecret)) return false;
-    const session = await resolveSession(db, sessionToken);
-    if (session?.deviceId === undefined) return false;
-    const device = await db.get(session.deviceId);
-    if (device?.kind !== "phone" || device.accountId !== session.accountId
-      || device.secretHash !== await sha256Hex(deviceSecret)) return false;
+    const maybeSession = await liveSession(db, sessionToken);
+    if (Option.isNone(maybeSession)) return false;
+    const secretHash = await sha256Hex(deviceSecret);
+    const maybePhone = Option.filter(await deviceOfSession(db, maybeSession.value), (device) =>
+      device.kind === "phone" && Option.contains(Option.fromUndefinedOr(device.secretHash), secretHash));
+    if (Option.isNone(maybePhone)) return false;
+    const phone = maybePhone.value;
 
     const now = Date.now();
     if (!Number.isSafeInteger(report.at) || report.at > now + 5 * 60_000 || report.at <= now - MAX_AGE_MS) return true;
-    const recent = (device.appCrashReports ?? []).filter(({ at }) => at > now - MAX_AGE_MS);
-    const previous = recent.find(({ kind }) => kind === report.kind);
-    if (previous !== undefined && previous.at > report.at) return true;
-    await db.patch(device._id, { appCrashReports: [
+    const recent = reportsSince(phone, now - MAX_AGE_MS);
+    if (recent.some(({ kind, at }) => kind === report.kind && at > report.at)) return true;
+    await db.patch(phone._id, { appCrashReports: [
       ...recent.filter(({ kind }) => kind !== report.kind),
       {
         kind: report.kind, at: report.at, runtime: trim(report.runtime),
-        ...(report.release === undefined ? {} : { release: trim(report.release) }),
-        ...(report.updateId === undefined ? {} : { updateId: trim(report.updateId) }),
+        ...optionalField("release", Option.map(Option.fromUndefinedOr(report.release), trim)),
+        ...optionalField("updateId", Option.map(Option.fromUndefinedOr(report.updateId), trim)),
         stack: report.stack.slice(0, 12).map((frame) => frame.slice(0, 160)),
       },
     ] });
@@ -46,15 +56,13 @@ export const forPhoneCheckIns = internalQuery({
     reports: v.array(appCrashReport),
   })),
   handler: async ({ db }, { username }) => {
-    const account = await accountShownAs(db, username);
-    if (account === null) return [];
-    const devices = await db.query("linkedDevices").withIndex("by_account", (q) => q.eq("accountId", account._id)).collect();
+    const maybeAccount = await accountShowing(db, username);
+    if (Option.isNone(maybeAccount)) return [];
+    const accountId = maybeAccount.value._id;
+    const devices = await db.query("linkedDevices").withIndex("by_account", (q) => q.eq("accountId", accountId)).collect();
     const cutoff = Date.now() - MAX_AGE_MS;
-    return devices.flatMap(({ kind, lastCheckInAt, running, appCrashReports }) =>
-      kind !== "phone" || lastCheckInAt === undefined ? [] : [{
-        lastCheckInAt,
-        ...(running === undefined ? {} : { running }),
-        reports: (appCrashReports ?? []).filter(({ at }) => at > cutoff),
-      }]).sort((a, b) => b.lastCheckInAt - a.lastCheckInAt);
+    const phones = devices.filter(({ kind }) => kind === "phone").map((phone) => Option.map(Option.fromUndefinedOr(phone.lastCheckInAt), (lastCheckInAt) =>
+      ({ lastCheckInAt, ...Struct.pick(phone, ["running"]), reports: [...reportsSince(phone, cutoff)] })));
+    return Arr.getSomes(phones).sort((a, b) => b.lastCheckInAt - a.lastCheckInAt);
   },
 });

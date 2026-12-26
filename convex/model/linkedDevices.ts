@@ -35,6 +35,10 @@ export const isSessionAdmin = (device: Device): boolean => Option.contains(Optio
 export const shownNameOf = (device: Device): Option.Option<string> =>
   Option.orElse(Option.fromUndefinedOr(device.nickname), () => Option.fromUndefinedOr(device.osName));
 
+/** Stores the device as given, under another nickname; for none it goes back to the name it reports. */
+export const changeNickname = (db: DatabaseWriter, device: Device, maybeNickname: Option.Option<string>): Promise<void> =>
+  db.replace(device._id, { ...Struct.omit(device, ["nickname"]), ...optionalField("nickname", maybeNickname) });
+
 export async function insertDevice(db: DatabaseWriter, device: WithoutSystemFields<Device>): Promise<Id<"linkedDevices">> {
   return await db.insert("linkedDevices", { sessionAdmin: false, ...device });
 }

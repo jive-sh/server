@@ -1,24 +1,33 @@
-import { ConvexError, v } from "convex/values";
-import { mutation, query } from "./_generated/server";
-import { signOutDevice } from "./model/linkedDevices";
-import { NOT_SIGNED_IN, extendLiveSession } from "./model/sessions";
+import { v } from "convex/values";
+import { Option, Struct } from "effect";
+import { mutation, query, type DatabaseReader } from "./_generated/server";
+import { documentOf } from "./model/documents";
+import { shownNameOf, signOutDevice } from "./model/linkedDevices";
+import { optionalField } from "./model/optionalField";
+import { deviceOfSession } from "./model/sessionAdmins";
+import { accountOf, extendLiveSession, isOnDevice, isRevoked, liveSession, notSignedIn } from "./model/sessions";
 import { usernameOf } from "./model/usernames";
 import { deviceKind } from "./schema";
-import { nameOf, resolveSession } from "./model/beforeOption";
 
-/** Renew a person's session on foreground use and return the current display name and expiry. */
+/** Renew a person's session on foreground use and return the current display name and expiry, or null for a signed-out session. */
 export const renew = mutation({
   args: { sessionToken: v.string() },
   returns: v.union(v.null(), v.object({ username: v.string(), sessionExpiresAt: v.number() })),
   handler: async (ctx, { sessionToken }) => {
-    const session = await resolveSession(ctx.db, sessionToken);
-    if (session === null) return null;
-    const account = await ctx.db.get(session.accountId);
-    if (account === null) return null;
-    const renewed = await extendLiveSession(ctx.db, session);
-    return { username: usernameOf(account), sessionExpiresAt: renewed.expiresAt };
+    const maybeSession = await liveSession(ctx.db, sessionToken);
+    const maybeAccount = await accountOf(ctx.db, maybeSession);
+    if (Option.isNone(maybeSession) || Option.isNone(maybeAccount)) return;
+    const renewed = await extendLiveSession(ctx.db, maybeSession.value);
+    return { username: usernameOf(maybeAccount.value), sessionExpiresAt: renewed.expiresAt };
   },
 });
+
+/** The live session a token opens, of an account that still exists. */
+async function sessionWithAccount(db: DatabaseReader, sessionToken: string) {
+  const maybeSession = await liveSession(db, sessionToken);
+  Option.getOrThrowWith(await accountOf(db, maybeSession), notSignedIn);
+  return Option.getOrThrowWith(maybeSession, notSignedIn);
+}
 
 /**
  * Records whether the native app holding this session has Jive enabled as an OS passkey provider on its device,
@@ -28,15 +37,11 @@ export const reportPasskeyProvider = mutation({
   args: { sessionToken: v.string(), enabled: v.boolean() },
   returns: v.object({ passkeyProviderEnabled: v.boolean(), passkeyProviderUpdatedAt: v.number() }),
   handler: async (ctx, { sessionToken, enabled }) => {
-    const session = await resolveSession(ctx.db, sessionToken);
-    if (session === null || await ctx.db.get(session.accountId) === null) throw new ConvexError(NOT_SIGNED_IN);
-    const now = Date.now();
-    await ctx.db.patch(session._id, {
-      passkeyProviderEnabled: enabled,
-      passkeyProviderUpdatedAt: now,
-    });
+    const session = await sessionWithAccount(ctx.db, sessionToken);
+    const report = { passkeyProviderEnabled: enabled, passkeyProviderUpdatedAt: Date.now() };
+    await ctx.db.patch(session._id, report);
     await extendLiveSession(ctx.db, session);
-    return { passkeyProviderEnabled: enabled, passkeyProviderUpdatedAt: now };
+    return report;
   },
 });
 
@@ -61,34 +66,35 @@ export const passkeyProviders = query({
   args: { sessionToken: v.string() },
   returns: v.array(passkeyProviderSession),
   handler: async (ctx, { sessionToken }) => {
-    const session = await resolveSession(ctx.db, sessionToken);
-    if (session === null || await ctx.db.get(session.accountId) === null) throw new ConvexError(NOT_SIGNED_IN);
-    const now = Date.now();
+    const session = await sessionWithAccount(ctx.db, sessionToken);
     const unexpired = await ctx.db
       .query("sessions")
-      .withIndex("by_account_and_expiry", (q) => q.eq("accountId", session.accountId).gt("expiresAt", now))
+      .withIndex("by_account_and_expiry", (q) => q.eq("accountId", session.accountId).gt("expiresAt", Date.now()))
       .collect();
-    const ready = unexpired.filter((entry) => entry.revokedAt === undefined && entry.passkeyProviderEnabled === true);
+    const ready = unexpired.filter((entry) => !isRevoked(entry) && Option.contains(Option.fromUndefinedOr(entry.passkeyProviderEnabled), true));
     const entries = await Promise.all(ready.map(async (entry) => {
-      const rawDevice = entry.deviceId === undefined ? null : await ctx.db.get(entry.deviceId);
-      const device = rawDevice !== null && rawDevice.accountId === session.accountId ? rawDevice : null;
-      const name = device === null ? undefined : nameOf(device);
+      const maybeDevice = await deviceOfSession(ctx.db, entry);
       return {
-        sessionId: entry._id as string,
-        ...(device === null ? {} : { deviceId: device._id as string, kind: device.kind }),
-        ...(name === undefined ? {} : { name }),
-        ...(device?.osName === undefined ? {} : { osName: device.osName }),
-        thisSession: entry._id === session._id,
-        thisDevice: device !== null && device._id === session.deviceId,
-        passkeyProviderEnabled: true as const,
-        ...(entry.passkeyProviderUpdatedAt === undefined ? {} : { passkeyProviderUpdatedAt: entry.passkeyProviderUpdatedAt }),
+        // 0 for a report from before the time was kept, so it comes last.
+        reportedAt: Option.getOrElse(Option.fromUndefinedOr(entry.passkeyProviderUpdatedAt), () => 0),
+        shown: {
+          sessionId: entry._id,
+          ...Option.match(maybeDevice, {
+            onNone: () => ({}),
+            onSome: (device) => ({ deviceId: device._id, kind: device.kind, ...optionalField("name", shownNameOf(device)), ...Struct.pick(device, ["osName"]) }),
+          }),
+          thisSession: entry._id === session._id,
+          thisDevice: Option.exists(maybeDevice, ({ _id }) => isOnDevice(session, _id)),
+          passkeyProviderEnabled: true as const,
+          ...Struct.pick(entry, ["passkeyProviderUpdatedAt"]),
+        },
       };
     }));
     return entries.sort((a, b) =>
-      Number(b.thisDevice) - Number(a.thisDevice)
-      || (b.passkeyProviderUpdatedAt ?? 0) - (a.passkeyProviderUpdatedAt ?? 0)
-      || a.sessionId.localeCompare(b.sessionId),
-    );
+      Number(b.shown.thisDevice) - Number(a.shown.thisDevice)
+      || b.reportedAt - a.reportedAt
+      || a.shown.sessionId.localeCompare(b.shown.sessionId),
+    ).map(({ shown }) => shown);
   },
 });
 
@@ -100,10 +106,10 @@ export const signOut = mutation({
   args: { sessionToken: v.string() },
   returns: v.null(),
   handler: async (ctx, { sessionToken }) => {
-    const session = await resolveSession(ctx.db, sessionToken);
-    if (session === null) return null;
-    await ctx.db.patch(session._id, { revokedAt: Date.now() });
-    if (session.deviceId !== undefined && await ctx.db.get(session.deviceId) !== null) await signOutDevice(ctx.db, session.deviceId);
-    return null;
+    const maybeSession = await liveSession(ctx.db, sessionToken);
+    if (Option.isNone(maybeSession)) return;
+    await ctx.db.patch(maybeSession.value._id, { revokedAt: Date.now() });
+    const maybeDevice = await documentOf(ctx.db, Option.fromUndefinedOr(maybeSession.value.deviceId));
+    if (Option.isSome(maybeDevice)) await signOutDevice(ctx.db, maybeDevice.value._id);
   },
 });

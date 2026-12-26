@@ -2,20 +2,22 @@ import { signInCaller as caller, executableCaller, storedCaller } from "./model/
 import { approvalRegistrations } from "./model/approvalDevices";
 import { adminSession } from "./model/sessionAdmins";
 import { challengeFor, authorize } from "./keychain";
-import { ConvexError, v } from "convex/values";
-import { Option } from "effect";
+import { ConvexError, v, type Infer } from "convex/values";
+import { Option, Struct } from "effect";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
-import { action, internalAction, internalMutation, internalQuery, mutation, query, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
+import { placeOfAddress } from "./model/ipLocation";
 import { OPEN_SIGNATURE_WINDOW_MS, claimMessage, openMessage, verifyMachineSignature } from "./model/machineKeys";
 import { machineKeyNameOf } from "./model/naming";
-import { expireRequestEvents, recordEvent } from "./model/deviceEvents";
-import { insertDevice, isUnnamedComputer, joinDevices } from "./model/linkedDevices";
-import { extendLiveSession, insertAccountSession } from "./model/sessions";
-import { SIGN_IN_REQUEST_MS, UNUSABLE_SIGN_IN_REQUEST, isPending, isUnidentifiedMachine } from "./model/signInRequests";
+import { changeEvent, expireRequestEvents, entryOfRequest, recordEvent } from "./model/deviceEvents";
+import { documentOf } from "./model/documents";
+import { computerWithKey, insertDevice, isUnnamedComputer, joinDevices, signedOutSince } from "./model/linkedDevices";
+import { optionalField } from "./model/optionalField";
+import { extendLiveSession, insertAccountSession, isLive, isRevoked } from "./model/sessions";
+import { approveSignInRequest, awaitsApproval, SIGN_IN_REQUEST_MS, UNUSABLE_SIGN_IN_REQUEST, describeMachine, isPending, isUnidentifiedMachine, shownJiveVersionOf, signInRequestNamed } from "./model/signInRequests";
 import { CLAIM_SECRET_PREFIX, SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
 import { relyingParty } from "./model/ceremony";
-import { approveSignInRequest, changeEvent, coarseLocationOf, describeMachine, deviceWithKey, eventOfRequest, jiveVersionOf, signedOutSince } from "./model/beforeOption";
 
 /**
  * Signing in a program on a person's machine (a CLI or the Jive daemon), which holds no passkey and opens no
@@ -37,6 +39,48 @@ import { approveSignInRequest, changeEvent, coarseLocationOf, describeMachine, d
  * Every call is plain Convex, so a program reaches them with `ConvexHttpClient` or `POST /api/action`.
  */
 
+const opened = v.object({
+  requestId: v.string(),
+  claimSecret: v.string(),
+  loginUrl: v.string(),
+  expiresAt: v.number(),
+  /** How many phones the request was pushed to, so the program can say to approve it there. */
+  approvalDevices: v.number(),
+});
+
+const machine = v.object({ publicKey: v.string(), osName: v.string(), keyStorage: v.string() });
+const storedMachine = v.object({ publicKey: v.string(), osName: v.string(), keyStorage: v.string(), keyName: v.optional(v.string()) });
+const location = v.object({
+  city: v.optional(v.string()),
+  region: v.optional(v.string()),
+  countryCode: v.optional(v.string()),
+  latitude: v.number(),
+  longitude: v.number(),
+});
+/** What a request keeps of the machine and programs that opened it, each absent from one that doesn't say. */
+const openedBy = v.object({
+  machine: v.optional(storedMachine),
+  callers: v.optional(v.array(caller)),
+  jiveVersion: v.optional(v.string()),
+  ipAddress: v.optional(v.string()),
+  location: v.optional(location),
+});
+
+/** Opens a request, and answers the secrets only its opener gets. */
+async function openRequest(ctx: ActionCtx, input: { readonly maybePreviousSessionToken: Option.Option<string>; readonly openedBy: Infer<typeof openedBy> }): Promise<Infer<typeof opened>> {
+  const party = await relyingParty();
+  const claimSecret = mintSecret(CLAIM_SECRET_PREFIX);
+  const approvalLinkSecret = mintSecret("");
+  const maybePreviousHash = Option.isNone(input.maybePreviousSessionToken) ? Option.none() : Option.some(await sha256Hex(input.maybePreviousSessionToken.value));
+  const { requestId, expiresAt, approvalDevices } = await ctx.runMutation(internal.signInRequests.store, {
+    claimSecretHash: await sha256Hex(claimSecret),
+    approvalLinkHash: await sha256Hex(approvalLinkSecret),
+    ...optionalField("previousSessionTokenHash", maybePreviousHash),
+    ...input.openedBy,
+  });
+  return { requestId, claimSecret, loginUrl: `${party.origin}/login?request=${requestId}&approval=${approvalLinkSecret}`, expiresAt, approvalDevices };
+}
+
 export const open = action({
   args: {
     /**
@@ -46,112 +90,90 @@ export const open = action({
      */
     previousSessionToken: v.optional(v.string()),
   },
-  returns: v.object({
-    requestId: v.string(),
-    claimSecret: v.string(),
-    loginUrl: v.string(),
-    expiresAt: v.number(),
-    /** How many phones the request was pushed to, so the program can say to approve it there. */
-    approvalDevices: v.number(),
-  }),
-  handler: async (ctx, { previousSessionToken }) => {
-    const party = await relyingParty();
-    const claimSecret = mintSecret(CLAIM_SECRET_PREFIX);
-    const approvalLinkSecret = mintSecret("");
-    const { requestId, expiresAt, approvalDevices } = await ctx.runMutation(internal.signInRequests.store, {
-      claimSecretHash: await sha256Hex(claimSecret),
-      approvalLinkHash: await sha256Hex(approvalLinkSecret),
-      ...(previousSessionToken === undefined ? {} : { previousSessionTokenHash: await sha256Hex(previousSessionToken) }),
-    });
-    return { requestId, claimSecret, loginUrl: `${party.origin}/login?request=${requestId}&approval=${approvalLinkSecret}`, expiresAt, approvalDevices };
-  },
+  returns: opened,
+  handler: async (ctx, args): Promise<Infer<typeof opened>> =>
+    await openRequest(ctx, { maybePreviousSessionToken: Option.fromUndefinedOr(args.previousSessionToken), openedBy: {} }),
 });
-
-const machine = v.object({ publicKey: v.string(), osName: v.string(), keyStorage: v.string() });
-const storedMachine = v.object({ publicKey: v.string(), osName: v.string(), keyStorage: v.string(), keyName: v.optional(v.string()) });
-const location = v.object({
-      city: v.optional(v.string()),
-      region: v.optional(v.string()),
-      countryCode: v.optional(v.string()),
-      latitude: v.number(),
-      longitude: v.number(),
-    });
 
 export const store = internalMutation({
   args: {
     claimSecretHash: v.string(),
     approvalLinkHash: v.optional(v.string()),
     previousSessionTokenHash: v.optional(v.string()),
-    machine: v.optional(storedMachine),
-    callers: v.optional(v.array(caller)),
-    jiveVersion: v.optional(v.string()),
-    ipAddress: v.optional(v.string()),
-    location: v.optional(location),
+    ...openedBy.fields,
   },
   returns: v.object({ requestId: v.string(), expiresAt: v.number(), approvalDevices: v.number() }),
-  handler: async (ctx, { claimSecretHash, approvalLinkHash, previousSessionTokenHash, machine, callers, jiveVersion, ipAddress, location: where }) => {
+  handler: async (ctx, args) => {
     const expiresAt = Date.now() + SIGN_IN_REQUEST_MS;
-    const maybePrevious = previousSessionTokenHash === undefined ? undefined : await previousSessionOf(ctx.db, previousSessionTokenHash);
-    const maybeAccountId = maybePrevious?.accountId;
+    const maybePrevious = await previousSessionOf(ctx.db, Option.fromUndefinedOr(args.previousSessionTokenHash));
+    const kept = Struct.omit(args, ["previousSessionTokenHash"]);
     const id = await ctx.db.insert("signInRequests", {
-      claimSecretHash,
-      approvalLinkHash,
+      ...kept,
       expiresAt,
-      ...(machine === undefined ? {} : { machine }),
-      ...(callers === undefined ? {} : { callers }),
-      ...(jiveVersion === undefined ? {} : { jiveVersion }),
-      ...(ipAddress === undefined ? {} : { ipAddress }),
-      ...(where === undefined ? {} : { location: where }),
-      ...(maybePrevious === undefined ? {} : { forAccountId: maybePrevious.accountId, previousSignInAt: maybePrevious.createdAt }),
-      ...(maybePrevious?.deviceId === undefined ? {} : { previousDeviceId: maybePrevious.deviceId }),
+      ...Option.match(maybePrevious, {
+        onNone: () => ({}),
+        onSome: ({ accountId, createdAt, ...session }) =>
+          ({ forAccountId: accountId, previousSignInAt: createdAt, ...optionalField("previousDeviceId", Option.fromUndefinedOr(session.deviceId)) }),
+      }),
     });
     // Anyone may open a request, so each is deleted when it expires. An unclaimed one granted nothing.
     await ctx.scheduler.runAt(expiresAt, internal.signInRequests.deleteRequest, { id });
-    if (maybeAccountId === undefined) return { requestId: id, expiresAt, approvalDevices: 0 };
-    const machineDevice = machine === undefined ? null : await deviceWithKey(ctx.db, { accountId: maybeAccountId, publicKey: machine.publicKey });
-    // Whoever holds a session's token can name it as their last one, so it says which device asks only when the token is
-    // all that device has. A machine's key says it, once the account has let that machine in.
-    const maybePreviousDevice = machine !== undefined || maybePrevious?.deviceId === undefined ? null : await ctx.db.get(maybePrevious.deviceId);
-    const askingDevice = machineDevice ?? (maybePreviousDevice !== null && isUnnamedComputer(maybePreviousDevice) ? maybePreviousDevice : null);
-    const maybeDeviceId = askingDevice?._id;
+    if (Option.isNone(maybePrevious)) return { requestId: id, expiresAt, approvalDevices: 0 };
+    const { accountId } = maybePrevious.value;
+    const maybeAsking = await deviceAsking(ctx.db, { previous: maybePrevious.value, maybeMachine: Option.fromUndefinedOr(kept.machine) });
     await recordEvent(ctx.db, {
-      accountId: maybeAccountId,
+      accountId,
       at: Date.now(),
       event: "request",
       outcome: "pending",
       requestId: id,
-      ...(maybeDeviceId === undefined ? {} : { deviceId: maybeDeviceId }),
-      ...(callers === undefined ? {} : { callers }),
-      ...(ipAddress === undefined ? {} : { ipAddress }),
-      ...(where === undefined ? {} : { location: where }),
+      ...optionalField("deviceId", Option.map(maybeAsking, ({ _id }) => _id)),
+      ...Struct.pick(kept, ["callers", "ipAddress", "location"]),
     });
-    const devices = await approvalRegistrations(ctx.db, maybeAccountId);
+    const devices = await approvalRegistrations(ctx.db, accountId);
     if (devices.length > 0) {
-      await ctx.scheduler.runAfter(0, internal.approvalDevices.pushSignInRequest, { accountId: maybeAccountId, requestId: id, expiresAt });
+      await ctx.scheduler.runAfter(0, internal.approvalDevices.pushSignInRequest, { accountId, requestId: id, expiresAt });
     }
     return { requestId: id, expiresAt, approvalDevices: devices.length };
   },
 });
 
-/** The account a session token was issued to and when, expired or not; undefined when it is unknown, was revoked, its device was signed out since, or the passkey that opened it was removed. */
-async function previousSessionOf(db: DatabaseReader, tokenHash: string): Promise<{ readonly accountId: Id<"accounts">; readonly createdAt: number; readonly deviceId: Id<"linkedDevices"> | undefined } | undefined> {
-  const session = await db.query("sessions").withIndex("by_token_hash", (q) => q.eq("tokenHash", tokenHash)).unique();
-  const device = session?.deviceId === undefined ? null : await db.get(session.deviceId);
-  if (session?.passkeyId !== undefined && await db.get(session.passkeyId) === null) return undefined;
-  return session === null || session.revokedAt !== undefined || signedOutSince(device, session.createdAt) ? undefined : { accountId: session.accountId, createdAt: session.createdAt, deviceId: session.deviceId };
+/**
+ * The device a request comes from; none while that isn't known. Whoever holds a session's token can name it as their last
+ * one, so it says which device asks only when the token is all that device has. A machine's key says it, once the account
+ * has let that machine in.
+ */
+async function deviceAsking(db: DatabaseReader, input: {
+  readonly previous: Doc<"sessions">;
+  readonly maybeMachine: Option.Option<Infer<typeof storedMachine>>;
+}): Promise<Option.Option<Doc<"linkedDevices">>> {
+  const { previous, maybeMachine } = input;
+  return Option.isSome(maybeMachine)
+    ? await computerWithKey(db, { accountId: previous.accountId, publicKey: maybeMachine.value.publicKey })
+    : Option.filter(await documentOf(db, Option.fromUndefinedOr(previous.deviceId)), isUnnamedComputer);
+}
+
+/** The session a token was issued to, expired or not; none when it is unknown, was revoked, its device was signed out since, or the passkey that opened it was removed. */
+async function previousSessionOf(db: DatabaseReader, maybeTokenHash: Option.Option<string>): Promise<Option.Option<Doc<"sessions">>> {
+  if (Option.isNone(maybeTokenHash)) return Option.none();
+  const maybeSession = Option.fromNullOr(await db.query("sessions").withIndex("by_token_hash", (q) => q.eq("tokenHash", maybeTokenHash.value)).unique());
+  if (Option.isNone(maybeSession)) return Option.none();
+  const session = maybeSession.value;
+  const maybeDevice = await documentOf(db, Option.fromUndefinedOr(session.deviceId));
+  const maybePasskeyId = Option.fromUndefinedOr(session.passkeyId);
+  const isPasskeyGone = Option.isSome(maybePasskeyId) && Option.isNone(await documentOf(db, maybePasskeyId));
+  const isSignedOut = isRevoked(session) || Option.exists(maybeDevice, (device) => signedOutSince(device, session.createdAt));
+  return isPasskeyGone || isSignedOut ? Option.none() : maybeSession;
 }
 
 export const deleteRequest = internalMutation({
   args: { id: v.id("signInRequests") },
   returns: v.null(),
   handler: async (ctx, { id }) => {
-    if (await ctx.db.get(id) !== null) await ctx.db.delete(id);
+    if (Option.isSome(Option.fromNullOr(await ctx.db.get(id)))) await ctx.db.delete(id);
     await expireRequestEvents(ctx.db, id);
-    return null;
   },
 });
-
-const opened = v.object({ requestId: v.string(), claimSecret: v.string(), loginUrl: v.string(), expiresAt: v.number(), approvalDevices: v.number() });
 
 /**
  * Opens a request for `jive-daemon` on behalf of the programs in `callers`, after checking the machine signed
@@ -169,33 +191,31 @@ export const openForMachine = internalAction({
     ipAddress: v.optional(v.string()),
   },
   returns: v.union(v.object({ status: v.literal("opened"), request: opened }), v.object({ status: v.literal("refused"), reason: v.string() })),
-  handler: async (ctx, { previousSessionToken, machine: opener, signedAt, signature, callers, jiveVersion, ipAddress }) => {
+  handler: async (ctx, { machine: opener, signedAt, signature, callers, ...said }) => {
     if (Math.abs(Date.now() - signedAt) > OPEN_SIGNATURE_WINDOW_MS) {
       return { status: "refused", reason: "the machine's clock is more than 5 minutes from Jive's; set the clock right and try again" } as const;
     }
     if (!await verifyMachineSignature({ publicKey: opener.publicKey, message: openMessage({ publicKey: opener.publicKey, signedAt }), signature })) {
       return { status: "refused", reason: "the request was not signed by the machine key it names" } as const;
     }
-    const party = await relyingParty();
-    const claimSecret = mintSecret(CLAIM_SECRET_PREFIX);
-    const approvalLinkSecret = mintSecret("");
-    const where = ipAddress === undefined ? undefined : await coarseLocationOf(ipAddress);
-    const { requestId, expiresAt, approvalDevices } = await ctx.runMutation(internal.signInRequests.store, {
-      claimSecretHash: await sha256Hex(claimSecret),
-      approvalLinkHash: await sha256Hex(approvalLinkSecret),
-      ...(previousSessionToken === undefined ? {} : { previousSessionTokenHash: await sha256Hex(previousSessionToken) }),
-      machine: {
-        publicKey: opener.publicKey,
-        osName: opener.osName.trim().slice(0, 80),
-        keyStorage: opener.keyStorage,
-        keyName: await machineKeyNameOf(opener.publicKey),
+    const maybeIpAddress = Option.fromUndefinedOr(said.ipAddress);
+    const maybeLocation = Option.isNone(maybeIpAddress) ? Option.none() : await placeOfAddress(maybeIpAddress.value);
+    const request = await openRequest(ctx, {
+      maybePreviousSessionToken: Option.fromUndefinedOr(said.previousSessionToken),
+      openedBy: {
+        machine: {
+          publicKey: opener.publicKey,
+          osName: opener.osName.trim().slice(0, 80),
+          keyStorage: opener.keyStorage,
+          keyName: await machineKeyNameOf(opener.publicKey),
+        },
+        callers: callers.slice(0, MAX_CALLERS).map(storedCaller),
+        ...optionalField("jiveVersion", Option.map(Option.fromUndefinedOr(said.jiveVersion), (jiveVersion) => jiveVersion.slice(0, 40))),
+        ...optionalField("ipAddress", maybeIpAddress),
+        ...optionalField("location", maybeLocation),
       },
-      callers: callers.slice(0, MAX_CALLERS).map(storedCaller),
-      ...(jiveVersion === undefined ? {} : { jiveVersion: jiveVersion.slice(0, 40) }),
-      ...(ipAddress === undefined ? {} : { ipAddress }),
-      ...(where === undefined ? {} : { location: where }),
     });
-    return { status: "opened", request: { requestId, claimSecret, loginUrl: `${party.origin}/login?request=${requestId}&approval=${approvalLinkSecret}`, expiresAt, approvalDevices } } as const;
+    return { status: "opened", request } as const;
   },
 });
 
@@ -213,18 +233,27 @@ export const addCaller = action({
     await ctx.runMutation(internal.signInRequests.appendCaller, { requestId, claimSecretHash: await sha256Hex(claimSecret), caller: storedCaller(joining) }),
 });
 
+/** The pending request of that id, for whoever proves its claim secret. */
+const claimableRequest = async (db: DatabaseReader, input: { readonly requestId: string; readonly claimSecretHash: string }): Promise<Option.Option<Doc<"signInRequests">>> =>
+  Option.filter(await signInRequestNamed(db, input.requestId), (request) => request.claimSecretHash === input.claimSecretHash && isPending(request));
+
+/** The programs a request names, as they are shown and kept. */
+const callersOf = (request: Doc<"signInRequests">) => Option.getOrElse(Option.fromUndefinedOr(request.callers), () => []);
+
 export const appendCaller = internalMutation({
   args: { requestId: v.string(), claimSecretHash: v.string(), caller },
   returns: v.union(v.literal("added"), v.literal("gone")),
   handler: async (ctx, { requestId, claimSecretHash, caller: joining }) => {
-    const id = ctx.db.normalizeId("signInRequests", requestId);
-    const request = id === null ? null : await ctx.db.get(id);
-    if (request === null || request.claimSecretHash !== claimSecretHash || !isPending(request)) return "gone";
-    const callers = (request.callers ?? []).map(storedCaller);
+    const maybeRequest = await claimableRequest(ctx.db, { requestId, claimSecretHash });
+    if (Option.isNone(maybeRequest)) return "gone";
+    const request = maybeRequest.value;
+    const callers = callersOf(request).map(storedCaller);
     if (callers.length < MAX_CALLERS) {
-      await ctx.db.patch(request._id, { callers: [...callers, joining] });
-      const event = request.forAccountId === undefined ? null : await eventOfRequest(ctx.db, { requestId: request._id, accountId: request.forAccountId });
-      if (event !== null) await ctx.db.patch(event._id, { callers: [...callers, joining] });
+      const joined = { callers: [...callers, joining] };
+      await ctx.db.patch(request._id, joined);
+      const maybeAccountId = Option.fromUndefinedOr(request.forAccountId);
+      const maybeEntry = Option.isNone(maybeAccountId) ? Option.none() : await entryOfRequest(ctx.db, { requestId: request._id, accountId: maybeAccountId.value });
+      if (Option.isSome(maybeEntry)) await ctx.db.patch(maybeEntry.value._id, joined);
     }
     return "added";
   },
@@ -251,20 +280,21 @@ export const describe = query({
     unidentifiedMachine: v.optional(v.object({ previousSignInAt: v.optional(v.number()) })),
   })),
   handler: async (ctx, { requestId }) => {
-    const id = ctx.db.normalizeId("signInRequests", requestId);
-    const request = id === null ? null : await ctx.db.get(id);
-    if (request === null || !isPending(request)) return null;
-    const jiveVersion = jiveVersionOf(request);
-    const machineShown = request.machine === undefined ? undefined : await describeMachine(ctx.db, { accountId: request.forAccountId, machine: request.machine });
+    const maybeRequest = Option.filter(await signInRequestNamed(ctx.db, requestId), isPending);
+    if (Option.isNone(maybeRequest)) return;
+    const request = maybeRequest.value;
+    const maybeOpener = Option.fromUndefinedOr(request.machine);
+    const maybeMachine = Option.isNone(maybeOpener)
+      ? Option.none()
+      : Option.some(await describeMachine(ctx.db, { maybeAccountId: Option.fromUndefinedOr(request.forAccountId), machine: maybeOpener.value }));
     return {
-      status: request.approvedAccountId === undefined ? "pending" : "approved",
-      ...(machineShown === undefined ? {} : { machine: machineShown }),
-      callers: (request.callers ?? []).map(executableCaller),
+      status: awaitsApproval(request) ? "pending" : "approved",
+      ...optionalField("machine", maybeMachine),
+      callers: callersOf(request).map(executableCaller),
       requestedAt: request._creationTime,
-      ...(jiveVersion === undefined ? {} : { jiveVersion }),
-      ...(request.ipAddress === undefined ? {} : { ipAddress: request.ipAddress }),
-      ...(request.location === undefined ? {} : { location: request.location }),
-      ...(isUnidentifiedMachine(request) ? { unidentifiedMachine: request.previousSignInAt === undefined ? {} : { previousSignInAt: request.previousSignInAt } } : {}),
+      ...optionalField("jiveVersion", shownJiveVersionOf(request)),
+      ...Struct.pick(request, ["ipAddress", "location"]),
+      ...(isUnidentifiedMachine(request) ? { unidentifiedMachine: Struct.pick(request, ["previousSignInAt"]) } : {}),
     } as const;
   },
 });
@@ -285,11 +315,13 @@ export const claim = action({
     v.object({ status: v.literal("approved"), sessionToken: v.string(), expiresAt: v.number() }),
     v.object({ status: v.literal("gone") }),
   ),
-  handler: async (ctx, { requestId, claimSecret, signature }) => {
-    const maybeMachineKey = await ctx.runQuery(internal.signInRequests.machineKeyOf, { requestId });
-    if (maybeMachineKey !== null) {
-      const proven = signature !== undefined && await verifyMachineSignature({ publicKey: maybeMachineKey, message: claimMessage(requestId), signature });
-      if (!proven) return { status: "gone" } as const;
+  handler: async (ctx, { requestId, claimSecret, ...proof }) => {
+    const maybeMachineKey = Option.fromNullOr(await ctx.runQuery(internal.signInRequests.machineKeyOf, { requestId }));
+    if (Option.isSome(maybeMachineKey)) {
+      const maybeSignature = Option.fromUndefinedOr(proof.signature);
+      const isProven = Option.isSome(maybeSignature)
+        && await verifyMachineSignature({ publicKey: maybeMachineKey.value, message: claimMessage(requestId), signature: maybeSignature.value });
+      if (!isProven) return { status: "gone" } as const;
     }
     const sessionToken = mintSecret(SESSION_TOKEN_PREFIX);
     const outcome = await ctx.runMutation(internal.signInRequests.claimWithToken, {
@@ -304,6 +336,17 @@ export const claim = action({
 /** How long the session a phone link opened may add its passkey: as long as the link itself could be claimed. */
 const ADD_PASSKEY_MS = SIGN_IN_REQUEST_MS;
 
+/** Whether the request was approved on a device signed out since, which ended what it was approved for, though it hadn't been claimed. */
+async function isApprovalUndone(db: DatabaseReader, request: Doc<"signInRequests">, accountId: Id<"accounts">): Promise<boolean> {
+  const maybeApprovedAt = Option.fromUndefinedOr(request.approvedAt);
+  if (Option.isNone(maybeApprovedAt)) return false;
+  const maybeMachine = Option.fromUndefinedOr(request.machine);
+  const maybeAsking = Option.isSome(maybeMachine)
+    ? await computerWithKey(db, { accountId, publicKey: maybeMachine.value.publicKey })
+    : await documentOf(db, Option.fromUndefinedOr(request.previousDeviceId));
+  return Option.exists(maybeAsking, (asking) => asking.accountId === accountId && signedOutSince(asking, maybeApprovedAt.value));
+}
+
 /** Marks the request claimed and opens the program's session in one transaction, so a request yields one session. */
 export const claimWithToken = internalMutation({
   args: { requestId: v.string(), claimSecretHash: v.string(), tokenHash: v.string() },
@@ -313,30 +356,25 @@ export const claimWithToken = internalMutation({
     v.object({ status: v.literal("gone") }),
   ),
   handler: async (ctx, { requestId, claimSecretHash, tokenHash }) => {
-    const id = ctx.db.normalizeId("signInRequests", requestId);
-    const request = id === null ? null : await ctx.db.get(id);
+    const gone = { status: "gone" } as const;
+    const maybeRequest = await claimableRequest(ctx.db, { requestId, claimSecretHash });
     const now = Date.now();
-    if (request === null || request.claimSecretHash !== claimSecretHash || !isPending(request)) {
-      return { status: "gone" } as const;
-    }
-    if (request.approvedAccountId === undefined) return { status: "pending" } as const;
+    if (Option.isNone(maybeRequest)) return gone;
+    const request = maybeRequest.value;
+    const maybeApprovedAccountId = Option.fromUndefinedOr(request.approvedAccountId);
+    if (Option.isNone(maybeApprovedAccountId)) return { status: "pending" } as const;
+    const accountId = maybeApprovedAccountId.value;
     // The account is read again at claim time: one deleted since approving gets no session.
-    if (await ctx.db.get(request.approvedAccountId) === null) return { status: "gone" } as const;
-    const accountId = request.approvedAccountId;
+    if (Option.isNone(Option.fromNullOr(await ctx.db.get(accountId)))) return gone;
     // So is the passkey that approved it, and for a phone link the session that opened it: the link ends with either.
-    const maybePasskeyId = request.approvedPasskeyId ?? request.addsPasskeyAuthorizedBy;
-    if (maybePasskeyId !== undefined && (await ctx.db.get(maybePasskeyId))?.accountId !== accountId) return { status: "gone" } as const;
-    if (request.addsPasskeyAuthorizedBy !== undefined) {
-      const opener = request.openedBySessionId === undefined ? null : await ctx.db.get(request.openedBySessionId);
-      if (opener === null || opener.accountId !== accountId || opener.revokedAt !== undefined || opener.expiresAt <= now) return { status: "gone" } as const;
+    const maybeLinkPasskeyId = Option.fromUndefinedOr(request.addsPasskeyAuthorizedBy);
+    const maybePasskeyId = Option.orElse(Option.fromUndefinedOr(request.approvedPasskeyId), () => maybeLinkPasskeyId);
+    if (Option.isSome(maybePasskeyId) && !Option.exists(await documentOf(ctx.db, maybePasskeyId), (passkey) => passkey.accountId === accountId)) return gone;
+    if (Option.isSome(maybeLinkPasskeyId)) {
+      const maybeOpener = await documentOf(ctx.db, Option.fromUndefinedOr(request.openedBySessionId));
+      if (!Option.exists(maybeOpener, (opener) => opener.accountId === accountId && isLive(opener))) return gone;
     }
-    // Signing the device out since ended what it was approved for, though it hadn't been claimed.
-    if (request.approvedAt !== undefined) {
-      const asking = request.machine !== undefined
-        ? await deviceWithKey(ctx.db, { accountId, publicKey: request.machine.publicKey })
-        : request.previousDeviceId === undefined ? null : await ctx.db.get(request.previousDeviceId);
-      if (asking?.accountId === accountId && signedOutSince(asking, request.approvedAt)) return { status: "gone" } as const;
-    }
+    if (await isApprovalUndone(ctx.db, request, accountId)) return gone;
     await ctx.db.patch(request._id, { claimedAt: now });
     const deviceId = await deviceClaiming(ctx.db, { request, accountId, now });
     const { sessionId, expiresAt } = await insertAccountSession(ctx.db, {
@@ -344,17 +382,17 @@ export const claimWithToken = internalMutation({
       tokenHash,
       origin: "signInRequest",
       deviceId,
-      maybePasskeyId: Option.fromUndefinedOr(maybePasskeyId),
-      maybeAddsPasskey: Option.map(Option.fromUndefinedOr(request.addsPasskeyAuthorizedBy), (authorizedBy) => ({ authorizedBy, until: now + ADD_PASSKEY_MS })),
+      maybePasskeyId,
+      maybeAddsPasskey: Option.map(maybeLinkPasskeyId, (authorizedBy) => ({ authorizedBy, until: now + ADD_PASSKEY_MS })),
     });
-    if (request.addsPasskeyAuthorizedBy !== undefined) {
+    if (Option.isSome(maybeLinkPasskeyId)) {
       await recordEvent(ctx.db, {
         accountId, deviceId, at: now, event: "phoneLink", outcome: "signedIn", sessionId,
-        ...(request.openedBySessionId === undefined ? {} : { decidedBySessionId: request.openedBySessionId }),
+        ...optionalField("decidedBySessionId", Option.fromUndefinedOr(request.openedBySessionId)),
       });
     } else {
-      const event = await eventOfRequest(ctx.db, { requestId: request._id, accountId });
-      if (event !== null && event.deviceId === undefined) await changeEvent(ctx.db, { event, change: { deviceId } });
+      const maybeEntry = Option.filter(await entryOfRequest(ctx.db, { requestId: request._id, accountId }), (entry) => Option.isNone(Option.fromUndefinedOr(entry.deviceId)));
+      if (Option.isSome(maybeEntry)) await changeEvent(ctx.db, { ...maybeEntry.value, deviceId });
     }
     return { status: "approved", expiresAt } as const;
   },
@@ -372,16 +410,19 @@ async function deviceClaiming(db: DatabaseWriter, input: {
   readonly now: number;
 }): Promise<Id<"linkedDevices">> {
   const { request, accountId, now } = input;
-  const named = request.previousDeviceId === undefined ? null : await db.get(request.previousDeviceId);
-  const maybePrevious = named !== null && named.accountId === accountId && isUnnamedComputer(named) ? named : null;
-  const machine = request.machine === undefined ? null : await deviceWithKey(db, { accountId, publicKey: request.machine.publicKey });
-  if (machine !== null) {
-    if (maybePrevious !== null) await joinDevices(db, { from: maybePrevious, into: machine });
-    return machine._id;
+  const maybePrevious = Option.filter(
+    await documentOf(db, Option.fromUndefinedOr(request.previousDeviceId)),
+    (device) => device.accountId === accountId && isUnnamedComputer(device),
+  );
+  const maybeOpener = Option.fromUndefinedOr(request.machine);
+  const maybeMachine = Option.isNone(maybeOpener) ? Option.none() : await computerWithKey(db, { accountId, publicKey: maybeOpener.value.publicKey });
+  if (Option.isSome(maybeMachine)) {
+    if (Option.isSome(maybePrevious)) await joinDevices(db, { from: maybePrevious.value, into: maybeMachine.value });
+    return maybeMachine.value._id;
   }
-  if (maybePrevious !== null && request.machine === undefined) {
-    await db.patch(maybePrevious._id, { lastSignedInAt: now });
-    return maybePrevious._id;
+  if (Option.isSome(maybePrevious) && Option.isNone(maybeOpener)) {
+    await db.patch(maybePrevious.value._id, { lastSignedInAt: now });
+    return maybePrevious.value._id;
   }
   return await insertDevice(db, {
     accountId,
@@ -390,26 +431,28 @@ async function deviceClaiming(db: DatabaseWriter, input: {
     trusted: false,
     firstSeenAt: now,
     lastSignedInAt: now,
-    ...(request.addsPasskeyAuthorizedBy === undefined ? {} : { phoneLinkedAt: now }),
+    ...optionalField("phoneLinkedAt", Option.as(Option.fromUndefinedOr(request.addsPasskeyAuthorizedBy), now)),
   });
 }
 
-/** A notification names a request. Only an admin session of the account it was sent to can act on it. */
+/** A notification names a request. Only an admin session of the account it was sent to can act on it, and never on the device's own. */
 async function adminRequest(db: DatabaseReader, { sessionToken, requestId }: { sessionToken: string; requestId: string }) {
   const { session, device } = await adminSession(db, sessionToken);
-  const id = db.normalizeId("signInRequests", requestId);
-  const request = id === null ? null : await db.get(id);
-  if (request === null || request.forAccountId !== session.accountId || request.approvedAccountId !== undefined || !isPending(request)
-      || request.previousDeviceId === device._id
-      || (device.publicKey !== undefined && request.machine?.publicKey === device.publicKey)) {
-    throw new ConvexError(UNUSABLE_SIGN_IN_REQUEST);
-  }
+  const isOwn = (request: Doc<"signInRequests">) =>
+    Option.contains(Option.fromUndefinedOr(request.previousDeviceId), device._id)
+    || Option.exists(Option.fromUndefinedOr(device.publicKey), (publicKey) =>
+      Option.exists(Option.fromUndefinedOr(request.machine), (opener) => opener.publicKey === publicKey));
+  const maybeRequest = Option.filter(await signInRequestNamed(db, requestId), (request) =>
+    Option.contains(Option.fromUndefinedOr(request.forAccountId), session.accountId) && awaitsApproval(request) && !isOwn(request));
+  const request = Option.getOrThrowWith(maybeRequest, () => new ConvexError(UNUSABLE_SIGN_IN_REQUEST));
   return { session, device, request };
 }
 
+const subject = v.object({ deviceId: v.id("linkedDevices"), requestId: v.id("signInRequests") });
+
 export const approvalSubject = internalQuery({
   args: { sessionToken: v.string(), requestId: v.string() },
-  returns: v.object({ deviceId: v.id("linkedDevices"), requestId: v.id("signInRequests") }),
+  returns: subject,
   handler: async (ctx, args) => {
     const { device, request } = await adminRequest(ctx.db, args);
     return { deviceId: device._id, requestId: request._id };
@@ -420,33 +463,34 @@ export const approveOptions = action({
   args: { sessionToken: v.string(), requestId: v.string() },
   returns: v.object({ options: v.any() }),
   handler: async (ctx, args): Promise<{ options: unknown }> => {
-    const subject = await ctx.runQuery(internal.signInRequests.approvalSubject, args);
-    return await challengeFor(ctx, { sessionToken: args.sessionToken, purpose: "approveAsSessionAdmin", ...subject });
+    const asked: Infer<typeof subject> = await ctx.runQuery(internal.signInRequests.approvalSubject, args);
+    return await challengeFor(ctx, { sessionToken: args.sessionToken, change: { purpose: "approveAsSessionAdmin", ...asked } });
   },
 });
 
 export const approve = action({
   args: { sessionToken: v.string(), requestId: v.string(), challenge: v.string(), response: v.any(), trustedMachineName: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx, { sessionToken, requestId, challenge, response, trustedMachineName }): Promise<null> => {
-    const subject = await ctx.runQuery(internal.signInRequests.approvalSubject, { sessionToken, requestId });
-    const { passkeyId } = await authorize(ctx, { sessionToken, challenge, response, purpose: "approveAsSessionAdmin", ...subject });
-    return await ctx.runMutation(internal.signInRequests.approveFromDevice, { sessionToken, ...subject, passkeyId, trustedMachineName });
+  handler: async (ctx, { sessionToken, requestId, challenge, response, ...trust }) => {
+    const asked: Infer<typeof subject> = await ctx.runQuery(internal.signInRequests.approvalSubject, { sessionToken, requestId });
+    const { passkeyId } = await authorize(ctx, { sessionToken, change: { purpose: "approveAsSessionAdmin", ...asked }, challenge, response });
+    await ctx.runMutation(internal.signInRequests.approveFromDevice, { sessionToken, ...asked, passkeyId, ...trust });
   },
 });
 
 export const approveFromDevice = internalMutation({
   args: { sessionToken: v.string(), requestId: v.id("signInRequests"), deviceId: v.id("linkedDevices"), passkeyId: v.id("passkeys"), trustedMachineName: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx, { sessionToken, requestId, deviceId, passkeyId, trustedMachineName }) => {
+  handler: async (ctx, { sessionToken, requestId, deviceId, passkeyId, ...trust }) => {
     const { session, device } = await adminRequest(ctx.db, { sessionToken, requestId });
-    if (device._id !== deviceId || (await ctx.db.get(passkeyId))?.accountId !== session.accountId) {
-      throw new ConvexError(UNUSABLE_SIGN_IN_REQUEST);
-    }
-    await approveSignInRequest(ctx, { requestId, accountId: session.accountId, passkeyId, sessionId: session._id, maybeTrustedMachineName: trustedMachineName });
+    const isPasskeyOfAccount = Option.exists(Option.fromNullOr(await ctx.db.get(passkeyId)), (passkey) => passkey.accountId === session.accountId);
+    if (device._id !== deviceId || !isPasskeyOfAccount) throw new ConvexError(UNUSABLE_SIGN_IN_REQUEST);
+    await approveSignInRequest(ctx, {
+      requestId, maybeApprovalLinkHash: Option.none(), accountId: session.accountId, passkeyId, sessionId: session._id,
+      maybeTrustedMachineName: Option.fromUndefinedOr(trust.trustedMachineName),
+    });
     await ctx.db.patch(passkeyId, { lastUsedAt: Date.now() });
     await extendLiveSession(ctx.db, session);
-    return null;
   },
 });
 
@@ -461,9 +505,8 @@ export const refuse = mutation({
     const { session, request } = await adminRequest(ctx.db, { sessionToken, requestId });
     await extendLiveSession(ctx.db, session);
     await ctx.db.patch(request._id, { refusedAt: Date.now() });
-    const event = await eventOfRequest(ctx.db, { requestId: request._id, accountId: session.accountId });
-    if (event !== null) await changeEvent(ctx.db, { event, change: { outcome: "refused", decidedBySessionId: session._id } });
-    return null;
+    const maybeEntry = await entryOfRequest(ctx.db, { requestId: request._id, accountId: session.accountId });
+    if (Option.isSome(maybeEntry)) await changeEvent(ctx.db, { ...maybeEntry.value, outcome: "refused", decidedBySessionId: session._id });
   },
 });
 
@@ -472,8 +515,7 @@ export const machineKeyOf = internalQuery({
   args: { requestId: v.string() },
   returns: v.union(v.null(), v.string()),
   handler: async (ctx, { requestId }) => {
-    const id = ctx.db.normalizeId("signInRequests", requestId);
-    const request = id === null ? null : await ctx.db.get(id);
-    return request?.machine?.publicKey ?? null;
+    const maybeOpener = Option.flatMapNullishOr(await signInRequestNamed(ctx.db, requestId), (request) => request.machine);
+    return Option.match(maybeOpener, { onNone: () => {}, onSome: ({ publicKey }) => publicKey });
   },
 });

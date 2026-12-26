@@ -1,11 +1,12 @@
 import { ConvexError, v } from "convex/values";
-import { Effect, Schema, pipe } from "effect";
+import { Array as Arr, Effect, Option, Schema, pipe } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { internal } from "./_generated/api";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
-import { approvalRegistrations } from "./model/approvalDevices";
+import { approvalRegistrations, registrationWithToken } from "./model/approvalDevices";
+import { liveSession } from "./model/sessions";
 import { UPDATE_FOR_SESSIONS } from "./model/sessionAdmins";
-import { describeMachine, resolveSession, signInRequestNotification } from "./model/beforeOption";
+import { describeMachine, signInRequestNotification } from "./model/signInRequests";
 
 /**
  * Phone approval (Alex, 2026-11-01: "once an account is registered someone can enable phone approval such that
@@ -44,9 +45,9 @@ export const list = query({
   args: { sessionToken: v.string() },
   returns: v.union(v.null(), v.array(device)),
   handler: async (ctx, { sessionToken }) => {
-    const session = await resolveSession(ctx.db, sessionToken);
-    if (session === null) return null;
-    return (await approvalRegistrations(ctx.db, session.accountId)).map(({ label, createdAt }) => ({ label, createdAt }));
+    const maybeSession = await liveSession(ctx.db, sessionToken);
+    if (Option.isNone(maybeSession)) return;
+    return (await approvalRegistrations(ctx.db, maybeSession.value.accountId)).map(({ label, createdAt }) => ({ label, createdAt }));
   },
 });
 
@@ -54,11 +55,13 @@ export const pushTargets = internalQuery({
   args: { accountId: v.id("accounts"), requestId: v.id("signInRequests") },
   returns: v.object({ title: v.string(), body: v.string(), expoPushTokens: v.array(v.string()) }),
   handler: async (ctx, { accountId, requestId }) => {
-    const request = await ctx.db.get(requestId);
+    const maybeRequest = Option.fromNullOr(await ctx.db.get(requestId));
     const devices = await approvalRegistrations(ctx.db, accountId);
-    const maybeMachine = request?.machine === undefined ? undefined : await describeMachine(ctx.db, { accountId, machine: request.machine });
-    const { title, body } = signInRequestNotification(request, maybeMachine);
-    return { title, body, expoPushTokens: devices.map((row) => row.expoPushToken) };
+    const maybeOpener = Option.flatMapNullishOr(maybeRequest, (request) => request.machine);
+    const maybeMachine = Option.isNone(maybeOpener)
+      ? Option.none()
+      : Option.some(await describeMachine(ctx.db, { maybeAccountId: Option.some(accountId), machine: maybeOpener.value }));
+    return { ...signInRequestNotification({ maybeRequest, maybeMachine }), expoPushTokens: devices.map((row) => row.expoPushToken) };
   },
 });
 
@@ -67,17 +70,16 @@ export const forgetUnregistered = internalMutation({
   returns: v.null(),
   handler: async (ctx, { expoPushTokens }) => {
     for (const expoPushToken of expoPushTokens) {
-      const row = await ctx.db.query("approvalDevices").withIndex("by_expo_push_token", (q) => q.eq("expoPushToken", expoPushToken)).unique();
-      if (row !== null) await ctx.db.delete(row._id);
+      const maybeRegistration = await registrationWithToken(ctx.db, expoPushToken);
+      if (Option.isSome(maybeRegistration)) await ctx.db.delete(maybeRegistration.value._id);
     }
-    return null;
   },
 });
 
 const Tickets = Schema.Struct({
   data: Schema.Array(Schema.Struct({
     status: Schema.String,
-    details: Schema.optionalKey(Schema.Struct({ error: Schema.optionalKey(Schema.String) })),
+    details: Schema.OptionFromOptionalKey(Schema.Struct({ error: Schema.OptionFromOptionalKey(Schema.String) })),
   })),
 });
 
@@ -92,7 +94,7 @@ export const pushSignInRequest = internalAction({
   handler: async (ctx, { accountId, requestId, expiresAt }) => {
     const { title, body, expoPushTokens } = await ctx.runQuery(internal.approvalDevices.pushTargets, { accountId, requestId });
     const targets = expoPushTokens.slice(0, 100);
-    if (targets.length === 0) return null;
+    if (targets.length === 0) return;
     const ttl = Math.max(1, Math.floor((expiresAt - Date.now()) / 1000));
     const messages = targets.map((to) => ({
       to,
@@ -104,7 +106,7 @@ export const pushSignInRequest = internalAction({
       channelId: SIGN_IN_REQUEST_CHANNEL,
     }));
     // Tests point it at a fake push service.
-    const url = process.env.EXPO_PUSH_URL ?? "https://exp.host/--/api/v2/push/send";
+    const url = Option.getOrElse(Option.fromUndefinedOr(process.env["EXPO_PUSH_URL"]), () => "https://exp.host/--/api/v2/push/send");
     const tickets = await Effect.runPromise(pipe(
       Effect.gen(function* () {
         const client = HttpClient.filterStatusOk(yield* HttpClient.HttpClient);
@@ -114,8 +116,9 @@ export const pushSignInRequest = internalAction({
       }),
       Effect.provide(FetchHttpClient.layer),
     ));
-    const unregistered = targets.filter((_, index) => tickets.data[index]?.details?.error === "DeviceNotRegistered");
+    // Expo answers one ticket for each message, in their order.
+    const errorOf = (index: number) => pipe(Arr.get(tickets.data, index), Option.flatMap(({ details }) => details), Option.flatMap(({ error }) => error));
+    const unregistered = targets.filter((_, index) => Option.contains(errorOf(index), "DeviceNotRegistered"));
     if (unregistered.length > 0) await ctx.runMutation(internal.approvalDevices.forgetUnregistered, { expoPushTokens: unregistered });
-    return null;
   },
 });

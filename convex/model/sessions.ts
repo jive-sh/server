@@ -62,6 +62,9 @@ export const permissionToAddPasskey = (session: Pick<Doc<"sessions">, "addsPassk
 /** Whether the session was signed out, with its device or by itself. */
 export const isRevoked = (session: Pick<Doc<"sessions">, "revokedAt">): boolean => Option.isSome(Option.fromUndefinedOr(session.revokedAt));
 
+/** Whether this is the device the session is on. */
+export const isOnDevice = (session: Pick<Doc<"sessions">, "deviceId">, deviceId: Id<"linkedDevices">): boolean => Option.contains(Option.fromUndefinedOr(session.deviceId), deviceId);
+
 /** Whether the session can still be used: neither revoked nor expired. */
 export const isLive = (session: Pick<Doc<"sessions">, "revokedAt" | "expiresAt">): boolean => !isRevoked(session) && session.expiresAt > Date.now();
 

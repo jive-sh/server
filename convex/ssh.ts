@@ -1,9 +1,9 @@
-import { ConvexError, v } from "convex/values";
+import { v } from "convex/values";
+import { Option, Schema } from "effect";
 import { components, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { action, internalAction, internalMutation, internalQuery, query, type ActionCtx } from "./_generated/server";
-import { NOT_SIGNED_IN } from "./model/sessions";
-import { resolveAndExtendSession, resolveSession } from "./model/beforeOption";
+import { action, internalAction, internalMutation, internalQuery, query, type ActionCtx, type QueryCtx } from "./_generated/server";
+import { accountOf, extendedSession, liveSession, notSignedIn } from "./model/sessions";
 
 /**
  * Signing with the account's SSH key on the server (Alex, 2026-11-01: "There's just an ssh sign request. You don't
@@ -11,21 +11,23 @@ import { resolveAndExtendSession, resolveSession } from "./model/beforeOption";
  * key from sign-up (`ensureAccountKey`, called by `auth:register`), and the deploy gives one to any account without
  * (`afterDeploy`). The key is held by the accountKeys component; these functions check the session, then call it.
  * Every call resolves the session first, so a revoked or expired session signs nothing, and each signature is a use
- * of the session that extends it (`resolveAndExtendSession`).
+ * of the session that extends it (`extendedSession`).
  */
 
+/** The account's public key line. Every account gets its key at sign-up or from the deploy, so none should be missing; this says so if one is. */
+export const publicKeyOf = async (ctx: Pick<QueryCtx, "runQuery">, accountId: Id<"accounts">): Promise<{ publicKey: string }> =>
+  Option.getOrThrowWith(
+    Option.fromNullOr(await ctx.runQuery(components.accountKeys.ssh.publicKey, { accountId })),
+    () => new Error(`account ${accountId} has no SSH key; the next deploy creates it`),
+  );
 
 /** The account's OpenSSH public key (`ssh-ed25519 … jive.sh`). */
 export const publicKey = query({
   args: { sessionToken: v.string() },
   returns: v.object({ publicKey: v.string() }),
   handler: async (ctx, { sessionToken }) => {
-    const session = await resolveSession(ctx.db, sessionToken);
-    if (session === null) throw new ConvexError(NOT_SIGNED_IN);
-    const key = await ctx.runQuery(components.accountKeys.ssh.publicKey, { accountId: session.accountId });
-    // Every account gets its key at sign-up or from the deploy, so none should be missing; say so if one is.
-    if (key === null) throw new Error(`account ${session.accountId} has no SSH key; the next deploy creates it`);
-    return key;
+    const session = Option.getOrThrowWith(await liveSession(ctx.db, sessionToken), notSignedIn);
+    return await publicKeyOf(ctx, session.accountId);
   },
 });
 
@@ -37,9 +39,8 @@ export const sign = action({
   args: { sessionToken: v.string(), data: v.bytes() },
   returns: v.object({ signature: v.bytes() }),
   handler: async (ctx, { sessionToken, data }) => {
-    const session = await ctx.runMutation(internal.ssh.caller, { sessionToken });
-    if (session === null) throw new ConvexError(NOT_SIGNED_IN);
-    return await ctx.runAction(components.accountKeys.ssh.sign, { accountId: session.accountId, data });
+    const { accountId } = Option.getOrThrowWith(Option.fromNullOr(await ctx.runMutation(internal.ssh.caller, { sessionToken })), notSignedIn);
+    return await ctx.runAction(components.accountKeys.ssh.sign, { accountId, data });
   },
 });
 
@@ -47,12 +48,11 @@ export const sign = action({
 export const caller = internalMutation({
   args: { sessionToken: v.string() },
   returns: v.union(v.null(), v.object({ accountId: v.id("accounts"), username: v.string() })),
-  handler: async (ctx, { sessionToken }) => {
-    const session = await resolveAndExtendSession(ctx.db, sessionToken);
-    const account = session === null ? null : await ctx.db.get(session.accountId);
-    if (account === null) return null;
-    return { accountId: account._id, username: account.username };
-  },
+  handler: async (ctx, { sessionToken }) =>
+    Option.match(await accountOf(ctx.db, await extendedSession(ctx.db, sessionToken)), {
+      onNone: () => {},
+      onSome: ({ _id, username }) => ({ accountId: _id, username }),
+    }),
 });
 
 /**
@@ -69,7 +69,6 @@ export const ensureKey = internalAction({
   returns: v.null(),
   handler: async (ctx, account) => {
     await ensureAccountKey(ctx, account);
-    return null;
   },
 });
 
@@ -90,23 +89,24 @@ export const afterDeploy = internalAction({
   handler: async (ctx) => {
     const accounts = await ctx.runQuery(internal.ssh.accounts, {});
     let created = 0;
-    for (const account of accounts) {
-      if (await ctx.runQuery(components.accountKeys.ssh.publicKey, { accountId: account.accountId }) !== null) continue;
-      await ensureAccountKey(ctx, account);
+    for (const { accountId } of accounts) {
+      if (Option.isSome(Option.fromNullOr(await ctx.runQuery(components.accountKeys.ssh.publicKey, { accountId })))) continue;
+      await ensureAccountKey(ctx, { accountId });
       created += 1;
     }
     return { accounts: accounts.length, created };
   },
 });
 
+const encodeSealedKey = Schema.encodeSync(Schema.Struct({ sealed: Schema.OptionFromNullOr(Schema.Struct({ sealedPrivateKey: Schema.String, keyVersion: Schema.Number })) }));
+
 /** The session's sealed key; null when the session is not live, `sealed: null` when the account has no key. */
 export const sealedKey = internalQuery({
   args: { sessionToken: v.string() },
   returns: v.union(v.null(), v.object({ sealed: v.union(v.null(), v.object({ sealedPrivateKey: v.string(), keyVersion: v.number() })) })),
   handler: async (ctx, { sessionToken }) => {
-    const session = await resolveSession(ctx.db, sessionToken);
-    if (session === null) return null;
-    const sealed = await ctx.runQuery(components.accountKeys.ssh.sealed, { accountId: session.accountId });
-    return { sealed };
+    const maybeSession = await liveSession(ctx.db, sessionToken);
+    if (Option.isNone(maybeSession)) return;
+    return encodeSealedKey({ sealed: Option.fromNullOr(await ctx.runQuery(components.accountKeys.ssh.sealed, { accountId: maybeSession.value.accountId })) });
   },
 });
