@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { compute } from "jive-abstract-resource-provider-compute";
+import { compute } from "jive-resource-provider-compute";
 import { grant } from "jive-abstract-connector";
 import { components, internal } from "./_generated/api";
 import { action, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
