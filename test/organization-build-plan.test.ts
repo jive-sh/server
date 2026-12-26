@@ -9,6 +9,8 @@ let key: CryptoKey;
 let otherKey: CryptoKey;
 const authenticatedUrl = makeFunctionReference<"query", { name: string }, string | null>("organizationBuildPlan:authenticatedUrl");
 const authenticatedConnections = makeFunctionReference<"query", { name: string }>("organizationBuildPlan:authenticatedConnections");
+const pipelineSignIn = makeFunctionReference<"action", Record<string, never>, { status: "signedIn"; sessionToken: string; expiresAt: number } | { status: "refused"; reason: string }>("pipelineSessions:signIn");
+const issueConnectorCredentials = makeFunctionReference<"action", { sessionToken: string; variables: Array<string> }, { issued: Record<string, string>; refused: Array<{ variable: string; reason: string }> }>("connectorCredentials:issue");
 const acme = {
   name: "build-plan-acme",
   url: "https://configured.convex.cloud",
@@ -68,15 +70,25 @@ beforeAll(async () => {
 }, TIMEOUT);
 afterAll(async () => { await backend?.stop(); });
 
-test("authenticated build plan reads only the registered organization's existing URL, without a deploy environment or session", async () => {
+test("authenticated build plan reads only the registered organization's existing URL for narrow shared-pipeline CI jobs, without a deploy environment or session", async () => {
   const state = () => convex(["run", "--inline-query", 'return {sessions: await ctx.db.query("pipelineSessions").collect(), repositories: await ctx.db.query("codeRepositories").collect(), organizations: await ctx.db.query("organizations").collect()};']);
   const before = await state();
   expect(await read({ name: acme.name })).toBeNull();
   for (const event_name of ["push", "workflow_dispatch"]) {
     expect(await read({ name: acme.name, token: await token({ event_name }) })).toBe(acme.url);
+    expect(await read({ name: acme.name, token: await token({ event_name, ref: "refs/heads/feature/obs", workflow_ref: "acme/organization/.github/workflows/pipeline.yml@refs/heads/feature/obs" }) })).toBe(acme.url);
   }
+  const prClaims = {
+    event_name: "pull_request",
+    ref: "refs/pull/9/merge",
+    workflow_ref: "acme/organization/.github/workflows/pipeline.yml@refs/pull/9/merge",
+  };
+  expect(await read({ name: acme.name, token: await token(prClaims) })).toBe(acme.url);
   expect(await read({ name: globex.name, token: await token(repositoryClaims(globex.repository)) })).toBe(globex.url);
+  // Cross-org isolation holds across main, feature branch, and pull_request CI jobs.
   expect(await read({ name: globex.name, token: await token() })).toBeNull();
+  expect(await read({ name: globex.name, token: await token({ ref: "refs/heads/feature/obs" }) })).toBeNull();
+  expect(await read({ name: globex.name, token: await token(prClaims) })).toBeNull();
   expect(await state()).toBe(before);
 }, TIMEOUT);
 
@@ -89,18 +101,56 @@ test("authenticated build plan rejects invalid signatures, audiences, issuers an
 
 test("authenticated build plan rejects foreign immutable identities and untrusted workflow, ref, event and runner", async () => {
   for (const changes of [
-    { repository_id: "foreign" }, { repository_owner_id: "foreign" }, { job_workflow_ref: SHARED_PIPELINE_WORKFLOW_REF.replace("main", "other") },
-    { workflow_ref: "acme/organization/.github/workflows/other.yml@refs/heads/main" }, { ref: "refs/heads/other" },
-    { event_name: "pull_request" }, { event_name: "pull_request_target" }, { runner_environment: "self-hosted" },
+    { repository_id: "foreign" }, { repository_owner_id: "foreign" },
+    { job_workflow_ref: SHARED_PIPELINE_WORKFLOW_REF.replace("main", "other") },
+    { job_workflow_ref: "other-org/jive/.github/workflows/reusable-pipeline.yml@refs/heads/main" },
+    { job_workflow_ref: "acme/organization/.github/workflows/pipeline.yml@refs/heads/main" },
+    { workflow_ref: "acme/organization/.github/workflows/other.yml@refs/heads/main" },
+    { workflow_ref: "acme/organization/.github/workflows/other.yml@refs/pull/9/merge", event_name: "pull_request", ref: "refs/pull/9/merge" },
+    { ref: "refs/tags/v1.0.0" }, { ref: "refs/pull/9/merge" },
+    { event_name: "pull_request" }, { event_name: "pull_request", ref: "refs/pull/9/head" },
+    { event_name: "pull_request_target" }, { event_name: "schedule" }, { runner_environment: "self-hosted" },
   ]) expect(await read({ name: acme.name, token: await token(changes) })).toBeNull();
 }, TIMEOUT);
 
-test("the workflow connection catalog requires a signed deployment job belonging to the requested organization", async () => {
+test("deploy-only endpoints keep strict main deploy-job checks while authenticatedUrl admits PR and non-main CI jobs", async () => {
   const deployment = { environment: "latest" };
+  const prClaims = {
+    event_name: "pull_request",
+    ref: "refs/pull/9/merge",
+    workflow_ref: "acme/organization/.github/workflows/pipeline.yml@refs/pull/9/merge",
+  };
+  const featureClaims = {
+    ref: "refs/heads/feature/obs",
+    workflow_ref: "acme/organization/.github/workflows/pipeline.yml@refs/heads/feature/obs",
+  };
+  // Workflow connection catalog still requires a main deploy job with an environment.
   expect(await readConnections(acme.name, await token(deployment))).toEqual({ url: acme.url, connections: [] });
   expect(await readConnections(acme.name)).toBeNull();
   expect(await readConnections(acme.name, await token())).toBeNull();
+  expect(await readConnections(acme.name, await token({ ...prClaims, ...deployment }))).toBeNull();
+  expect(await readConnections(acme.name, await token({ ...featureClaims, ...deployment }))).toBeNull();
   expect(await readConnections(globex.name, await token(deployment))).toBeNull();
   expect(await readConnections(acme.name, await token({ ...deployment, repository_owner_id: "foreign" }))).toBeNull();
   await expect(readConnections(acme.name, await token(deployment, otherKey))).rejects.toThrow();
+
+  // Pipeline sign-in refuses pull_request jobs (even with an environment) and build/audit jobs without an environment.
+  const signInWith = async (changes: Record<string, unknown>) => {
+    const client = new ConvexHttpClient(backend!.url);
+    client.setAuth(await token(changes));
+    return client.action(pipelineSignIn, {});
+  };
+  expect(await signInWith({ ...prClaims, ...deployment })).toMatchObject({ status: "refused" });
+  expect(await signInWith(featureClaims)).toMatchObject({ status: "refused" });
+
+  // A non-main branch job that signs in with an environment is still refused deploy credentials.
+  const featureSession = await signInWith({ ...featureClaims, ...deployment });
+  expect(featureSession.status).toBe("signedIn");
+  if (featureSession.status === "signedIn") {
+    const client = new ConvexHttpClient(backend!.url);
+    const issued = await client.action(issueConnectorCredentials, { sessionToken: featureSession.sessionToken, variables: ["NPM_TOKEN"] });
+    expect(issued.issued).toEqual({});
+    expect(issued.refused).toHaveLength(1);
+    expect(issued.refused[0]!.reason).toContain("only a job on the default branch, refs/heads/main, may hold it");
+  }
 }, TIMEOUT);

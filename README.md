@@ -214,16 +214,20 @@ joins it yet.
 `organizations:list` returns only the organizations the account is a member of, with their registered repositories and
 `convexServer` (`{ hosting, url }`) when present. `organizations:convexServerUrl({ name, sessionToken })` reads a member's
 recorded server address, or null. Without a live session or membership it returns null, just as for a missing name.
-CI build planning calls `organizationBuildPlan:authenticatedUrl({ name })` with an Actions ID token passed through
+CI jobs call `organizationBuildPlan:authenticatedUrl({ name })` with an Actions ID token passed through
 `ConvexHttpClient.setAuth`, audience `https://api.jive.sh`, never as a function argument. Convex verifies the JWT;
-the query allows only the shared pipeline on main after push or workflow_dispatch, resolves both immutable repository
-and owner IDs, and returns only that repository's organization's recorded URL. It creates no session, key or resource.
-Builds need no deploy environment; the existing pipeline sign-in and credential paths still require one.
+the query allows narrow shared-pipeline CI jobs (`jive-sh/jive/.github/workflows/reusable-pipeline.yml@refs/heads/main`,
+`pipeline.yml`, GitHub-hosted runner) on a branch (`push` or `workflow_dispatch`) or pull request merge ref
+(`pull_request`), resolves both immutable repository and owner IDs, and returns only that repository's organization's
+recorded URL. It creates no session, key or resource. Builds and pull request jobs need no deploy environment; the
+existing pipeline sign-in, deploy-key provisioning and credential paths still require a `main` deploy job with an
+environment (`push` or `workflow_dispatch`).
 
-`organizationBuildPlan:authenticatedConnections({ name })` uses the same repository and organization check and
-requires a deploy environment. It returns the recorded URL and the attached connections' mount-qualified IDs,
-systems and declared resource types. It returns null if the caller is refused or the organization has no recorded
-deployment. This read leaves connection grants and workflow bindings in place.
+`organizationBuildPlan:authenticatedConnections({ name })` keeps the strict deploy-job check (`refs/heads/main`,
+`push` or `workflow_dispatch`, deploy environment) and requires an explicitly registered repository row. It returns
+the recorded URL and the attached connections' mount-qualified IDs, systems and declared resource types. It returns
+null if the caller is refused or the organization has no recorded deployment. This read leaves connection grants and
+workflow bindings in place.
 
 **What each managed organization costs.** Convex bills Jive's team as one bill, so `organizations:usage({ sessionToken })`
 returns, to the account that owns the organizations, each managed organization's usage this calendar month (UTC), read

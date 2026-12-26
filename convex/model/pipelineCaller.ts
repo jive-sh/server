@@ -11,6 +11,12 @@ export class PipelineSignInRefused extends Data.TaggedError("PipelineSignInRefus
 export type PipelineEvent = "push" | "workflow_dispatch";
 
 /**
+ * The events a narrow shared-pipeline CI job may run from: a push, a manual run, or a same-repo pull request
+ * (GitHub omits `id-token: write` for fork pull requests). `pull_request_target` and `schedule` are refused.
+ */
+export type PipelineCiEvent = PipelineEvent | "pull_request";
+
+/**
  * The job's own claims, kept on its session so each capability decides from them what the job may do: provisioning
  * needs a protected ref (`provision.ts`), a connector's credential needs the shared pipeline's deploy job on the
  * default branch (`connectorPermissions.ts`).
@@ -27,6 +33,17 @@ export interface PipelineJob {
    * `workflow_ref`, which names the calling repository's own `pipeline.yml`, no one but jive-sh/jive's writers chooses
    * what it runs.
    */
+  readonly jobWorkflowRef: string;
+}
+
+/**
+ * A narrow shared-pipeline CI job's claims, distinct from deploy-only `PipelineJob`. Used only for read-only
+ * organization deployment URL lookup (`organizationBuildPlan:authenticatedUrl`), never for sessions or credentials.
+ */
+export interface PipelineCiJob {
+  readonly ref: string;
+  readonly refProtected: boolean;
+  readonly eventName: PipelineCiEvent;
   readonly jobWorkflowRef: string;
 }
 
@@ -54,6 +71,11 @@ export interface PipelineCaller {
 /** A job as its claims show it, before anything asks for an environment, which only a deploy job has. */
 export interface PipelineIdentity extends Omit<PipelineCaller, "environment"> {
   readonly maybeEnvironment: Option.Option<string>;
+}
+
+/** A narrow shared-pipeline CI job's identity, used only for read-only organization URL lookup. */
+export interface PipelineCiIdentity extends Omit<PipelineIdentity, "job"> {
+  readonly job: PipelineCiJob;
 }
 
 /** The only workflow file Jive signs in: npm matches the calling workflow, and every Jive package's is this. */
@@ -116,12 +138,7 @@ export function authorizePipelineCaller(identity: unknown): Effect.Effect<Pipeli
   });
 }
 
-/**
- * Decodes the caller's identity and refuses a job Jive answers nothing: one from a pull request or anything but a push or a manual run, from a workflow other than `pipeline.yml`, or on a self-hosted
- * runner (npm refuses those trusted publishes anyway). Whether its ref is protected is recorded, not checked: each
- * capability decides that for itself. Every reason names what to change; none repeats the token.
- */
-export function authorizePipelineIdentity(identity: unknown): Effect.Effect<PipelineIdentity, PipelineSignInRefused> {
+function sharedPipelineIdentityOf(identity: unknown) {
   return Effect.gen(function* () {
     const claims = yield* claimsOf(identity);
     const [owner, name, ...rest] = claims.repository.split("/");
@@ -134,10 +151,6 @@ export function authorizePipelineIdentity(identity: unknown): Effect.Effect<Pipe
         reason: `only .github/workflows/${PIPELINE_WORKFLOW_FILE} may sign in; this job runs ${claims.workflowRef}`,
       });
     }
-    const eventName = claims.eventName;
-    if (eventName !== "push" && eventName !== "workflow_dispatch") {
-      return yield* new PipelineSignInRefused({ reason: `a ${eventName} run may not sign in; only push and workflow_dispatch may` });
-    }
     if (claims.runnerEnvironment !== "github-hosted") {
       return yield* new PipelineSignInRefused({ reason: "the job runs on a self-hosted runner, which npm's trusted publishing refuses" });
     }
@@ -147,12 +160,40 @@ export function authorizePipelineIdentity(identity: unknown): Effect.Effect<Pipe
       repository: { owner, name },
       maybeEnvironment: Option.fromUndefinedOr(claims.environment),
       workflowFile: maybeWorkflowFile.value,
-      job: {
-        ref: claims.ref,
-        refProtected: claims.refProtected === true || claims.refProtected === "true",
-        eventName,
-        jobWorkflowRef: claims.jobWorkflowRef,
-      },
+      ref: claims.ref,
+      refProtected: claims.refProtected === true || claims.refProtected === "true",
+      eventName: claims.eventName,
+      jobWorkflowRef: claims.jobWorkflowRef,
     };
+  });
+}
+
+/**
+ * Decodes the caller's identity and refuses a job Jive answers nothing: one from a pull request or anything but a push or a manual run, from a workflow other than `pipeline.yml`, or on a self-hosted
+ * runner (npm refuses those trusted publishes anyway). Whether its ref is protected is recorded, not checked: each
+ * capability decides that for itself. Every reason names what to change; none repeats the token.
+ */
+export function authorizePipelineIdentity(identity: unknown): Effect.Effect<PipelineIdentity, PipelineSignInRefused> {
+  return Effect.gen(function* () {
+    const { ref, refProtected, eventName, jobWorkflowRef, ...caller } = yield* sharedPipelineIdentityOf(identity);
+    if (eventName !== "push" && eventName !== "workflow_dispatch") {
+      return yield* new PipelineSignInRefused({ reason: `a ${eventName} run may not sign in; only push and workflow_dispatch may` });
+    }
+    return { ...caller, job: { ref, refProtected, eventName, jobWorkflowRef } };
+  });
+}
+
+/**
+ * Decodes the caller's identity for a narrow shared-pipeline CI job (including same-repo `pull_request` runs),
+ * refusing `pull_request_target`, `schedule`, non-`pipeline.yml` workflows, and self-hosted runners. Used only for
+ * read-only organization deployment URL lookup (`organizationBuildPlan:authenticatedUrl`), never for pipeline sign-in.
+ */
+export function authorizePipelineCiIdentity(identity: unknown): Effect.Effect<PipelineCiIdentity, PipelineSignInRefused> {
+  return Effect.gen(function* () {
+    const { ref, refProtected, eventName, jobWorkflowRef, ...caller } = yield* sharedPipelineIdentityOf(identity);
+    if (eventName !== "push" && eventName !== "workflow_dispatch" && eventName !== "pull_request") {
+      return yield* new PipelineSignInRefused({ reason: `a ${eventName} run may not call; only push, workflow_dispatch and pull_request may` });
+    }
+    return { ...caller, job: { ref, refProtected, eventName, jobWorkflowRef } };
   });
 }

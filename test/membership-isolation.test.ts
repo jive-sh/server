@@ -346,16 +346,33 @@ test("organization deployment keys recognize an explicitly registered repository
 test("CI query is scoped to immutable registered repository identity and its own name, and writes no state", async () => {
   const { t } = await fixture();
   const query = makeFunctionReference<"query", { name: string }, string | null>("organizationBuildPlan:authenticatedUrl");
+  const connections = makeFunctionReference<"query", { name: string }>("organizationBuildPlan:authenticatedConnections");
   const identity = { issuer: "https://token.actions.githubusercontent.com", subject: "build", repository_id: "a", repository_owner_id: "owner", repository: "repo-owner/a", workflow_ref: "repo-owner/a/.github/workflows/pipeline.yml@refs/heads/main", job_workflow_ref: SHARED_PIPELINE_WORKFLOW_REF, ref: "refs/heads/main", event_name: "push", runner_environment: "github-hosted", ref_protected: "false" };
+  const prIdentity = { ...identity, event_name: "pull_request", ref: "refs/pull/9/merge", workflow_ref: "repo-owner/a/.github/workflows/pipeline.yml@refs/pull/9/merge" };
+  const branchIdentity = { ...identity, ref: "refs/heads/feature/obs", workflow_ref: "repo-owner/a/.github/workflows/pipeline.yml@refs/heads/feature/obs" };
   const state = () => t.run(async ctx => ({ organizations: await ctx.db.query("organizations").collect(), repositories: await ctx.db.query("codeRepositories").collect(), sessions: await ctx.db.query("pipelineSessions").collect() }));
   const before = await state();
   expect(await t.query(query, { name: "org-a" })).toBeNull();
   expect(await t.withIdentity(identity).query(query, { name: "org-a" })).toBe("https://a.example");
   expect(await t.withIdentity({ ...identity, event_name: "workflow_dispatch" }).query(query, { name: "org-a" })).toBe("https://a.example");
+  expect(await t.withIdentity(branchIdentity).query(query, { name: "org-a" })).toBe("https://a.example");
+  expect(await t.withIdentity({ ...branchIdentity, event_name: "workflow_dispatch" }).query(query, { name: "org-a" })).toBe("https://a.example");
+  expect(await t.withIdentity(prIdentity).query(query, { name: "org-a" })).toBe("https://a.example");
+  // Cross-org isolation holds for main, non-main, and pull_request CI jobs alike.
   expect(await t.withIdentity(identity).query(query, { name: "org-b" })).toBeNull();
-  for (const changed of [{ repository_id: "foreign" }, { repository_owner_id: "foreign" }, { issuer: "https://foreign.example" }, { job_workflow_ref: "foreign" }, { ref: "refs/heads/other" }, { event_name: "pull_request" }, { runner_environment: "self-hosted" }]) {
+  expect(await t.withIdentity(branchIdentity).query(query, { name: "org-b" })).toBeNull();
+  expect(await t.withIdentity(prIdentity).query(query, { name: "org-b" })).toBeNull();
+  for (const changed of [
+    { repository_id: "foreign" }, { repository_owner_id: "foreign" }, { issuer: "https://foreign.example" },
+    { job_workflow_ref: "foreign" }, { job_workflow_ref: "other-org/jive/.github/workflows/reusable-pipeline.yml@refs/heads/main" },
+    { ref: "refs/tags/v1.0.0" }, { ref: "refs/pull/9/merge" },
+    { event_name: "pull_request" }, { event_name: "pull_request_target" }, { event_name: "schedule" }, { runner_environment: "self-hosted" },
+  ]) {
     expect(await t.withIdentity({ ...identity, ...changed }).query(query, { name: "org-a" })).toBeNull();
   }
+  // Deploy-only connection catalog still refuses non-main and pull_request jobs even with an environment.
+  expect(await t.withIdentity({ ...branchIdentity, environment: "latest" }).query(connections, { name: "org-a" })).toBeNull();
+  expect(await t.withIdentity({ ...prIdentity, environment: "latest" }).query(connections, { name: "org-a" })).toBeNull();
   expect(await state()).toEqual(before);
 });
 
@@ -372,15 +389,21 @@ test("CI query answers a repository no row registers through the organization bo
     return jive;
   });
   const docs = { issuer: "https://token.actions.githubusercontent.com", subject: "build", repository_id: "docs-id", repository_owner_id: "214628231", repository: "jive-sh/docs", workflow_ref: "jive-sh/docs/.github/workflows/pipeline.yml@refs/heads/main", job_workflow_ref: SHARED_PIPELINE_WORKFLOW_REF, ref: "refs/heads/main", event_name: "push", runner_environment: "github-hosted", ref_protected: "false" };
+  const docsPr = { ...docs, event_name: "pull_request", ref: "refs/pull/1/merge", workflow_ref: "jive-sh/docs/.github/workflows/pipeline.yml@refs/pull/1/merge" };
+  const docsBranch = { ...docs, ref: "refs/heads/feature", workflow_ref: "jive-sh/docs/.github/workflows/pipeline.yml@refs/heads/feature" };
   const state = () => t.run(async ctx => ({ organizations: await ctx.db.query("organizations").collect(), repositories: await ctx.db.query("codeRepositories").collect(), sessions: await ctx.db.query("pipelineSessions").collect() }));
   const before = await state();
 
   for (const event_name of ["push", "workflow_dispatch"]) {
     expect(await t.withIdentity({ ...docs, event_name }).query(query, { name: "jive-sh" })).toBe("https://jive-sh.example");
+    expect(await t.withIdentity({ ...docsBranch, event_name }).query(query, { name: "jive-sh" })).toBe("https://jive-sh.example");
   }
+  expect(await t.withIdentity(docsPr).query(query, { name: "jive-sh" })).toBe("https://jive-sh.example");
   // Another organization's name, and a repository of another organization's owner asking for jive-sh.
   expect(await t.withIdentity(docs).query(query, { name: "open-empires" })).toBeNull();
+  expect(await t.withIdentity(docsPr).query(query, { name: "open-empires" })).toBeNull();
   expect(await t.withIdentity({ ...docs, repository_id: "oe-id", repository_owner_id: "262308468", repository: "open-empires/site", workflow_ref: "open-empires/site/.github/workflows/pipeline.yml@refs/heads/main" }).query(query, { name: "jive-sh" })).toBeNull();
+  expect(await t.withIdentity({ ...docsPr, repository_id: "oe-id", repository_owner_id: "262308468", repository: "open-empires/site", workflow_ref: "open-empires/site/.github/workflows/pipeline.yml@refs/pull/1/merge" }).query(query, { name: "jive-sh" })).toBeNull();
   expect(await t.withIdentity({ ...docs, repository_owner_id: "no-organization-binds-this" }).query(query, { name: "jive-sh" })).toBeNull();
   // A registered repository is its row's organization's, even when the owner is bound to another.
   const registered = { ...docs, repository_id: "registered-elsewhere", repository: "jive-sh/registered-elsewhere", workflow_ref: "jive-sh/registered-elsewhere/.github/workflows/pipeline.yml@refs/heads/main" };
@@ -389,11 +412,15 @@ test("CI query answers a repository no row registers through the organization bo
   // Every check a registered repository's job passes still holds for one its owner's binding finds.
   for (const changed of [
     { issuer: "https://foreign.example" }, { job_workflow_ref: SHARED_PIPELINE_WORKFLOW_REF.replace("main", "other") }, { job_workflow_ref: "jive-sh/docs/.github/workflows/pipeline.yml@refs/heads/main" },
-    { workflow_ref: "jive-sh/docs/.github/workflows/other.yml@refs/heads/main" }, { ref: "refs/heads/other" }, { ref: "refs/pull/1/merge" },
-    { event_name: "pull_request" }, { event_name: "pull_request_target" }, { runner_environment: "self-hosted" },
+    { job_workflow_ref: "fork-owner/jive/.github/workflows/reusable-pipeline.yml@refs/heads/main" },
+    { workflow_ref: "jive-sh/docs/.github/workflows/other.yml@refs/heads/main" }, { ref: "refs/tags/v1.0.0" }, { ref: "refs/pull/1/merge" },
+    { event_name: "pull_request" }, { event_name: "pull_request_target" }, { event_name: "schedule" }, { runner_environment: "self-hosted" },
   ]) {
     expect(await t.withIdentity({ ...docs, ...changed }).query(query, { name: "jive-sh" })).toBeNull();
   }
+  // Untrusted workflow ref on a pull_request job is also refused.
+  expect(await t.withIdentity({ ...docsPr, job_workflow_ref: "fork-owner/jive/.github/workflows/reusable-pipeline.yml@refs/heads/main" }).query(query, { name: "jive-sh" })).toBeNull();
+  expect(await t.withIdentity({ ...docsPr, workflow_ref: "jive-sh/docs/.github/workflows/other.yml@refs/pull/1/merge" }).query(query, { name: "jive-sh" })).toBeNull();
   // The connection catalog still answers only a registered repository's deploy job.
   expect(await t.withIdentity({ ...docs, environment: "Production" }).query(connections, { name: "jive-sh" })).toBeNull();
   // Reading registers nothing: the repository gets its row only when its deploy job signs in.
