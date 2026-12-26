@@ -82,41 +82,17 @@ export const api: {
     >;
   };
   npmConnection: {
-    ensurePasskey: FunctionReference<
-      "action",
-      "public",
-      { accountId: string; organizationId: string },
-      { credentialId: string; publicKeySpki: string }
-    >;
     markRegistered: FunctionReference<
       "mutation",
       "public",
       { organizationId: string },
       null
     >;
-    passkeyCreator: FunctionReference<
-      "query",
-      "public",
-      { organizationId: string },
-      { createdByAccountId: null | string; exists: boolean }
-    >;
-    recordCreatorOfUnrecordedPasskeys: FunctionReference<
-      "mutation",
-      "public",
-      { accountId: string },
-      number
-    >;
     save: FunctionReference<
       "action",
       "public",
       { organizationId: string; token: string },
       null
-    >;
-    sign: FunctionReference<
-      "action",
-      "public",
-      { challenge: ArrayBuffer; organizationId: string },
-      { credentialId: string; signature: ArrayBuffer }
     >;
     status: FunctionReference<
       "query",
@@ -128,27 +104,7 @@ export const api: {
       "action",
       "public",
       { organizationId: string },
-      null | { passkeyId?: string; token: string }
-    >;
-  };
-  orgKeychain: {
-    ensure: FunctionReference<
-      "action",
-      "public",
-      { organizationId: string; rpId: string },
-      { credentialId: string; passkeyId: string; publicKeySpki: string }
-    >;
-    lookup: FunctionReference<
-      "query",
-      "public",
-      { organizationId: string; rpId: string },
-      null | { credentialId: string; passkeyId: string; publicKeySpki: string }
-    >;
-    sign: FunctionReference<
-      "action",
-      "public",
-      { challenge: ArrayBuffer; organizationId: string; passkeyId: string },
-      { signature: ArrayBuffer }
+      null | { token: string }
     >;
   };
   ssh: {
@@ -258,22 +214,6 @@ export const internal: {
     >;
   };
   npmConnection: {
-    passkeyPublic: FunctionReference<
-      "query",
-      "internal",
-      { organizationId: string },
-      null | { credentialId: string; publicKeySpki: string }
-    >;
-    sealedPasskey: FunctionReference<
-      "query",
-      "internal",
-      { organizationId: string },
-      null | {
-        credentialId: string;
-        keyVersion: number;
-        sealedPrivateKey: string;
-      }
-    >;
     sealedToken: FunctionReference<
       "query",
       "internal",
@@ -285,57 +225,6 @@ export const internal: {
       "internal",
       { keyVersion: number; organizationId: string; sealedToken: string },
       null
-    >;
-    storePasskey: FunctionReference<
-      "mutation",
-      "internal",
-      {
-        createdByAccountId: string;
-        credentialId: string;
-        keyVersion: number;
-        organizationId: string;
-        publicKeySpki: string;
-        sealedPrivateKey: string;
-      },
-      { credentialId: string; publicKeySpki: string }
-    >;
-  };
-  orgKeychain: {
-    adoptLegacy: FunctionReference<
-      "mutation",
-      "internal",
-      { organizationId: string; passkeyId: string },
-      null | { credentialId: string; passkeyId: string; publicKeySpki: string }
-    >;
-    publicFor: FunctionReference<
-      "query",
-      "internal",
-      { organizationId: string; rpId: string },
-      null | { credentialId: string; passkeyId: string; publicKeySpki: string }
-    >;
-    sealed: FunctionReference<
-      "query",
-      "internal",
-      { organizationId: string; passkeyId: string },
-      null | {
-        credentialId: string;
-        keyVersion: number;
-        sealedPrivateKey: string;
-      }
-    >;
-    store: FunctionReference<
-      "mutation",
-      "internal",
-      {
-        credentialId: string;
-        keyVersion: number;
-        organizationId: string;
-        passkeyId: string;
-        publicKeySpki: string;
-        rpId: string;
-        sealedPrivateKey: string;
-      },
-      { credentialId: string; passkeyId: string; publicKeySpki: string }
     >;
   };
   ssh: {

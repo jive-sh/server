@@ -1,12 +1,8 @@
 import { expect, test } from "bun:test";
 import { convexTest } from "convex-test";
-import { componentsGeneric, type FunctionReference } from "convex/server";
-import { v } from "convex/values";
 import { api, internal } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import schema from "../convex/schema";
-import accountKeysSchema from "../convex/components/accountKeys/schema";
-import { mutation, query } from "../convex/components/accountKeys/_generated/server";
 import { sha256Hex } from "../convex/model/tokens";
 
 /**
@@ -20,21 +16,9 @@ const modules = {
   "../convex/accounts.ts": () => import("../convex/accounts"),
   "../convex/organizations.ts": () => import("../convex/organizations"),
   "../convex/organizationCreations.ts": () => import("../convex/organizationCreations"),
-  "../convex/platformRoles.ts": () => import("../convex/platformRoles"),
 };
 
 const MANAGED_NEEDS_BILLING = "Managed organizations need billing details, which are coming soon. Create a self-hosted organization meanwhile.";
-
-/** Reads and writes the accountKeys component's signing passkeys, which only its own functions reach. */
-const passkeyFixture = {
-  insert: mutation({ args: { value: v.any() }, handler: (ctx, { value }) => ctx.db.insert("signingPasskeys", value) }),
-  creators: query({
-    args: {},
-    handler: async (ctx) => Object.fromEntries((await ctx.db.query("signingPasskeys").collect()).map((key) => [key.organizationId, key.createdByAccountId ?? null])),
-  }),
-};
-const passkeys = (name: keyof typeof passkeyFixture) =>
-  componentsGeneric().accountKeys.fixture![name] as unknown as FunctionReference<"mutation" | "query", "internal">;
 
 async function accounts(names: ReadonlyArray<string>) {
   const t = convexTest(schema, modules);
@@ -127,30 +111,4 @@ test("a deploy records the admin as the owner of a registered organization with 
   await t.run((ctx) => ctx.db.patch(second!.accountId, { platformRole: "admin" }));
   await expect(t.mutation(internal.organizations.recordRegisteredOwner, { organizationName: "open-empires" })).rejects.toThrow("2 accounts hold the admin platform role");
   expect((await t.run((ctx) => ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "open-empires")).unique()))!.ownerAccountId).toBeUndefined();
-});
-
-test("a signing passkey with no recorded creator gets the admin as its creator from the deploy, and one with a creator keeps it", async () => {
-  const { t, accounts: [admin, other] } = await accounts(["admin", "other"]);
-  t.registerComponent("accountKeys", accountKeysSchema, {
-    "../convex/components/accountKeys/_generated/server.ts": () => import("../convex/components/accountKeys/_generated/server"),
-    "../convex/components/accountKeys/_generated/api.ts": () => import("../convex/components/accountKeys/_generated/api"),
-    "../convex/components/accountKeys/npmConnection.ts": () => import("../convex/components/accountKeys/npmConnection"),
-    "../convex/components/accountKeys/fixture.ts": async () => passkeyFixture,
-  });
-  const passkey = (organizationId: string, createdByAccountId?: string) => ({
-    organizationId, connector: "npm" as const, credentialId: `${organizationId}-credential`, publicKeySpki: "unused", sealedPrivateKey: "unused.unused", keyVersion: 1, createdAt: Date.now(),
-    ...(createdByAccountId !== undefined ? { createdByAccountId } : {}),
-  });
-  await t.mutation(passkeys("insert") as FunctionReference<"mutation", "internal">, { value: passkey("unrecorded") });
-  await t.mutation(passkeys("insert") as FunctionReference<"mutation", "internal">, { value: passkey("recorded", other!.accountId) });
-  const creators = () => t.query(passkeys("creators") as FunctionReference<"query", "internal">, {});
-
-  // With no admin yet, nothing is recorded.
-  expect(await t.mutation(internal.platformRoles.recordSigningPasskeyCreators, {})).toBe(0);
-  expect(await creators()).toEqual({ unrecorded: null, recorded: other!.accountId });
-
-  await t.run((ctx) => ctx.db.patch(admin!.accountId, { platformRole: "admin" }));
-  expect(await t.mutation(internal.platformRoles.recordSigningPasskeyCreators, {})).toBe(1);
-  expect(await creators()).toEqual({ unrecorded: admin!.accountId, recorded: other!.accountId });
-  expect(await t.mutation(internal.platformRoles.recordSigningPasskeyCreators, {})).toBe(0);
 });

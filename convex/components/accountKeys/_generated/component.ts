@@ -89,13 +89,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     npmConnection: {
-      ensurePasskey: FunctionReference<
-        "action",
-        "internal",
-        { accountId: string; organizationId: string },
-        { credentialId: string; publicKeySpki: string },
-        Name
-      >;
       markRegistered: FunctionReference<
         "mutation",
         "internal",
@@ -103,32 +96,11 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null,
         Name
       >;
-      passkeyCreator: FunctionReference<
-        "query",
-        "internal",
-        { organizationId: string },
-        { createdByAccountId: null | string; exists: boolean },
-        Name
-      >;
-      recordCreatorOfUnrecordedPasskeys: FunctionReference<
-        "mutation",
-        "internal",
-        { accountId: string },
-        number,
-        Name
-      >;
       save: FunctionReference<
         "action",
         "internal",
         { organizationId: string; token: string },
         null,
-        Name
-      >;
-      sign: FunctionReference<
-        "action",
-        "internal",
-        { challenge: ArrayBuffer; organizationId: string },
-        { credentialId: string; signature: ArrayBuffer },
         Name
       >;
       status: FunctionReference<
@@ -142,34 +114,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "action",
         "internal",
         { organizationId: string },
-        null | { passkeyId?: string; token: string },
-        Name
-      >;
-    };
-    orgKeychain: {
-      ensure: FunctionReference<
-        "action",
-        "internal",
-        { organizationId: string; rpId: string },
-        { credentialId: string; passkeyId: string; publicKeySpki: string },
-        Name
-      >;
-      lookup: FunctionReference<
-        "query",
-        "internal",
-        { organizationId: string; rpId: string },
-        null | {
-          credentialId: string;
-          passkeyId: string;
-          publicKeySpki: string;
-        },
-        Name
-      >;
-      sign: FunctionReference<
-        "action",
-        "internal",
-        { challenge: ArrayBuffer; organizationId: string; passkeyId: string },
-        { signature: ArrayBuffer },
+        null | { token: string },
         Name
       >;
     };
