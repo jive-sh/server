@@ -2,9 +2,10 @@ import { httpRouter, makeFunctionReference } from "convex/server";
 import { Schema } from "effect";
 import { api, components, internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
-import { CALLBACK_PATH, callbackParameters } from "./model/connectorOAuth";
+import { CALLBACK_PATH } from "./model/connectorOAuth";
 import { relyingParty } from "./model/ceremony";
 import { packageKindNamed, packageKinds } from "./packageIndex";
+import { callbackParameters } from "./model/beforeOption";
 
 /**
  * `POST /sign-in-requests` on the deployment's site URL: how `jive-daemon` opens a sign-in request for its machine

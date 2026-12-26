@@ -1,20 +1,31 @@
 import { executableCaller, storedCaller } from "./signInCallers";
 import { ConvexError } from "convex/values";
+import { Array as Arr, Option, Struct, pipe } from "effect";
 import type { Doc, Id } from "../_generated/dataModel";
-import type { DatabaseReader, MutationCtx } from "../_generated/server";
+import type { DatabaseReader, DatabaseWriter, MutationCtx } from "../_generated/server";
 import type { CoarseLocation } from "./ipLocation";
-import { changeEvent, eventOfRequest, recordEvent } from "./deviceEvents";
-import { deviceWithKey, insertDevice, nameOf } from "./linkedDevices";
+import { changeEvent, entryOfRequest, recordEvent } from "./deviceEvents";
+import { documentOf } from "./documents";
+import { computerWithKey, insertDevice, shownNameOf } from "./linkedDevices";
 import { nicknameOf } from "./machines";
+import { optionalField } from "./optionalField";
 
 /** How long a program's sign-in request can be approved and claimed. */
 export const SIGN_IN_REQUEST_MS = 10 * 60 * 1000;
 
 export const UNUSABLE_SIGN_IN_REQUEST = "This sign-in request has expired or was already used. Start again from the program that opened it.";
 
+/** The request a caller names by its id as text; none for text that is no request's id, and for one deleted since. */
+export const signInRequestNamed = (db: DatabaseReader, requestId: string): Promise<Option.Option<Doc<"signInRequests">>> =>
+  documentOf(db, Option.fromNullOr(db.normalizeId("signInRequests", requestId)));
+
 /** Whether a request can still end in a session: not claimed, refused or expired. */
 export const isPending = (request: Doc<"signInRequests">): boolean =>
-  request.claimedAt === undefined && request.refusedAt === undefined && request.expiresAt > Date.now();
+  Option.isNone(Option.fromUndefinedOr(request.claimedAt)) && Option.isNone(Option.fromUndefinedOr(request.refusedAt)) && request.expiresAt > Date.now();
+
+/** Whether a pending request waits for its first approval. */
+export const awaitsApproval = (request: Doc<"signInRequests">): boolean =>
+  Option.isNone(Option.fromUndefinedOr(request.approvedAccountId)) && isPending(request);
 
 /**
  * Approves a pending request for the account that just proved a passkey, inside the same transaction that opens
@@ -23,40 +34,43 @@ export const isPending = (request: Doc<"signInRequests">): boolean =>
 export async function approveSignInRequest(ctx: MutationCtx, input: {
   readonly requestId: string;
   /** Present for direct-link approval. Session-admin approval has already been checked in this transaction. */
-  readonly approvalLinkHash?: string;
+  readonly maybeApprovalLinkHash: Option.Option<string>;
   readonly accountId: Id<"accounts">;
   /** The passkey that approves it, and the session its ceremony opened. */
   readonly passkeyId: Id<"passkeys">;
   readonly sessionId: Id<"sessions">;
-  /** The name the person gave the machine when ticking "Trust this machine"; absent when they left it unticked. */
-  readonly maybeTrustedMachineName: string | undefined;
+  /** The name the person gave the machine when ticking "Trust this machine"; none when they left it unticked. */
+  readonly maybeTrustedMachineName: Option.Option<string>;
 }): Promise<void> {
-  const id = ctx.db.normalizeId("signInRequests", input.requestId);
-  const request = id === null ? null : await ctx.db.get(id);
-  if (request === null || request.approvedAccountId !== undefined || !isPending(request)
-      || (input.approvalLinkHash !== undefined && request.approvalLinkHash !== input.approvalLinkHash)) {
-    throw new ConvexError(UNUSABLE_SIGN_IN_REQUEST);
-  }
-  await ctx.db.patch(request._id, { approvedAccountId: input.accountId, approvalLinkHash: undefined, approvedPasskeyId: input.passkeyId, approvedAt: Date.now() });
-  const maybeDeviceId = request.machine === undefined ? undefined : await recordApprovedMachine(ctx, {
-    accountId: input.accountId,
-    machine: request.machine,
-    maybeIpAddress: request.ipAddress,
-    maybeLocation: request.location,
-    maybeTrustedMachineName: input.maybeTrustedMachineName,
+  const request = pipe(
+    await signInRequestNamed(ctx.db, input.requestId),
+    Option.filter(awaitsApproval),
+    Option.filter((named) => Option.isNone(input.maybeApprovalLinkHash)
+      || Option.contains(Option.fromUndefinedOr(named.approvalLinkHash), input.maybeApprovalLinkHash.value)),
+    Option.getOrThrowWith(() => new ConvexError(UNUSABLE_SIGN_IN_REQUEST)),
+  );
+  await ctx.db.replace(request._id, {
+    ...Struct.omit(request, ["approvalLinkHash"]), approvedAccountId: input.accountId, approvedPasskeyId: input.passkeyId, approvedAt: Date.now(),
   });
-  const decision = { outcome: "approved" as const, decidedBySessionId: input.sessionId, ...(maybeDeviceId === undefined ? {} : { deviceId: maybeDeviceId }) };
-  const event = await eventOfRequest(ctx.db, { requestId: request._id, accountId: input.accountId });
-  if (event !== null) await changeEvent(ctx.db, { event, change: decision });
+  const maybeMachine = Option.fromUndefinedOr(request.machine);
+  const maybeDeviceId = Option.isNone(maybeMachine) ? Option.none() : Option.some(await recordApprovedMachine(ctx.db, {
+    accountId: input.accountId,
+    machine: maybeMachine.value,
+    maybeIpAddress: Option.fromUndefinedOr(request.ipAddress),
+    maybeLocation: Option.fromUndefinedOr(request.location),
+    maybeTrustedMachineName: input.maybeTrustedMachineName,
+  }));
+  const decision = { outcome: "approved" as const, decidedBySessionId: input.sessionId, ...optionalField("deviceId", maybeDeviceId) };
+  const maybeEntry = await entryOfRequest(ctx.db, { requestId: request._id, accountId: input.accountId });
+  if (Option.isSome(maybeEntry)) await changeEvent(ctx.db, { ...maybeEntry.value, ...decision });
   else {
     await recordEvent(ctx.db, {
       accountId: input.accountId,
       at: request._creationTime,
       event: "request",
       requestId: request._id,
-      ...(request.callers === undefined ? {} : { callers: request.callers.map(storedCaller) }),
-      ...(request.ipAddress === undefined ? {} : { ipAddress: request.ipAddress }),
-      ...(request.location === undefined ? {} : { location: request.location }),
+      ...optionalField("callers", Option.map(Option.fromUndefinedOr(request.callers), (callers) => callers.map(storedCaller))),
+      ...Struct.pick(request, ["ipAddress", "location"]),
       ...decision,
     });
   }
@@ -68,48 +82,59 @@ export async function approveSignInRequest(ctx: MutationCtx, input: {
  * approval also records the OS name and the rough location of this request, which the account's device list shows
  * (`linkedDevices:list`); a request whose address could not be placed clears the location, so it never shows a stale one.
  */
-async function recordApprovedMachine(ctx: MutationCtx, input: {
+async function recordApprovedMachine(db: DatabaseWriter, input: {
   readonly accountId: Id<"accounts">;
   readonly machine: { readonly publicKey: string; readonly osName: string; readonly keyStorage: string };
-  readonly maybeIpAddress: string | undefined;
-  readonly maybeLocation: CoarseLocation | undefined;
-  readonly maybeTrustedMachineName: string | undefined;
+  readonly maybeIpAddress: Option.Option<string>;
+  readonly maybeLocation: Option.Option<CoarseLocation>;
+  readonly maybeTrustedMachineName: Option.Option<string>;
 }): Promise<Id<"linkedDevices">> {
+  const { accountId, machine } = input;
   const now = Date.now();
-  const trustedName = input.maybeTrustedMachineName === undefined ? undefined : nicknameOf({ typed: input.maybeTrustedMachineName, fallback: input.machine.osName });
-  const known = await deviceWithKey(ctx.db, { accountId: input.accountId, publicKey: input.machine.publicKey });
   const seen = {
-    keyStorage: input.machine.keyStorage,
-    osName: input.machine.osName,
+    keyStorage: machine.keyStorage,
+    osName: machine.osName,
     lastSignedInAt: now,
-    ...(trustedName === undefined ? {} : { nickname: trustedName, trusted: true }),
-    ...(input.maybeIpAddress === undefined ? {} : { lastIpAddress: input.maybeIpAddress }),
+    ...Option.match(input.maybeTrustedMachineName, {
+      onNone: () => ({}),
+      onSome: (typed) => ({ nickname: nicknameOf({ typed, fallback: machine.osName }), trusted: true }),
+    }),
+    ...optionalField("lastIpAddress", input.maybeIpAddress),
+    ...optionalField("lastLocation", input.maybeLocation),
   };
-  if (known === null) {
-    return await insertDevice(ctx.db, {
-      accountId: input.accountId,
-      kind: "computer",
-      publicKey: input.machine.publicKey,
-      trusted: false,
-      firstSeenAt: now,
-      ...(input.maybeLocation === undefined ? {} : { lastLocation: input.maybeLocation }),
-      ...seen,
-    });
+  const maybeKnown = await computerWithKey(db, { accountId, publicKey: machine.publicKey });
+  if (Option.isNone(maybeKnown)) {
+    return await insertDevice(db, { accountId, kind: "computer", publicKey: machine.publicKey, trusted: false, firstSeenAt: now, ...seen });
   }
-  // Patching a field to undefined removes it, so a place that could not be found leaves no stale one.
-  await ctx.db.patch(known._id, { lastIpAddress: input.maybeIpAddress, lastLocation: input.maybeLocation, ...seen });
+  // Replaced without the address and place it had, so a place that could not be found leaves no stale one.
+  const known = maybeKnown.value;
+  await db.replace(known._id, { ...Struct.omit(known, ["lastIpAddress", "lastLocation"]), ...seen });
   return known._id;
 }
 
 /** Keep requester-supplied text on its own line, with room for the rest of the Expo payload. */
-function notificationValue(value: string | undefined, limit = 80): string {
-  const cleaned = value?.replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, " ").trim() || "unknown";
+function notificationValue(maybeText: Option.Option<string>, limit = 80): string {
+  const cleaned = pipe(
+    maybeText,
+    Option.map((text) => text.replace(/[\p{C}\p{Zl}\p{Zp}]+/gu, " ").trim()),
+    Option.filter((text) => text !== ""),
+    Option.getOrElse(() => "unknown"),
+  );
   const characters = Array.from(cleaned);
   return characters.length <= limit ? cleaned : characters.slice(0, limit - 1).join("") + "…";
 }
 
-export function signInRequestNotification(request: Doc<"signInRequests"> | null, machine: Awaited<ReturnType<typeof describeMachine>> | undefined) {
-  const callers = (request?.callers ?? []).map(executableCaller).filter(({ programs }) => programs.length > 0);
+export function signInRequestNotification(input: {
+  /** None for a request deleted since the notification was scheduled. */
+  readonly maybeRequest: Option.Option<Doc<"signInRequests">>;
+  readonly maybeMachine: Option.Option<MachineShown>;
+}) {
+  const { maybeRequest, maybeMachine } = input;
+  const callers = pipe(
+    maybeRequest,
+    Option.flatMapNullishOr((request) => request.callers),
+    Option.getOrElse(() => []),
+  ).map(executableCaller).filter(({ programs }) => programs.length > 0);
   const limit = 320;
   const betweenCallers = " / ";
   const betweenPrograms = " › ";
@@ -117,39 +142,43 @@ export function signInRequestNotification(request: Doc<"signInRequests"> | null,
   // If the full line won't fit, share the space between callers and shorten their ancestry first.
   const askedBy = Array.from(chains).length <= limit ? chains : callers.map(({ programs }) => {
     const space = Math.floor((limit - (callers.length - 1) * betweenCallers.length) / callers.length);
-    if (programs.length === 1) return notificationValue(programs[0], space);
+    if (programs.length === 1) return notificationValue(Arr.head(programs), space);
     const names = space - betweenPrograms.length;
-    const direct = notificationValue(programs.at(-1), names - 1);
-    const parents = notificationValue(programs.slice(0, -1).join(betweenPrograms), names - Array.from(direct).length);
+    const direct = notificationValue(Arr.last(programs), names - 1);
+    const parents = notificationValue(Option.some(programs.slice(0, -1).join(betweenPrograms)), names - Array.from(direct).length);
     return [parents, direct].join(betweenPrograms);
   }).join(betweenCallers);
+  const maybeCity = pipe(
+    maybeRequest,
+    Option.flatMapNullishOr((request) => request.location),
+    Option.flatMapNullishOr((location) => location.city),
+  );
   return {
     title: "Approve Sign-In?",
     body: [
-      `jive version: ${notificationValue(request === null ? undefined : jiveVersionOf(request))}`,
-      `device: ${notificationValue(machine?.name)}`,
-      `location: ${notificationValue(request?.location?.city)}`,
-      `asked by: ${notificationValue(askedBy, limit)}`,
+      `jive version: ${notificationValue(Option.flatMap(maybeRequest, shownJiveVersionOf))}`,
+      `device: ${notificationValue(Option.map(maybeMachine, ({ name }) => name))}`,
+      `location: ${notificationValue(maybeCity)}`,
+      `asked by: ${notificationValue(Option.some(askedBy), limit)}`,
     ].join("\n"),
   };
 }
+
+type StoredMachine = Required<Pick<Doc<"signInRequests">, "machine">>["machine"];
+
+type MachineShown = Omit<StoredMachine, "publicKey"> & { readonly name: string; readonly trusted: boolean };
 
 /**
  * The machine as the account the request is for knows it: the name it gave the machine and whether it trusts it, or
  * the operating system's name and untrusted when it has never approved a sign-in from that key.
  */
-export async function describeMachine(db: DatabaseReader, input: {
-  readonly accountId: Id<"accounts"> | undefined;
-  readonly machine: { readonly publicKey: string; readonly osName: string; readonly keyStorage: string; readonly keyName?: string };
-}): Promise<{ readonly name: string; readonly osName: string; readonly trusted: boolean; readonly keyStorage: string; readonly keyName?: string }> {
-  const accountId = input.accountId;
-  const known = accountId === undefined ? null : await deviceWithKey(db, { accountId, publicKey: input.machine.publicKey });
+export async function describeMachine(db: DatabaseReader, input: { readonly maybeAccountId: Option.Option<Id<"accounts">>; readonly machine: StoredMachine }): Promise<MachineShown> {
+  const { publicKey, ...machine } = input.machine;
+  const maybeKnown = Option.isNone(input.maybeAccountId) ? Option.none() : await computerWithKey(db, { accountId: input.maybeAccountId.value, publicKey });
   return {
-    name: known === null ? input.machine.osName : nameOf(known) ?? input.machine.osName,
-    osName: input.machine.osName,
-    trusted: known !== null && known.trusted,
-    keyStorage: input.machine.keyStorage,
-    ...(input.machine.keyName === undefined ? {} : { keyName: input.machine.keyName }),
+    ...machine,
+    name: Option.getOrElse(Option.flatMap(maybeKnown, shownNameOf), () => machine.osName),
+    trusted: Option.exists(maybeKnown, ({ trusted }) => trusted),
   };
 }
 
@@ -157,9 +186,9 @@ export async function describeMachine(db: DatabaseReader, input: {
  * A program's request that names no machine: opened through `signInRequests:open` with the program's last session, as
  * jive 0.12 and older do. The Jive app's own requests name no session, so they are not this.
  */
-export const isUnidentifiedMachine = (request: { readonly machine?: unknown; readonly forAccountId?: unknown }): boolean =>
-  request.machine === undefined && request.forAccountId !== undefined;
+export const isUnidentifiedMachine = (request: Pick<Doc<"signInRequests">, "machine" | "forAccountId">): boolean =>
+  Option.isNone(Option.fromUndefinedOr(request.machine)) && Option.isSome(Option.fromUndefinedOr(request.forAccountId));
 
-/** The version of jive that made the request; undefined when it doesn't say. Only 0.12 and older name no machine. */
-export const jiveVersionOf = (request: { readonly machine?: unknown; readonly forAccountId?: unknown; readonly jiveVersion?: string }): string | undefined =>
-  isUnidentifiedMachine(request) ? "0.12 or older" : request.jiveVersion;
+/** The version of jive that made the request; none when it doesn't say. Only 0.12 and older name no machine. */
+export const shownJiveVersionOf = (request: Pick<Doc<"signInRequests">, "machine" | "forAccountId" | "jiveVersion">): Option.Option<string> =>
+  isUnidentifiedMachine(request) ? Option.some("0.12 or older") : Option.fromUndefinedOr(request.jiveVersion);

@@ -1,9 +1,10 @@
 import { ConvexError, v } from "convex/values";
 import { mutation, query } from "./_generated/server";
-import { nameOf, signOutDevice } from "./model/linkedDevices";
-import { NOT_SIGNED_IN, extendLiveSession, resolveSession } from "./model/sessions";
+import { signOutDevice } from "./model/linkedDevices";
+import { NOT_SIGNED_IN, extendLiveSession } from "./model/sessions";
 import { usernameOf } from "./model/usernames";
 import { deviceKind } from "./schema";
+import { nameOf, resolveSession } from "./model/beforeOption";
 
 /** Renew a person's session on foreground use and return the current display name and expiry. */
 export const renew = mutation({

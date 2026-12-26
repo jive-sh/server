@@ -4,9 +4,10 @@ import { internal } from "./_generated/api";
 import { action, internalMutation, internalQuery } from "./_generated/server";
 import { JIVE_API_AUDIENCE } from "./model/githubActions";
 import { authorizePipelineCaller } from "./model/pipelineCaller";
-import { insertPipelineSession, resolvePipelineSession } from "./model/pipelineSessions";
+import { insertPipelineSession } from "./model/pipelineSessions";
 import { SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
 import { pipelineJob } from "./schema";
+import { resolvePipelineSession } from "./model/beforeOption";
 
 /**
  * Signing in a code repository's pipeline: a deploy job exchanges its GitHub Actions ID token for a session token,

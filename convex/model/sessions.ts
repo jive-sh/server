@@ -1,5 +1,9 @@
+import { ConvexError } from "convex/values";
+import { Array as Arr, Option, pipe } from "effect";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
+import { documentOf } from "./documents";
+import { optionalField } from "./optionalField";
 import { sha256Hex } from "./tokens";
 
 /**
@@ -12,13 +16,18 @@ import { sha256Hex } from "./tokens";
 /**
  * How long a session lasts after its last use (Alex, 2026-11-06: "Let's do session length of a day and then the each
  * use you talked about extends the expiry to a day after that moment of use"): a day from sign-in, and every call that
- * acts with it moves its expiry to a day after that call (`resolveAndExtendSession`). No upper limit: a session used
+ * acts with it moves its expiry to a day after that call (`extendedSession`). No upper limit: a session used
  * at least once a day never ends.
  */
 export const SESSION_MS = 24 * 60 * 60 * 1000;
 
 /** What a call made with a token that opens no live session refuses with. */
 export const NOT_SIGNED_IN = "The session token opens no live session. Sign in again.";
+
+export const notSignedIn = () => new ConvexError(NOT_SIGNED_IN);
+
+/** The passkey that authorized a phone link's session to add one passkey, and until when. */
+type PermissionToAddPasskey = Required<Pick<Doc<"sessions">, "addsPasskey">>["addsPasskey"];
 
 /**
  * Opens a person's session. Callers reach it only after a passkey ceremony verified the person: directly in the
@@ -29,42 +38,59 @@ export async function insertAccountSession(db: DatabaseWriter, input: {
   readonly tokenHash: string;
   readonly origin: Doc<"sessions">["origin"];
   readonly deviceId: Id<"linkedDevices">;
-  readonly passkeyId?: Id<"passkeys">;
+  readonly maybePasskeyId: Option.Option<Id<"passkeys">>;
   /** Only for a session a phone link opened: what lets it add one passkey. */
-  readonly addsPasskey?: NonNullable<Doc<"sessions">["addsPasskey"]>;
+  readonly maybeAddsPasskey: Option.Option<PermissionToAddPasskey>;
 }): Promise<{ readonly sessionId: Id<"sessions">; readonly expiresAt: number }> {
+  const { maybePasskeyId, maybeAddsPasskey, ...named } = input;
   const now = Date.now();
   const expiresAt = now + SESSION_MS;
-  const sessionId = await db.insert("sessions", { ...input, createdAt: now, expiresAt });
+  const sessionId = await db.insert("sessions", {
+    ...named,
+    ...optionalField("passkeyId", maybePasskeyId),
+    ...optionalField("addsPasskey", maybeAddsPasskey),
+    createdAt: now,
+    expiresAt,
+  });
   return { sessionId, expiresAt };
 }
 
-/** What lets a session a phone link opened add its one passkey; undefined when nothing does, or it was used or ran out. */
-export const addPasskeyPermission = (session: Pick<Doc<"sessions">, "addsPasskey">, now: number): Doc<"sessions">["addsPasskey"] =>
-  session.addsPasskey === undefined || session.addsPasskey.until <= now ? undefined : session.addsPasskey;
+/** What lets a session a phone link opened add its one passkey; none when nothing does, or it was used or ran out. */
+export const permissionToAddPasskey = (session: Pick<Doc<"sessions">, "addsPasskey">, now: number): Option.Option<PermissionToAddPasskey> =>
+  Option.filter(Option.fromUndefinedOr(session.addsPasskey), ({ until }) => until > now);
+
+/** Whether the session was signed out, with its device or by itself. */
+export const isRevoked = (session: Pick<Doc<"sessions">, "revokedAt">): boolean => Option.isSome(Option.fromUndefinedOr(session.revokedAt));
+
+/** Whether the session can still be used: neither revoked nor expired. */
+export const isLive = (session: Pick<Doc<"sessions">, "revokedAt" | "expiresAt">): boolean => !isRevoked(session) && session.expiresAt > Date.now();
 
 /**
- * The live session a presented token opens, or null when it is unknown, expired or revoked; the three are
+ * The live session a presented token opens; none when it is unknown, expired or revoked, and the three are
  * deliberately indistinguishable to the caller. Every public function that acts for a person starts here or with
- * `resolveAndExtendSession`, so revoking a session stops it at once. A pipeline's token opens no person's session.
+ * `extendedSession`, so revoking a session stops it at once. A pipeline's token opens no person's session.
  */
-export async function resolveSession(db: DatabaseReader, sessionToken: string): Promise<Doc<"sessions"> | null> {
+export async function liveSession(db: DatabaseReader, sessionToken: string): Promise<Option.Option<Doc<"sessions">>> {
   const tokenHash = await sha256Hex(sessionToken);
-  const session = await db.query("sessions").withIndex("by_token_hash", (q) => q.eq("tokenHash", tokenHash)).unique();
-  if (session === null || session.revokedAt !== undefined || session.expiresAt <= Date.now()) return null;
-  return session;
+  return pipe(
+    Option.fromNullOr(await db.query("sessions").withIndex("by_token_hash", (q) => q.eq("tokenHash", tokenHash)).unique()),
+    Option.filter(isLive),
+  );
 }
 
 /**
- * `resolveSession` for a call that acts with the session, which is a use: its expiry moves to `SESSION_MS` after now.
+ * `liveSession` for a call that acts with the session, which is a use: its expiry moves to `SESSION_MS` after now.
  * Queries cannot write. A foreground client calls sessions:renew to account for time spent reading.
- * Presence checks and background work use resolveSession without moving the expiry.
+ * Presence checks and background work use `liveSession` without moving the expiry.
  */
-export async function resolveAndExtendSession(db: DatabaseWriter, sessionToken: string): Promise<Doc<"sessions"> | null> {
-  const session = await resolveSession(db, sessionToken);
-  if (session === null) return null;
-  return extendLiveSession(db, session);
+export async function extendedSession(db: DatabaseWriter, sessionToken: string): Promise<Option.Option<Doc<"sessions">>> {
+  const maybeSession = await liveSession(db, sessionToken);
+  return Option.isNone(maybeSession) ? maybeSession : Option.some(await extendLiveSession(db, maybeSession.value));
 }
+
+/** The account of a session; none when there is no session, or its account was deleted. */
+export const accountOf = (db: DatabaseReader, maybeSession: Option.Option<Doc<"sessions">>): Promise<Option.Option<Doc<"accounts">>> =>
+  documentOf(db, Option.map(maybeSession, ({ accountId }) => accountId));
 
 /** Call after resolving the live session and checking any device proof in this transaction. */
 export async function extendLiveSession(db: DatabaseWriter, session: Doc<"sessions">): Promise<Doc<"sessions">> {
@@ -73,20 +99,22 @@ export async function extendLiveSession(db: DatabaseWriter, session: Doc<"sessio
   return { ...session, expiresAt };
 }
 
-/** Most recent OS passkey provider report among live sessions; undefined when none has reported. */
-export function latestPasskeyProviderReport(
+export interface PasskeyProviderReport {
+  readonly enabled: boolean;
+  /** Absent on a report from before the time was kept. */
+  readonly maybeUpdatedAt: Option.Option<number>;
+}
+
+/** Most recent OS passkey provider report among live sessions; none when no session has reported. */
+export function newestPasskeyProviderReport(
   sessions: ReadonlyArray<Pick<Doc<"sessions">, "createdAt" | "passkeyProviderEnabled" | "passkeyProviderUpdatedAt">>,
-): { readonly enabled: boolean; readonly updatedAt?: number } | undefined {
-  let latest: { readonly enabled: boolean; readonly updatedAt?: number; readonly at: number } | undefined;
-  for (const entry of sessions) {
-    if (entry.passkeyProviderEnabled === undefined) continue;
-    const at = entry.passkeyProviderUpdatedAt ?? entry.createdAt;
-    if (latest === undefined || at > latest.at || (at === latest.at && entry.passkeyProviderEnabled && !latest.enabled)) {
-      latest = { enabled: entry.passkeyProviderEnabled, updatedAt: entry.passkeyProviderUpdatedAt, at };
-    }
-  }
-  return latest === undefined ? undefined : {
-    enabled: latest.enabled,
-    ...(latest.updatedAt === undefined ? {} : { updatedAt: latest.updatedAt }),
-  };
+): Option.Option<PasskeyProviderReport> {
+  const reports = Arr.getSomes(sessions.map((session) => Option.map(Option.fromUndefinedOr(session.passkeyProviderEnabled), (enabled) => {
+    const maybeUpdatedAt = Option.fromUndefinedOr(session.passkeyProviderUpdatedAt);
+    return { enabled, maybeUpdatedAt, at: Option.getOrElse(maybeUpdatedAt, () => session.createdAt) };
+  })));
+  if (reports.length === 0) return Option.none();
+  const { enabled, maybeUpdatedAt } = reports.reduce((latest, report) =>
+    report.at > latest.at || (report.at === latest.at && report.enabled && !latest.enabled) ? report : latest);
+  return Option.some({ enabled, maybeUpdatedAt });
 }

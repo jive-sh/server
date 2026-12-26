@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { Option } from "effect";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { publishedWorkflows } from "../convex/model/npmWorkflowDefinition";
@@ -54,17 +55,17 @@ test("verifies registry tarball and never follows a tarball outside the exact pa
     expect(url).toBe(tarball);
     return new Response(payload);
   });
-  const ready = await readNpmWorkflowMetadata(packageName);
+  const ready = await readNpmWorkflowMetadata(packageName, Option.none());
   expect(ready).toEqual({ status: "ready", version: "1.0.0", workflows: expected });
   expect(urls).toHaveLength(2);
-  expect(await readNpmWorkflowMetadata(packageName, ready)).toBe(ready);
+  expect(await readNpmWorkflowMetadata(packageName, Option.some(ready))).toBe(ready);
   expect(urls).toHaveLength(3);
   manifestUrl = "https://elsewhere.invalid/workflow.tgz";
-  expect(await readNpmWorkflowMetadata(packageName)).toEqual({ status: "unavailable", version: "1.0.0" });
+  expect(await readNpmWorkflowMetadata(packageName, Option.none())).toEqual({ status: "unavailable", version: "1.0.0" });
   expect(urls).toHaveLength(4);
   manifestUrl = tarball;
   integrity = "sha512-wrong";
-  expect(await readNpmWorkflowMetadata(packageName)).toEqual({ status: "unavailable", version: "1.0.0" });
+  expect(await readNpmWorkflowMetadata(packageName, Option.none())).toEqual({ status: "unavailable", version: "1.0.0" });
 });
 
 test("workflow snapshots read only bindings of installed workflows from the same managed target", async () => {

@@ -1,5 +1,6 @@
 import { defineTable } from "convex/server";
 import { v } from "convex/values";
+import { Array as Arr, Option } from "effect";
 import { connectorInputs, signInRefusal } from "./connectorSignInContract";
 import type { OAuthDriver } from "./connectorSignInDrivers";
 import { toBase64Url } from "./tokens";
@@ -27,7 +28,7 @@ export async function oauthAuthorization(input: {
   if ([authorization, callback].some((url) => url.protocol !== "https:" || url.username !== "" || url.password !== "")) {
     throw new Error("Connector authorization requires HTTPS endpoints.");
   }
-  for (const [key, value] of Object.entries(input.driver.parameters ?? {})) authorization.searchParams.set(key, value);
+  for (const [key, value] of Object.entries(input.driver.parameters)) authorization.searchParams.set(key, value);
   const challenge = toBase64Url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input.verifier))));
   for (const [key, value] of Object.entries({
     client_id: input.driver.clientId, redirect_uri: callback.href, response_type: "code",
@@ -37,14 +38,22 @@ export async function oauthAuthorization(input: {
   return { authorizationUrl: authorization.href, redirectUri: callback.href };
 }
 
-export function callbackParameters(url: URL): { state: string; code?: string } | null {
-  const states = url.searchParams.getAll("state");
+export interface OAuthCallback {
+  readonly state: string;
+  /** None when the person declined: the provider sent an error in its place. */
+  readonly maybeCode: Option.Option<string>;
+}
+
+/** The one value of a list; none for an empty list, and for one of several. */
+const soleOf = (values: ReadonlyArray<string>): Option.Option<string> => (values.length === 1 ? Arr.head(values) : Option.none());
+
+/** What a provider's redirect says; none for one that is no answer to a request of this server's. */
+export function oauthCallbackOf(url: URL): Option.Option<OAuthCallback> {
   const codes = url.searchParams.getAll("code");
   const errors = url.searchParams.getAll("error");
-  const state = states[0];
-  if (states.length !== 1 || state === undefined || !/^[A-Za-z0-9_-]{43}$/.test(state)) return null;
-  if (codes.length === 0 && errors.length === 1 && errors[0] !== "") return { state };
-  const code = codes[0];
-  if (errors.length !== 0 || codes.length !== 1 || code === undefined || code.length === 0 || code.length > 2048) return null;
-  return { state, code };
+  return Option.flatMap(Option.filter(soleOf(url.searchParams.getAll("state")), (state) => /^[A-Za-z0-9_-]{43}$/.test(state)), (state) => {
+    if (codes.length === 0 && Option.exists(soleOf(errors), (error) => error !== "")) return Option.some({ state, maybeCode: Option.none() });
+    if (errors.length !== 0) return Option.none();
+    return Option.map(Option.filter(soleOf(codes), (code) => code.length > 0 && code.length <= 2048), (code) => ({ state, maybeCode: Option.some(code) }));
+  });
 }

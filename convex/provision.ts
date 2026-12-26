@@ -4,8 +4,8 @@ import { internal } from "./_generated/api";
 import { action, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
 import { ownedRepositoryNamed } from "./model/organizationOwner";
 import { ENVIRONMENT_NAME, ProvisionActor, personProvisionCaller, pipelineProvisionCaller, type ProvisionCaller } from "./model/provisionCaller";
-import { RESOURCE_KINDS, resourceKindNamed, type ProvisionResult } from "./model/resourceKinds";
-import { resolveAndExtendSession } from "./model/sessions";
+import { RESOURCE_KINDS, provisionResult, type ProvisionResult } from "./model/resourceKinds";
+import { resolveAndExtendSession, resourceKindNamed } from "./model/beforeOption";
 
 /**
  * `provision`: "make sure this resource instance exists" (Alex, 2026-11-01: "the api is provision"). The default
@@ -13,14 +13,6 @@ import { resolveAndExtendSession } from "./model/sessions";
  * caller names the kind and the instance; the organization's one configured implementation of that kind does the
  * work. Contract: `docs/jive_server_provision_api.md` in jive-sh/jive.
  */
-
-export const provisionResult = v.union(
-  v.object({ status: v.literal("ready"), instanceId: v.string(), instance: v.any(), outputs: v.optional(v.record(v.string(), v.string())) }),
-  v.object({ status: v.literal("inProgress"), retryAfterSeconds: v.number() }),
-  v.object({ status: v.literal("personNeeded"), reason: v.string(), url: v.string() }),
-  v.object({ status: v.literal("passkeyApproval"), reason: v.string(), url: v.string(), rpId: v.string(), passkeyId: v.optional(v.string()) }),
-  v.object({ status: v.literal("refused"), reason: v.string() }),
-);
 
 /**
  * The pipeline a person provisions for: the code repository it deploys from, and the GitHub Actions environment, which a

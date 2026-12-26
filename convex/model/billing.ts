@@ -1,4 +1,5 @@
 import { v, type Infer } from "convex/values";
+import { Option, pipe } from "effect";
 import type { Doc } from "../_generated/dataModel";
 import type { DatabaseReader } from "../_generated/server";
 
@@ -35,18 +36,28 @@ export const managedCreation = v.union(
 );
 export type ManagedCreation = Infer<typeof managedCreation>;
 
+/** What each billing status an organization reported lets the account do, once billing details are required. */
+const CREATION_WITH_STATUS: Readonly<Record<BillingStatus, ManagedCreation["status"]>> = {
+  cardOnFile: "allowed",
+  paymentFailed: "paymentFailed",
+  none: "needsBilling",
+};
+
+/** Whether the account holds the `admin` platform role (`model/platformRole.ts`). */
+export const isPlatformAdmin = (account: Doc<"accounts">): boolean => Option.contains(Option.fromUndefinedOr(account.platformRole), "admin");
+
 /** Whether managed organizations need billing details. Off until a deployment admin turns it on (`billing:setManagedOrganizationsNeedBilling`). */
 export const managedOrganizationsNeedBilling = async (db: DatabaseReader): Promise<boolean> =>
-  (await db.query("platformSettings").first())?.managedOrganizationsNeedBilling === true;
+  pipe(
+    Option.fromNullOr(await db.query("platformSettings").first()),
+    Option.flatMapNullishOr((settings) => settings.managedOrganizationsNeedBilling),
+    Option.contains(true),
+  );
 
 export const managedCreationOf = async (db: DatabaseReader, account: Doc<"accounts">): Promise<ManagedCreation> => {
-  if (account.platformRole === "admin") return { status: "allowed" };
+  if (isPlatformAdmin(account)) return { status: "allowed" };
   if (!await managedOrganizationsNeedBilling(db)) return { status: "comingSoon" };
-  switch (account.billing?.status) {
-    case "cardOnFile": return { status: "allowed" };
-    case "paymentFailed": return { status: "paymentFailed" };
-    default: return { status: "needsBilling" };
-  }
+  return { status: Option.match(Option.fromUndefinedOr(account.billing), { onNone: () => "needsBilling" as const, onSome: ({ status }) => CREATION_WITH_STATUS[status] }) };
 };
 
 /** What an account is told when it may not create a managed organization. */
@@ -56,18 +67,21 @@ export const MANAGED_REFUSALS: Readonly<Record<Exclude<ManagedCreation["status"]
   paymentFailed: "Your last payment failed. Update your billing details to create a managed organization.",
 };
 
-/** The refusal for a managed creation that isn't allowed, or null when it is. */
-export const managedRefusalOf = (creation: ManagedCreation): string | null =>
-  creation.status === "allowed" ? null : MANAGED_REFUSALS[creation.status];
+/** The refusal for a managed creation that isn't allowed; none when it is. */
+const refusalOf = (creation: ManagedCreation): Option.Option<string> =>
+  creation.status === "allowed" ? Option.none() : Option.some(MANAGED_REFUSALS[creation.status]);
+
+/** The one creation of an organization's name that was started; none before any was. */
+export const reservationOf = async (db: DatabaseReader, name: string): Promise<Option.Option<Doc<"organizationCreations">>> =>
+  Option.fromNullOr(await db.query("organizationCreations").withIndex("by_name", (q) => q.eq("name", name)).unique());
 
 /**
- * The refusal for this account's managed creation of `name`, or null when it may go on. The gate decides when Jive starts
+ * The refusal for this account's managed creation of `name`; none when it may go on. The gate decides when Jive starts
  * paying, which is when the project is claimed (`organizationCreations:claim`). Once this account's reservation of the
  * name has claimed its project, the account finishes that creation whatever its billing status or the setting have become
  * since, so a change mid-creation never leaves a server in Jive's team that no organization owns.
  */
-export const managedRefusalFor = async (db: DatabaseReader, input: { readonly account: Doc<"accounts">; readonly name: string }): Promise<string | null> => {
-  const reservation = await db.query("organizationCreations").withIndex("by_name", (q) => q.eq("name", input.name)).unique();
-  if (reservation !== null && reservation.accountId === input.account._id && reservation.projectRequested) return null;
-  return managedRefusalOf(await managedCreationOf(db, input.account));
+export const refusalOfManagedCreation = async (db: DatabaseReader, input: { readonly account: Doc<"accounts">; readonly name: string }): Promise<Option.Option<string>> => {
+  const isFinishing = Option.exists(await reservationOf(db, input.name), ({ accountId, projectRequested }) => accountId === input.account._id && projectRequested);
+  return isFinishing ? Option.none() : refusalOf(await managedCreationOf(db, input.account));
 };

@@ -2,7 +2,8 @@ import { v } from "convex/values";
 import { Effect, Result } from "effect";
 import { internal } from "./_generated/api";
 import { action, internalQuery } from "./_generated/server";
-import { connectorForVariable, type Connector, type ConnectorCredentialResult } from "./model/connectors";
+import { type Connector, type ConnectorCredentialResult } from "./model/connectors";
+import { connectorForVariable } from "./model/beforeOption";
 
 /**
  * `connectorCredentials:issue`: a deploy job of Jive's shared pipeline, signed in with its GitHub Actions ID token

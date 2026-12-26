@@ -4,9 +4,8 @@ import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } fr
 import { internal } from "./_generated/api";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { approvalRegistrations } from "./model/approvalDevices";
-import { resolveSession } from "./model/sessions";
 import { UPDATE_FOR_SESSIONS } from "./model/sessionAdmins";
-import { describeMachine, signInRequestNotification } from "./model/signInRequests";
+import { describeMachine, resolveSession, signInRequestNotification } from "./model/beforeOption";
 
 /**
  * Phone approval (Alex, 2026-11-01: "once an account is registered someone can enable phone approval such that

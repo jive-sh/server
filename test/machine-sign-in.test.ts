@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Option } from "effect";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "../convex/_generated/api";
 import { claimMessage, openMessage } from "../convex/model/machineKeys";
@@ -301,16 +302,16 @@ describe("a request from jive 0.12 or older, which names no machine", () => {
 
 describe("where a request came from", () => {
   test("a private or loopback address is never looked up", async () => {
-    const { coarseLocationOf } = await import("../convex/model/ipLocation");
+    const { placeOfAddress } = await import("../convex/model/ipLocation");
     // Pointed at the fake, so a lookup that did happen is counted rather than sent anywhere.
     process.env.IP_LOCATION_URL = `http://127.0.0.1:${fakes.port}/ip`;
     const before = locationLookups.length;
     for (const address of ["10.0.0.5", "192.168.1.2", "172.20.0.1", "127.0.0.1", "100.71.184.93", "::1", "fd7a:115c::1"]) {
-      expect(await coarseLocationOf(address)).toBeUndefined();
+      expect(await placeOfAddress(address)).toEqual(Option.none());
     }
     expect(locationLookups.length).toBe(before);
     // And a public one is, through the same function.
-    expect(await coarseLocationOf("203.0.113.9")).toEqual({ city: "Toronto", region: "Ontario", countryCode: "CA", latitude: 43.7, longitude: -79.4 });
+    expect(await placeOfAddress("203.0.113.9")).toEqual(Option.some({ city: "Toronto", region: "Ontario", countryCode: "CA", latitude: 43.7, longitude: -79.4 }));
     expect(locationLookups.length).toBe(before + 1);
     delete process.env.IP_LOCATION_URL;
   });

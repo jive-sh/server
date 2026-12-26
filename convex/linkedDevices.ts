@@ -3,18 +3,18 @@ import { ConvexError, v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
-import { coarseLocationOf } from "./model/ipLocation";
-import { isHeldByAnother, registerApproval } from "./model/approvalDevices";
-import { EVENTS_KEPT_MS, eventsOf } from "./model/deviceEvents";
-import { ACTIVE_WITHIN_MS, deviceWithKey, deviceWithSecret, insertDevice, isRecognisable, forgetDevice, joinDevices, lastActiveOf, liveSessionsOf, nameOf, signOutDevice, signedOutSince, turnOffApproval } from "./model/linkedDevices";
+import { registerApproval } from "./model/approvalDevices";
+import { EVENTS_KEPT_MS } from "./model/deviceEvents";
+import { ACTIVE_WITHIN_MS, insertDevice, isRecognisable, forgetDevice, joinDevices, liveSessionsOf, signOutDevice, turnOffApproval } from "./model/linkedDevices";
 import { challengeFor, authorize } from "./keychain";
-import { NO_LINKED_DEVICE, UPDATE_FOR_SESSIONS, requireSessionAdmin, sessionDevice } from "./model/sessionAdmins";
+import { NO_LINKED_DEVICE, UPDATE_FOR_SESSIONS, requireSessionAdmin } from "./model/sessionAdmins";
 import { OPEN_SIGNATURE_WINDOW_MS, checkInMessage, verifyMachineSignature } from "./model/machineKeys";
 import { nicknameOf } from "./model/machines";
 import { machineKeyNameOf } from "./model/naming";
-import { NOT_SIGNED_IN, extendLiveSession, latestPasskeyProviderReport, resolveAndExtendSession, resolveSession } from "./model/sessions";
+import { NOT_SIGNED_IN, extendLiveSession } from "./model/sessions";
 import { sha256Hex } from "./model/tokens";
 import { coarseLocation, deviceEventKind, deviceEventOutcome, deviceKind, runningVersion } from "./schema";
+import { coarseLocationOf, deviceWithKey, deviceWithSecret, eventsOf, isHeldByAnother, lastActiveOf, latestPasskeyProviderReport, nameOf, resolveAndExtendSession, resolveSession, sessionDevice, signedOutSince } from "./model/beforeOption";
 
 /**
  * The devices signed in to the account (Alex, 2026-11-30: "there can be some indicator as to what the active devices are

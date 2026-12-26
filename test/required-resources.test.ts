@@ -7,7 +7,7 @@ import { NOT_THE_OWNER } from "../convex/model/organizationOwner";
 import { deployTargetOf } from "../convex/model/deployTarget";
 import { verifyRequiredRepository } from "../convex/model/requiredResources";
 import { authorizePipelineIdentity } from "../convex/model/pipelineCaller";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import { NOT_SIGNED_IN } from "../convex/model/sessions";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
@@ -172,7 +172,10 @@ test("a chosen repository verifies its owner only where no registration or bound
     const repository = await db.insert("codeRepositories", { organizationId: registered, repositoryId: "1475377365", repositoryOwnerId: "999", owner: "open-empires", name: "open-empires-organization" });
     const organization = (await db.get(registered))!;
     await db.patch(registered, { convexServer: { ...organization.convexServer!, codeRepositoryId: repository } });
-    return deployTargetOf({ organization: (await db.get(registered))!, repository: (await db.get(repository))!, boundRepository: (await db.get(repository))!, chosenAsRequired: true });
+    return deployTargetOf({
+      maybeOrganization: Option.fromNullOr(await db.get(registered)), maybeRepository: Option.fromNullOr(await db.get(repository)),
+      maybeBoundRepository: Option.fromNullOr(await db.get(repository)), chosenAsRequired: true,
+    });
   });
   expect(decided).toMatchObject({ status: "allowed", mayManageEnvironment: false });
 });

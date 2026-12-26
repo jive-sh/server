@@ -3,10 +3,8 @@ import { compute } from "jive-resource-provider-compute";
 import { grant } from "jive-abstract-connector";
 import { components, internal } from "./_generated/api";
 import { action, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
-import { membershipOf } from "./model/organizationMembership";
-import { accountOfSession } from "./model/organizationOwner";
-import { resolvePipelineSession } from "./model/pipelineSessions";
 import { NOT_SIGNED_IN } from "./model/sessions";
+import { accountOfSession, membershipOf, resolvePipelineSession } from "./model/beforeOption";
 
 /**
  * Running DigitalOcean workers and volumes through an organization's compute connection, for an owner's session or a

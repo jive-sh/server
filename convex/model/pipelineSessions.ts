@@ -1,4 +1,4 @@
-import { Option } from "effect";
+import { Option, pipe } from "effect";
 import type { Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
 import type { PipelineCaller, PipelineJob } from "./pipelineCaller";
@@ -54,6 +54,17 @@ export function repositoryRegistrationOf(input: {
   };
 }
 
+/** The code repository registered by both of GitHub's immutable ids. */
+export const repositoryWithIds = async (db: DatabaseReader, ids: { readonly repositoryId: string; readonly repositoryOwnerId: string }) =>
+  Option.fromNullOr(await db
+    .query("codeRepositories")
+    .withIndex("by_github_ids", (q) => q.eq("repositoryId", ids.repositoryId).eq("repositoryOwnerId", ids.repositoryOwnerId))
+    .unique());
+
+/** The organization bound to a GitHub account, by GitHub's immutable id of it. */
+export const organizationOfGithubOwner = async (db: DatabaseReader, githubOwnerId: string) =>
+  Option.fromNullOr(await db.query("organizations").withIndex("by_github_owner_id", (q) => q.eq("githubOwner.id", githubOwnerId)).unique());
+
 /**
  * Opens a session for the job's code repository, found by GitHub's immutable ids, never names, registering it to its
  * owner's organization first when `repositoryRegistrationOf` says so, and giving its row the owner and name the claims
@@ -68,24 +79,17 @@ export async function insertPipelineSession(db: DatabaseWriter, input: {
   | { readonly status: "unregistered"; readonly reason: string }
 > {
   const { caller } = input;
-  const registered = await db
-    .query("codeRepositories")
-    .withIndex("by_github_ids", (q) => q.eq("repositoryId", caller.repositoryId).eq("repositoryOwnerId", caller.repositoryOwnerId))
-    .unique();
-  const ownerOrganization = registered !== null ? null : await db
-    .query("organizations")
-    .withIndex("by_github_owner_id", (q) => q.eq("githubOwner.id", caller.repositoryOwnerId))
-    .unique();
+  const maybeRegistered = await repositoryWithIds(db, caller);
+  const maybeOwnerOrganization = Option.isSome(maybeRegistered) ? Option.none() : await organizationOfGithubOwner(db, caller.repositoryOwnerId);
   const registration = repositoryRegistrationOf({
     caller,
-    maybeRegisteredRepositoryId: Option.fromNullishOr(registered?._id),
-    maybeOwnerOrganizationId: Option.fromNullishOr(ownerOrganization?._id),
+    maybeRegisteredRepositoryId: Option.map(maybeRegistered, ({ _id }) => _id),
+    maybeOwnerOrganizationId: Option.map(maybeOwnerOrganization, ({ _id }) => _id),
   });
   if (registration._tag === "Unregistered") return { status: "unregistered", reason: registration.reason };
   // GitHub's name for it can change and be reused by another repository; the id can't, so the row follows the claims.
-  if (registered !== null && (registered.owner !== caller.repository.owner || registered.name !== caller.repository.name)) {
-    await db.patch(registered._id, { owner: caller.repository.owner, name: caller.repository.name });
-  }
+  const maybeRenamed = Option.filter(maybeRegistered, ({ owner, name }) => owner !== caller.repository.owner || name !== caller.repository.name);
+  if (Option.isSome(maybeRenamed)) await db.patch(maybeRenamed.value._id, { owner: caller.repository.owner, name: caller.repository.name });
   const codeRepositoryId = registration._tag === "Registered"
     ? registration.codeRepositoryId
     : await db.insert("codeRepositories", {
@@ -111,22 +115,25 @@ export async function insertPipelineSession(db: DatabaseWriter, input: {
 }
 
 /**
- * The live pipeline session a presented token opens, or null when it is unknown or expired, or its code repository
+ * The live pipeline session a presented token opens; none when it is unknown or expired, or its code repository
  * was removed since. A person's token opens no pipeline session. A session opened before sessions kept the job's
  * claims (`job`, server 0.18.0) opens nothing: it lapses within the hour, and its job signs in again.
  */
-export async function resolvePipelineSession(db: DatabaseReader, sessionToken: string): Promise<PipelineSession | null> {
+export async function livePipelineSession(db: DatabaseReader, sessionToken: string): Promise<Option.Option<PipelineSession>> {
   const tokenHash = await sha256Hex(sessionToken);
-  const session = await db.query("pipelineSessions").withIndex("by_token_hash", (q) => q.eq("tokenHash", tokenHash)).unique();
-  if (session === null || session.expiresAt <= Date.now() || session.job === undefined) return null;
-  const repository = await db.get(session.codeRepositoryId);
-  if (repository === null) return null;
-  return {
+  const maybeSession = pipe(
+    Option.fromNullOr(await db.query("pipelineSessions").withIndex("by_token_hash", (q) => q.eq("tokenHash", tokenHash)).unique()),
+    Option.filter(({ expiresAt }) => expiresAt > Date.now()),
+  );
+  if (Option.isNone(maybeSession)) return Option.none();
+  const session = maybeSession.value;
+  const maybeRepository = Option.fromNullOr(await db.get(session.codeRepositoryId));
+  return Option.map(Option.all({ repository: maybeRepository, job: Option.fromUndefinedOr(session.job) }), ({ repository, job }) => ({
     codeRepositoryId: repository._id,
     organizationId: repository.organizationId,
     repository: session.repository,
     environment: session.environment,
     workflowFile: session.workflowFile,
-    job: session.job,
-  };
+    job,
+  }));
 }

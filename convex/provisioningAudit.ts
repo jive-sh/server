@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction, internalQuery } from "./_generated/server";
-import { resourceKindNamed } from "./model/resourceKinds";
+import { resourceKindNamed } from "./model/beforeOption";
 
 const pageSize = 128;
 

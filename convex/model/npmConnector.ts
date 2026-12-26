@@ -1,3 +1,4 @@
+import { Option } from "effect";
 import { components } from "../_generated/api";
 import { authorizeSharedPipelineDeployJob } from "./connectorPermissions";
 import type { Connector } from "./connectors";
@@ -16,9 +17,9 @@ export const npmConnector: Connector = {
   name: "npm",
   variables: ["NPM_TOKEN"],
   authorize: (session) => authorizeSharedPipelineDeployJob(session.job),
-  async issue(ctx, { session, organizationName }) {
-    const stored = await ctx.runAction(components.accountKeys.npmConnection.token, { organizationId: session.organizationId });
-    if (stored === null) return { status: "refused", reason: `the organization ${organizationName} has not connected an npm account to Jive` };
-    return { status: "issued", variables: { NPM_TOKEN: stored.token } };
-  },
+  issue: async (ctx, { session, organizationName }) =>
+    Option.match(Option.fromNullOr(await ctx.runAction(components.accountKeys.npmConnection.token, { organizationId: session.organizationId })), {
+      onNone: () => ({ status: "refused" as const, reason: `the organization ${organizationName} has not connected an npm account to Jive` }),
+      onSome: ({ token }) => ({ status: "issued" as const, variables: { NPM_TOKEN: token } }),
+    }),
 };

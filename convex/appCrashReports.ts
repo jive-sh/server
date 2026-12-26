@@ -1,9 +1,8 @@
 import { v } from "convex/values";
 import { internalQuery, mutation } from "./_generated/server";
-import { resolveSession } from "./model/sessions";
 import { sha256Hex } from "./model/tokens";
-import { accountShownAs } from "./model/usernames";
 import { appCrashReport, runningVersion } from "./schema";
+import { accountShownAs, resolveSession } from "./model/beforeOption";
 
 const MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 const trim = (value: string) => value.slice(0, 80);

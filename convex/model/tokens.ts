@@ -8,15 +8,22 @@
 export const SESSION_TOKEN_PREFIX = "jive_";
 export const CLAIM_SECRET_PREFIX = "jive_claim_";
 
-export function toBase64Url(bytes: Uint8Array): string {
+export function toBase64(bytes: Uint8Array): string {
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+  return btoa(binary);
 }
 
-export function fromBase64Url(value: string): Uint8Array<ArrayBuffer> {
-  return Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), (character) => character.charCodeAt(0));
+/** Throws for text that is not base64. */
+export function fromBase64(value: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(value);
+  return Uint8Array.from({ length: binary.length }, (_, index) => binary.charCodeAt(index));
 }
+
+export const toBase64Url = (bytes: Uint8Array): string => toBase64(bytes).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+
+/** Throws for text that is not base64url. */
+export const fromBase64Url = (value: string): Uint8Array<ArrayBuffer> => fromBase64(value.replaceAll("-", "+").replaceAll("_", "/"));
 
 export function mintSecret(prefix: string): string {
   return `${prefix}${toBase64Url(crypto.getRandomValues(new Uint8Array(32)))}`;

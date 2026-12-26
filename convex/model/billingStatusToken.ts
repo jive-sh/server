@@ -1,4 +1,4 @@
-import { Option, Schema } from "effect";
+import { Array as Arr, Data, Effect, Option, Schema, pipe } from "effect";
 import type { BillingStatus } from "./billing";
 import { fromBase64Url } from "./tokens";
 
@@ -41,6 +41,9 @@ export interface BillingStatusReport {
   readonly changedAt: number;
 }
 
+/** The token isn't one the billing organization's server signed for this server, live now. Deliberately no more specific. */
+export class BillingStatusTokenRefused extends Data.TaggedError("BillingStatusTokenRefused") {}
+
 const Header = Schema.Struct({ alg: Schema.Literal("ES256"), typ: Schema.Literal(BILLING_STATUS_TOKEN_TYPE), kid: Schema.String });
 const Claims = Schema.Struct({
   iss: Schema.String,
@@ -53,58 +56,68 @@ const Claims = Schema.Struct({
 });
 const PublicKey = Schema.Struct({ kty: Schema.Literal("EC"), crv: Schema.Literal("P-256"), x: Schema.String, y: Schema.String, kid: Schema.String });
 const Jwks = Schema.Struct({ keys: Schema.Array(Schema.Unknown) });
+const TokenParts = Schema.Tuple([Schema.String, Schema.String, Schema.String]);
 
-const decodeJsonPart = <A>(decode: (input: unknown) => Option.Option<A>, part: string): Option.Option<A> => {
-  try {
-    return decode(JSON.parse(new TextDecoder().decode(fromBase64Url(part))));
-  } catch {
-    return Option.none();
-  }
-};
+const decodeOrRefuse = <A>(schema: Schema.Codec<A, unknown>, value: unknown): Effect.Effect<A, BillingStatusTokenRefused> =>
+  Effect.mapError(Schema.decodeUnknownEffect(schema)(value), () => new BillingStatusTokenRefused());
 
-/**
- * Whether a token is shaped as a billing status token from `issuer`, live at `now`, before any key is fetched to check
- * its signature, so a post that couldn't pass costs no fetch.
- */
-export function isPlausibleBillingStatusToken(input: { readonly token: string; readonly issuer: string; readonly now: number }): boolean {
-  const parts = input.token.split(".");
-  if (parts.length !== 3) return false;
-  const header = decodeJsonPart(Schema.decodeUnknownOption(Header), parts[0]!);
-  const claims = decodeJsonPart(Schema.decodeUnknownOption(Claims), parts[1]!);
-  if (Option.isNone(header) || Option.isNone(claims)) return false;
-  const { iss, iat, exp } = claims.value;
-  const nowSeconds = Math.floor(input.now / 1000);
-  return iss === input.issuer && exp > nowSeconds && iat <= nowSeconds + 60 && exp - iat <= LONGEST_LIFETIME_SECONDS;
+/** One dot-separated part of the token: JSON, base64url. */
+const decodePart = <A>(schema: Schema.Codec<A, unknown>, part: string): Effect.Effect<A, BillingStatusTokenRefused> =>
+  Effect.flatMap(
+    Effect.try({ try: () => new TextDecoder().decode(fromBase64Url(part)), catch: () => new BillingStatusTokenRefused() }),
+    (json) => decodeOrRefuse(Schema.fromJsonString(schema), json),
+  );
+
+export interface PlausibleBillingStatusToken {
+  readonly keyId: string;
+  /** What the signature is of. */
+  readonly signed: string;
+  readonly signature: string;
+  readonly report: BillingStatusReport;
 }
 
 /**
- * The report a billing status token makes, once its signature checks against a key in `jwks` (the billing
- * organization's published key set), its issuer is `issuer` and it is live at `now`; none otherwise.
+ * A token shaped as a billing status token from `issuer`, live at `now`, before any key is fetched to check its
+ * signature, so a post that couldn't pass costs no fetch. It proves nothing until `verifyBillingStatusToken` has checked it.
  */
-export async function verifyBillingStatusToken(input: {
-  readonly token: string;
-  readonly issuer: string;
-  readonly jwks: unknown;
-  readonly now: number;
-}): Promise<Option.Option<BillingStatusReport>> {
-  const parts = input.token.split(".");
-  if (parts.length !== 3) return Option.none();
-  const [headerPart, claimsPart, signaturePart] = parts as [string, string, string];
-  const header = decodeJsonPart(Schema.decodeUnknownOption(Header), headerPart);
-  const claims = decodeJsonPart(Schema.decodeUnknownOption(Claims), claimsPart);
-  const jwks = Schema.decodeUnknownOption(Jwks)(input.jwks);
-  if (Option.isNone(header) || Option.isNone(claims) || Option.isNone(jwks)) return Option.none();
-  const key = jwks.value.keys.map((candidate) => Schema.decodeUnknownOption(PublicKey)(candidate))
-    .flatMap((decoded) => Option.isSome(decoded) && decoded.value.kid === header.value.kid ? [decoded.value] : [])[0];
-  if (key === undefined) return Option.none();
-  const { iss, sub, iat, exp, status, changedAt } = claims.value;
-  const nowSeconds = Math.floor(input.now / 1000);
-  if (iss !== input.issuer || exp <= nowSeconds || iat > nowSeconds + 60 || exp - iat > LONGEST_LIFETIME_SECONDS) return Option.none();
-  try {
-    const publicKey = await crypto.subtle.importKey("jwk", { kty: key.kty, crv: key.crv, x: key.x, y: key.y }, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-    const valid = await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, publicKey, fromBase64Url(signaturePart), new TextEncoder().encode(`${headerPart}.${claimsPart}`));
-    return valid ? Option.some({ account: sub, status, changedAt }) : Option.none();
-  } catch {
-    return Option.none();
-  }
-}
+export const readBillingStatusToken = (input: { readonly token: string; readonly issuer: string; readonly now: number }): Effect.Effect<PlausibleBillingStatusToken, BillingStatusTokenRefused> =>
+  Effect.gen(function* () {
+    const [headerPart, claimsPart, signature] = yield* decodeOrRefuse(TokenParts, input.token.split("."));
+    const { kid } = yield* decodePart(Header, headerPart);
+    const { iss, sub, iat, exp, status, changedAt } = yield* decodePart(Claims, claimsPart);
+    const nowSeconds = Math.floor(input.now / 1000);
+    if (iss !== input.issuer || exp <= nowSeconds || iat > nowSeconds + 60 || exp - iat > LONGEST_LIFETIME_SECONDS) return yield* new BillingStatusTokenRefused();
+    return { keyId: kid, signed: `${headerPart}.${claimsPart}`, signature, report: { account: sub, status, changedAt } };
+  });
+
+/** The key set the billing organization's server publishes on its site. Without it no token can be checked, so none passes. */
+export const publishedKeysOf = (siteUrl: string): Effect.Effect<unknown, BillingStatusTokenRefused> =>
+  Effect.tryPromise({
+    try: async (): Promise<unknown> => {
+      const response = await fetch(siteUrl + ORGANIZATION_JWKS_PATH);
+      if (!response.ok) throw new Error(`the billing organization's keys answered HTTP ${response.status}`);
+      return await response.json();
+    },
+    catch: () => new BillingStatusTokenRefused(),
+  });
+
+/** The report a billing status token makes, once its signature checks against a key in `jwks`, the billing organization's published key set. */
+export const verifyBillingStatusToken = (input: { readonly token: PlausibleBillingStatusToken; readonly jwks: unknown }): Effect.Effect<BillingStatusReport, BillingStatusTokenRefused> =>
+  Effect.gen(function* () {
+    const { keyId, signed, signature, report } = input.token;
+    const { keys } = yield* decodeOrRefuse(Jwks, input.jwks);
+    // The set can hold keys of other kinds, which never signed this token.
+    const { kty, crv, x, y } = yield* pipe(
+      Arr.findFirst(keys, (candidate) => Option.filter(Schema.decodeUnknownOption(PublicKey)(candidate), ({ kid }) => kid === keyId)),
+      Option.match({ onNone: () => Effect.fail(new BillingStatusTokenRefused()), onSome: Effect.succeed }),
+    );
+    const isValid = yield* Effect.tryPromise({
+      try: async () => {
+        const publicKey = await crypto.subtle.importKey("jwk", { kty, crv, x, y }, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+        return await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, publicKey, fromBase64Url(signature), new TextEncoder().encode(signed));
+      },
+      catch: () => new BillingStatusTokenRefused(),
+    });
+    if (!isValid) return yield* new BillingStatusTokenRefused();
+    return report;
+  });

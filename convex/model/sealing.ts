@@ -1,5 +1,5 @@
-import { Data, Effect } from "effect";
-import { fromBase64Url, toBase64Url } from "./tokens";
+import { Data, Effect, Option, Result, pipe } from "effect";
+import { fromBase64, fromBase64Url, toBase64Url } from "./tokens";
 
 /**
  * Credentials at rest, sealed the way @jive-sh/app's Cloudflare backend sealed connection payloads: AES-256-GCM with a fresh 12-byte nonce per message, stored as `<nonce>.<ciphertext>`
@@ -15,7 +15,7 @@ export class ConnectionKeyUnusable extends Data.TaggedError("ConnectionKeyUnusab
 }
 
 /** A sealed value could not be opened: tampered with, or sealed under another key. Deliberately no more specific. */
-export class SealedValueUnreadable extends Data.TaggedError("SealedValueUnreadable")<{}> {
+export class SealedValueUnreadable extends Data.TaggedError("SealedValueUnreadable") {
   override get message(): string {
     return "a sealed credential could not be opened with CONNECTION_KEY";
   }
@@ -29,24 +29,27 @@ export interface ConnectionKey {
 const NONCE_BYTES = 12;
 
 /** Parses `<version>:<base64 32-byte key>`, the form jive-abstract-backend-convex generates (`prefix: "1:"`). */
-export function parseConnectionKey(maybeValue: string | undefined): Effect.Effect<ConnectionKey, ConnectionKeyUnusable> {
-  return Effect.suspend(() => {
-    const value = maybeValue ?? "";
-    const separator = value.indexOf(":");
-    if (separator <= 0) return Effect.fail(new ConnectionKeyUnusable({ reason: "expected <version>:<base64 key>" }));
+export function parseConnectionKey(maybeValue: Option.Option<string>): Effect.Effect<ConnectionKey, ConnectionKeyUnusable> {
+  return Effect.gen(function* () {
+    const { value, separator } = yield* pipe(
+      Option.map(maybeValue, (value) => ({ value, separator: value.indexOf(":") })),
+      Option.filter(({ separator }) => separator > 0),
+      Option.match({ onNone: () => Effect.fail(new ConnectionKeyUnusable({ reason: "expected <version>:<base64 key>" })), onSome: Effect.succeed }),
+    );
     const version = Number(value.slice(0, separator));
-    let key: Uint8Array<ArrayBuffer>;
-    try {
-      key = Uint8Array.from(atob(value.slice(separator + 1)), (character) => character.charCodeAt(0));
-    } catch {
-      return Effect.fail(new ConnectionKeyUnusable({ reason: "the key is not base64" }));
-    }
+    const key = yield* Effect.fromResult(Result.try({
+      try: () => fromBase64(value.slice(separator + 1)),
+      catch: () => new ConnectionKeyUnusable({ reason: "the key is not base64" }),
+    }));
     if (!Number.isInteger(version) || version < 1 || key.byteLength !== 32) {
-      return Effect.fail(new ConnectionKeyUnusable({ reason: "expected a version from 1 and a 32-byte key" }));
+      return yield* new ConnectionKeyUnusable({ reason: "expected a version from 1 and a 32-byte key" });
     }
-    return Effect.succeed({ version, key });
+    return { version, key };
   });
 }
+
+/** The deployment's own `CONNECTION_KEY`. */
+export const deploymentKey = (): Effect.Effect<ConnectionKey, ConnectionKeyUnusable> => parseConnectionKey(Option.fromUndefinedOr(process.env["CONNECTION_KEY"]));
 
 function importKey(key: Uint8Array<ArrayBuffer>, usage: "encrypt" | "decrypt"): Promise<CryptoKey> {
   return crypto.subtle.importKey("raw", key, { name: "AES-GCM" }, false, [usage]);
@@ -65,13 +68,13 @@ export function seal(key: ConnectionKey, plaintext: string): Effect.Effect<strin
 }
 
 export function open(key: ConnectionKey, sealed: string): Effect.Effect<string, SealedValueUnreadable> {
-  const [nonce, ciphertext, ...rest] = sealed.split(".");
-  if (nonce === undefined || ciphertext === undefined || rest.length > 0) return Effect.fail(new SealedValueUnreadable());
+  const separator = sealed.indexOf(".");
+  if (separator < 0 || sealed.includes(".", separator + 1)) return Effect.fail(new SealedValueUnreadable());
   return Effect.tryPromise({
     try: async () => new TextDecoder().decode(await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: fromBase64Url(nonce) },
+      { name: "AES-GCM", iv: fromBase64Url(sealed.slice(0, separator)) },
       await importKey(key.key, "decrypt"),
-      fromBase64Url(ciphertext),
+      fromBase64Url(sealed.slice(separator + 1)),
     )),
     catch: () => new SealedValueUnreadable(),
   });
@@ -96,7 +99,7 @@ export interface SealedValue {
 /** Seals under the deployment's own `CONNECTION_KEY`. */
 export function sealWithDeploymentKey(plaintext: string): Effect.Effect<SealedValue, ConnectionKeyUnusable> {
   return Effect.gen(function* () {
-    const key = yield* parseConnectionKey(process.env.CONNECTION_KEY);
+    const key = yield* deploymentKey();
     return { sealed: yield* seal(key, plaintext), keyVersion: key.version };
   });
 }
@@ -106,7 +109,7 @@ export function openWithDeploymentKey(
   value: SealedValue,
 ): Effect.Effect<string, ConnectionKeyUnusable | SealedUnderOtherKeyVersion | SealedValueUnreadable> {
   return Effect.gen(function* () {
-    const key = yield* parseConnectionKey(process.env.CONNECTION_KEY);
+    const key = yield* deploymentKey();
     if (key.version !== value.keyVersion) {
       return yield* new SealedUnderOtherKeyVersion({ sealedVersion: value.keyVersion, deploymentVersion: key.version });
     }

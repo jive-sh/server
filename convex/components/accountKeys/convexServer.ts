@@ -1,7 +1,7 @@
 import { v } from "convex/values";
-import { Effect, pipe } from "effect";
+import { Effect, Option, Struct, pipe } from "effect";
 import { internal } from "./_generated/api";
-import { action, mutation, internalMutation, internalQuery } from "./_generated/server";
+import { action, mutation, internalMutation, internalQuery, type DatabaseReader } from "./_generated/server";
 import { openWithDeploymentKey, sealWithDeploymentKey } from "../../model/sealing";
 
 /**
@@ -13,18 +13,18 @@ import { openWithDeploymentKey, sealWithDeploymentKey } from "../../model/sealin
 
 const credentialFailure = (e: { readonly message: string }) => new Error(`the organization's Convex server key: ${e.message}`);
 
+const credentialRow = async (db: DatabaseReader, organizationId: string) =>
+  Option.fromNullOr(await db.query("convexServerCredentials").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).unique());
+
 /** The key, or null when the organization has no Convex server. Unseals under `CONNECTION_KEY`. */
 export const credential = action({
   args: { organizationId: v.string() },
   returns: v.union(v.null(), v.object({ credential: v.string() })),
   handler: async (ctx, { organizationId }) => {
-    const stored = await ctx.runQuery(internal.convexServer.sealedCredential, { organizationId });
-    if (stored === null) return null;
-    const credential = await Effect.runPromise(pipe(
-      openWithDeploymentKey({ sealed: stored.sealedCredential, keyVersion: stored.keyVersion }),
-      Effect.mapError(credentialFailure),
-    ));
-    return { credential };
+    const maybeStored = Option.fromNullOr(await ctx.runQuery(internal.convexServer.sealedCredential, { organizationId }));
+    if (Option.isNone(maybeStored)) return;
+    const { sealedCredential, keyVersion } = maybeStored.value;
+    return { credential: await Effect.runPromise(pipe(openWithDeploymentKey({ sealed: sealedCredential, keyVersion }), Effect.mapError(credentialFailure))) };
   },
 });
 
@@ -35,27 +35,23 @@ export const save = action({
   handler: async (ctx, { organizationId, credential }) => {
     const sealed = await Effect.runPromise(pipe(sealWithDeploymentKey(credential), Effect.mapError(credentialFailure)));
     await ctx.runMutation(internal.convexServer.store, { organizationId, sealedCredential: sealed.sealed, keyVersion: sealed.keyVersion });
-    return null;
   },
 });
 
 export const sealedCredential = internalQuery({
   args: { organizationId: v.string() },
   returns: v.union(v.null(), v.object({ sealedCredential: v.string(), keyVersion: v.number() })),
-  handler: async (ctx, { organizationId }) => {
-    const stored = await ctx.db.query("convexServerCredentials").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).unique();
-    return stored === null ? null : { sealedCredential: stored.sealedCredential, keyVersion: stored.keyVersion };
-  },
+  handler: async (ctx, { organizationId }) =>
+    Option.match(await credentialRow(ctx.db, organizationId), { onNone: () => {}, onSome: Struct.pick(["sealedCredential", "keyVersion"]) }),
 });
 
 export const store = internalMutation({
   args: { organizationId: v.string(), sealedCredential: v.string(), keyVersion: v.number() },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const existing = await ctx.db.query("convexServerCredentials").withIndex("by_organization", (q) => q.eq("organizationId", args.organizationId)).unique();
-    if (existing === null) await ctx.db.insert("convexServerCredentials", args);
-    else await ctx.db.patch(existing._id, { sealedCredential: args.sealedCredential, keyVersion: args.keyVersion });
-    return null;
+    const maybeStored = await credentialRow(ctx.db, args.organizationId);
+    if (Option.isNone(maybeStored)) await ctx.db.insert("convexServerCredentials", args);
+    else await ctx.db.patch(maybeStored.value._id, { sealedCredential: args.sealedCredential, keyVersion: args.keyVersion });
   },
 });
 
@@ -64,8 +60,7 @@ export const remove = mutation({
   args: { organizationId: v.string() },
   returns: v.null(),
   handler: async (ctx, { organizationId }) => {
-    const stored = await ctx.db.query("convexServerCredentials").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).unique();
-    if (stored !== null) await ctx.db.delete(stored._id);
-    return null;
+    const maybeStored = await credentialRow(ctx.db, organizationId);
+    if (Option.isSome(maybeStored)) await ctx.db.delete(maybeStored.value._id);
   },
 });

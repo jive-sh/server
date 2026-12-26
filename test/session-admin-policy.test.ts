@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Option } from "effect";
 import { convexTest } from "convex-test";
 import { ConvexError } from "convex/values";
 import type { Id } from "../convex/_generated/dataModel";
@@ -117,7 +118,7 @@ test("a direct link proves its request even after the last admin signs out", asy
   await t.run(({ db }) => db.patch(requestId, { approvalLinkHash: "link-hash" }));
   await t.mutation(api.linkedDevices.signOut, { sessionToken: admin.sessionToken, deviceId: admin.deviceId });
   const approve = (approvalLinkHash: string) => t.run((ctx) => approveSignInRequest(ctx, {
-    requestId, approvalLinkHash, accountId, passkeyId, sessionId: member.sessionId, maybeTrustedMachineName: undefined,
+    requestId, maybeApprovalLinkHash: Option.some(approvalLinkHash), accountId, passkeyId, sessionId: member.sessionId, maybeTrustedMachineName: Option.none(),
   }));
   expect(await refusal(approve("wrong-link"))).toBe(UNUSABLE_SIGN_IN_REQUEST);
   await approve("link-hash");

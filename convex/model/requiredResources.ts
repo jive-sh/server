@@ -1,5 +1,5 @@
 import { v, type Infer } from "convex/values";
-import { Schema } from "effect";
+import { Array as Arr, Schema } from "effect";
 import { ORGANIZATION_REQUIRED_RESOURCES } from "jive-abstract-organization/app/required-resources.js";
 import { mintableDeployment, type ConvexServer } from "./convexServers";
 
@@ -7,7 +7,7 @@ export { ORGANIZATION_REQUIRED_RESOURCES };
 
 export const SERVER_DEPLOYING_RESOURCES = ORGANIZATION_REQUIRED_RESOURCES.filter(({ deploysServer }) => deploysServer).map(({ name }) => name);
 
-export const requiredResourceNamed = (name: string) => ORGANIZATION_REQUIRED_RESOURCES.find((resource) => resource.name === name);
+export const requiredResourceWithName = (name: string) => Arr.findFirst(ORGANIZATION_REQUIRED_RESOURCES, (resource) => resource.name === name);
 
 export const verifiedRepository = v.object({
   id: v.string(), immutableId: v.string(), ownerImmutableId: v.string(), owner: v.string(), name: v.string(),

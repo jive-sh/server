@@ -4,7 +4,7 @@ import { v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
 import { internalAction, internalMutation, internalQuery } from "./_generated/server";
 import { mintableDeployment, mintDeployKey } from "./model/convexServers";
-import { bootstrapComputeOf, invokeOrganizationBootstrap } from "./model/invokeOrganizationBootstrap";
+import { bootstrapCompute, invokeOrganizationBootstrap } from "./model/invokeOrganizationBootstrap";
 import { organizationBootstrapOutcome } from "./model/organizationBootstrap";
 
 type Outcome = Infer<typeof organizationBootstrapOutcome>;
@@ -73,7 +73,7 @@ export const run = internalAction({
     const target = await ctx.runMutation(internal.organizationBootstraps.claim, { organizationId });
     if (target === null) return null;
     const finish = (outcome: Outcome) => ctx.runMutation(internal.organizationBootstraps.record, { organizationId, outcome });
-    const maybeCompute = bootstrapComputeOf(process.env.ORGANIZATION_BOOTSTRAP_COMPUTE);
+    const maybeCompute = bootstrapCompute();
     if (Option.isNone(maybeCompute)) return await finish({ status: "blocked", reason: "computeConfiguration" });
 
     let deployKey;

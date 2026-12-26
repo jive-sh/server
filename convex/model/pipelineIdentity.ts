@@ -1,3 +1,4 @@
+import { Array as Arr, type Option } from "effect";
 import { githubIdentity } from "jive-connector-github";
 import type { GitHostPipelineIdentity } from "jive-resource-provider-git-host";
 
@@ -11,7 +12,6 @@ export const GIT_HOST_PIPELINE_IDENTITIES: Readonly<Record<string, GitHostPipeli
   github: githubIdentity.pipelineIdentity,
 };
 
-/** The pipeline identity whose issuer signed a token, by its `iss`, or undefined for an issuer no git host connector names. */
-export function pipelineIdentityOfIssuer(issuer: unknown): GitHostPipelineIdentity | undefined {
-  return Object.values(GIT_HOST_PIPELINE_IDENTITIES).find((identity) => identity.issuer === issuer);
-}
+/** The pipeline identity whose issuer signed a token, by its `iss`; none for an issuer no git host connector names. */
+export const pipelineIdentityIssuedBy = (issuer: unknown): Option.Option<GitHostPipelineIdentity> =>
+  Arr.findFirst(Object.values(GIT_HOST_PIPELINE_IDENTITIES), (identity) => identity.issuer === issuer);

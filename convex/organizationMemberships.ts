@@ -1,10 +1,9 @@
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, mutation, query, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
-import { memberOf, type Membership } from "./model/memberOrganization";
-import { membershipOf } from "./model/organizationMembership";
-import { resolveAndExtendSession, resolveSession } from "./model/sessions";
-import { accountShownAs, usernameOf } from "./model/usernames";
+import { type Membership } from "./model/memberOrganization";
+import { usernameOf } from "./model/usernames";
+import { accountShownAs, memberOf, membershipOf, resolveAndExtendSession, resolveSession } from "./model/beforeOption";
 
 /**
  * An organization's users: the accounts with a membership in it, each an owner or a member. Every call acts for the

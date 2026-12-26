@@ -4,10 +4,10 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import {
-  addActivity, allowsPackage, feedbackPresentation, feedbackSession, feedbackText, feedbackWrite, FEEDBACK_WINDOW_MS,
-  moderatesFeedback, pageOptions, requireAuthor, requirePublicPackage, requireRemover, saveVote, visibleComment, visiblePost,
+  addActivity, feedbackPresentation, feedbackSession, feedbackText, feedbackWrite, FEEDBACK_WINDOW_MS, moderatesFeedback, pageOptions, requireAuthor, requireRemover, saveVote, visibleComment, visiblePost,
 } from "./model/feedback";
 import { commentLimit, feedbackComment, feedbackPost, feedbackSection, feedbackVote, postLimit, titleLimit } from "./model/feedbackValues";
+import { allowsPackage, requirePublicPackage } from "./model/beforeOption";
 
 const session = { sessionToken: v.string() };
 const post = { ...session, postId: v.id("feedbackPosts") };

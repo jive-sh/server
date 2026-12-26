@@ -1,3 +1,6 @@
+import { Array as Arr, Option } from "effect";
+import { fromBase64, toBase64 } from "../../model/tokens";
+
 /**
  * An account's SSH key: ed25519, generated here and never leaving the server. The private key is kept as PKCS#8,
  * sealed; the public key is handed out in OpenSSH's `authorized_keys` form. Web Crypto's Ed25519, which Convex's
@@ -24,16 +27,6 @@ function concat(...parts: ReadonlyArray<Uint8Array>): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-function toBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
-}
-
-export function fromBase64(value: string): Uint8Array<ArrayBuffer> {
-  return Uint8Array.from(atob(value), (character) => character.charCodeAt(0));
-}
-
 /** The comment on every account key's public key line. It names no account (Alex, 2026-12-05: "remove the username from the ssh key comment"). */
 export const SSH_KEY_COMMENT = "jive.sh";
 
@@ -45,11 +38,11 @@ function openSshPublicKey(rawPublicKey: Uint8Array): string {
 
 /**
  * The same public key line with the comment `SSH_KEY_COMMENT`: the algorithm and key blob are kept as they are, so the
- * key, and every signature made with it, stays valid. Null for a line that isn't `<algorithm> <blob> [comment]`.
+ * key, and every signature made with it, stays valid. None for a line that isn't `<algorithm> <blob> [comment]`.
  */
-export function withKeyComment(publicKey: string): string | null {
-  const [algorithm, blob] = publicKey.trim().split(/\s+/);
-  return algorithm === undefined || blob === undefined ? null : `${algorithm} ${blob} ${SSH_KEY_COMMENT}`;
+export function publicKeyWithComment(publicKey: string): Option.Option<string> {
+  const parts = publicKey.trim().split(/\s+/);
+  return Option.map(Option.all([Arr.get(parts, 0), Arr.get(parts, 1)]), ([algorithm, blob]) => `${algorithm} ${blob} ${SSH_KEY_COMMENT}`);
 }
 
 export interface GeneratedSshKey {

@@ -27,7 +27,7 @@ The third, a session Jive mints for a compute provider running an agent workflow
 Each table has one function that writes it, `insertAccountSession` (`convex/model/sessions.ts`) and
 `insertPipelineSession` (`convex/model/pipelineSessions.ts`), and `test/sessions.test.ts` fails if any other file in
 `convex/` inserts a session or calls either from anywhere but the check before it. A function that acts for a person
-starts with `resolveSession`, one that acts for a pipeline with `resolvePipelineSession`; neither accepts the other's
+starts with `liveSession`, one that acts for a pipeline with `livePipelineSession`; neither accepts the other's
 token.
 
 **A person's session lasts a day after its last use** (Alex, 2026-11-06: "Let's do session length of a day and then

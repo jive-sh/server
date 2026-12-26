@@ -1,14 +1,13 @@
 import { ConvexError, v, type Infer } from "convex/values";
-import { Effect, Option } from "effect";
+import { Effect, Option, Result } from "effect";
 import { components, internal } from "./_generated/api";
 import { action, internalAction, internalMutation, internalQuery, query } from "./_generated/server";
 import { billingStatus, managedCreation, managedCreationOf, managedOrganizationsNeedBilling } from "./model/billing";
-import { memberOf } from "./model/memberOrganization";
 import { usernameOf } from "./model/usernames";
 import { signBillingAccessToken } from "./model/billingAccessToken";
-import { BILLING_ORGANIZATION, isPlausibleBillingStatusToken, ORGANIZATION_JWKS_PATH, siteUrlOf, verifyBillingStatusToken } from "./model/billingStatusToken";
-import { parseConnectionKey } from "./model/sealing";
-import { NOT_SIGNED_IN, resolveSession } from "./model/sessions";
+import { BILLING_ORGANIZATION, publishedKeysOf, readBillingStatusToken, siteUrlOf, verifyBillingStatusToken } from "./model/billingStatusToken";
+import { NOT_SIGNED_IN } from "./model/sessions";
+import { memberOf, parseConnectionKey, resolveSession } from "./model/beforeOption";
 
 /**
  * Billing details before a managed organization (`model/billing.ts`). The app reads what the signed-in account may
@@ -123,11 +122,13 @@ export const receiveStatus = internalAction({
   returns: v.union(v.literal("recorded"), v.literal("stale"), v.literal("refused")),
   handler: async (ctx, { token }): Promise<"recorded" | "stale" | "refused"> => {
     const server = await ctx.runQuery(internal.billing.billingServer, {});
-    if (server === null || !isPlausibleBillingStatusToken({ token, issuer: server.siteUrl, now: Date.now() })) return "refused";
-    const jwks = await fetch(server.siteUrl + ORGANIZATION_JWKS_PATH).then((response) => response.ok ? response.json() : null).catch(() => null);
-    const report = await verifyBillingStatusToken({ token, issuer: server.siteUrl, jwks, now: Date.now() });
-    if (Option.isNone(report)) return "refused";
-    return await ctx.runMutation(internal.billing.recordStatus, report.value);
+    if (server === null) return "refused";
+    const checked = await Effect.runPromise(Effect.result(Effect.gen(function* () {
+      const plausible = yield* readBillingStatusToken({ token, issuer: server.siteUrl, now: Date.now() });
+      return yield* verifyBillingStatusToken({ token: plausible, jwks: yield* publishedKeysOf(server.siteUrl) });
+    })));
+    if (Result.isFailure(checked)) return "refused";
+    return await ctx.runMutation(internal.billing.recordStatus, checked.success);
   },
 });
 

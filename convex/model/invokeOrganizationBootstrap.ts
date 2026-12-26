@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import { components } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
@@ -13,9 +13,9 @@ const BootstrapCompute = Schema.Struct({
 });
 type BootstrapCompute = typeof BootstrapCompute.Type;
 
-export function bootstrapComputeOf(value: string | undefined) {
-  return Schema.decodeUnknownOption(Schema.fromJsonString(BootstrapCompute))(value);
-}
+/** The compute this deployment names in `ORGANIZATION_BOOTSTRAP_COMPUTE`; none while it names none it can use, which blocks every bootstrap. */
+export const bootstrapCompute = (): Option.Option<BootstrapCompute> =>
+  Option.flatMap(Option.fromUndefinedOr(process.env["ORGANIZATION_BOOTSTRAP_COMPUTE"]), Schema.decodeUnknownOption(Schema.fromJsonString(BootstrapCompute)));
 
 interface BootstrapInvocation {
   readonly organizationId: Id<"organizations">;

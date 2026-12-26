@@ -1,4 +1,4 @@
-import type { Effect } from "effect";
+import { Array as Arr, type Effect, type Option } from "effect";
 import type { ActionCtx } from "../_generated/server";
 import type { ConnectorCredentialRefused } from "./connectorPermissions";
 import { npmConnector } from "./npmConnector";
@@ -41,6 +41,4 @@ export interface Connector {
 export const CONNECTORS: ReadonlyArray<Connector> = [npmConnector];
 
 /** The connector whose credential a pipeline variable carries, if any. */
-export function connectorForVariable(variable: string): Connector | undefined {
-  return CONNECTORS.find((connector) => connector.variables.includes(variable));
-}
+export const connectorProviding = (variable: string): Option.Option<Connector> => Arr.findFirst(CONNECTORS, ({ variables }) => variables.includes(variable));

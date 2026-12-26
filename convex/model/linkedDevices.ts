@@ -1,7 +1,10 @@
+import { Array as Arr, Option, Struct } from "effect";
+import type { WithoutSystemFields } from "convex/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
 import { trimEveryOutcome } from "./deviceEvents";
-import { SESSION_MS } from "./sessions";
+import { optionalField } from "./optionalField";
+import { SESSION_MS, isRevoked } from "./sessions";
 
 /**
  * The devices signed in to an account: one row per device, however many sessions it opens. A device is recognised again
@@ -16,7 +19,8 @@ export const ACTIVE_WITHIN_MS = 15 * 60 * 1000;
 type Device = Doc<"linkedDevices">;
 
 /** Whether a later sign-in can be recognised as this device. */
-export const isRecognisable = (device: Device): boolean => device.publicKey !== undefined || device.secretHash !== undefined;
+export const isRecognisable = (device: Device): boolean =>
+  Option.isSome(Option.fromUndefinedOr(device.publicKey)) || Option.isSome(Option.fromUndefinedOr(device.secretHash));
 
 /**
  * Whether a session named as a program's last one can say this device is the program's: only a computer nothing identifies,
@@ -25,37 +29,43 @@ export const isRecognisable = (device: Device): boolean => device.publicKey !== 
  */
 export const isUnnamedComputer = (device: Device): boolean => device.kind === "computer" && !isRecognisable(device);
 
-/** The name the person gave it, or the one it reported; undefined when nothing is known. */
-export const nameOf = (device: Device): string | undefined => device.nickname ?? device.osName;
+export const isSessionAdmin = (device: Device): boolean => Option.contains(Option.fromUndefinedOr(device.sessionAdmin), true);
 
-export async function insertDevice(db: DatabaseWriter, device: Omit<Device, "_id" | "_creationTime">): Promise<Id<"linkedDevices">> {
+/** The name the person gave it, or the one it reported; none when neither is known. */
+export const shownNameOf = (device: Device): Option.Option<string> =>
+  Option.orElse(Option.fromUndefinedOr(device.nickname), () => Option.fromUndefinedOr(device.osName));
+
+export async function insertDevice(db: DatabaseWriter, device: WithoutSystemFields<Device>): Promise<Id<"linkedDevices">> {
   return await db.insert("linkedDevices", { sessionAdmin: false, ...device });
 }
 
-export async function deviceWithKey(db: DatabaseReader, input: { readonly accountId: Id<"accounts">; readonly publicKey: string }): Promise<Device | null> {
-  return await db.query("linkedDevices")
-    .withIndex("by_account_and_public_key", (q) => q.eq("accountId", input.accountId).eq("publicKey", input.publicKey)).unique();
-}
+export const computerWithKey = async (db: DatabaseReader, input: { readonly accountId: Id<"accounts">; readonly publicKey: string }): Promise<Option.Option<Device>> =>
+  Option.fromNullOr(await db.query("linkedDevices")
+    .withIndex("by_account_and_public_key", (q) => q.eq("accountId", input.accountId).eq("publicKey", input.publicKey)).unique());
 
-export async function deviceWithSecret(db: DatabaseReader, input: { readonly accountId: Id<"accounts">; readonly secretHash: string }): Promise<Device | null> {
-  return await db.query("linkedDevices")
-    .withIndex("by_account_and_secret_hash", (q) => q.eq("accountId", input.accountId).eq("secretHash", input.secretHash)).unique();
-}
+export const deviceHoldingSecret = async (db: DatabaseReader, input: { readonly accountId: Id<"accounts">; readonly secretHash: string }): Promise<Option.Option<Device>> =>
+  Option.fromNullOr(await db.query("linkedDevices")
+    .withIndex("by_account_and_secret_hash", (q) => q.eq("accountId", input.accountId).eq("secretHash", input.secretHash)).unique());
 
 /** The sessions of the device that are live now. */
 export async function liveSessionsOf(db: DatabaseReader, deviceId: Id<"linkedDevices">): Promise<ReadonlyArray<Doc<"sessions">>> {
   const unexpired = await db.query("sessions").withIndex("by_device_and_expiry", (q) => q.eq("deviceId", deviceId).gt("expiresAt", Date.now())).collect();
-  return unexpired.filter((session) => session.revokedAt === undefined);
+  return unexpired.filter((session) => !isRevoked(session));
+}
+
+/** The latest of the times that are known; none when none is. */
+function latestOf(times: ReadonlyArray<Option.Option<number>>): Option.Option<number> {
+  const known = Arr.getSomes(times);
+  return known.length === 0 ? Option.none() : Option.some(Math.max(...known));
 }
 
 /**
  * When the device was last used: its last check-in, or the last use of any of its sessions, whichever is later. A use
- * moves a session's end to `SESSION_MS` after it (`resolveAndExtendSession`), so the end says when it was.
+ * moves a session's end to `SESSION_MS` after it (`extendedSession`), so the end says when it was.
  */
-export async function lastActiveOf(db: DatabaseReader, device: Device): Promise<number | undefined> {
-  const latest = await db.query("sessions").withIndex("by_device_and_expiry", (q) => q.eq("deviceId", device._id)).order("desc").first();
-  const uses = [device.lastCheckInAt, latest === null ? undefined : latest.expiresAt - SESSION_MS].filter((at) => at !== undefined);
-  return uses.length === 0 ? undefined : Math.max(...uses);
+export async function lastUseOf(db: DatabaseReader, device: Device): Promise<Option.Option<number>> {
+  const maybeLatest = Option.fromNullOr(await db.query("sessions").withIndex("by_device_and_expiry", (q) => q.eq("deviceId", device._id)).order("desc").first());
+  return latestOf([Option.fromUndefinedOr(device.lastCheckInAt), Option.map(maybeLatest, ({ expiresAt }) => expiresAt - SESSION_MS)]);
 }
 
 /**
@@ -75,20 +85,18 @@ export async function signOutDevice(db: DatabaseWriter, deviceId: Id<"linkedDevi
 export async function forgetDevice(db: DatabaseWriter, device: Device): Promise<void> {
   const deviceId = device._id;
   await turnOffApproval(db, deviceId);
+  const approvedForAnother = (request: Doc<"signInRequests">) =>
+    Option.exists(Option.fromUndefinedOr(request.approvedAccountId), (accountId) => accountId !== device.accountId);
   const requests = new Map<Id<"signInRequests">, Doc<"signInRequests">>();
   for (const request of await db.query("signInRequests").withIndex("by_previous_device", (q) => q.eq("previousDeviceId", deviceId)).collect()) {
     // A direct link may have been approved for another account. Keep that account's approval.
-    if (request.approvedAccountId !== undefined && request.approvedAccountId !== device.accountId) {
-      await db.patch(request._id, { previousDeviceId: undefined, previousSignInAt: undefined });
-    } else {
-      requests.set(request._id, request);
-    }
+    if (approvedForAnother(request)) await db.replace(request._id, Struct.omit(request, ["previousDeviceId", "previousSignInAt"]));
+    else requests.set(request._id, request);
   }
-  const publicKey = device.publicKey;
-  if (publicKey !== undefined) {
+  for (const publicKey of Option.toArray(Option.fromUndefinedOr(device.publicKey))) {
     for (const request of await db.query("signInRequests").withIndex("by_asking_machine", (q) =>
       q.eq("forAccountId", device.accountId).eq("machine.publicKey", publicKey)).collect()) {
-      if (request.approvedAccountId === undefined || request.approvedAccountId === device.accountId) requests.set(request._id, request);
+      if (!approvedForAnother(request)) requests.set(request._id, request);
     }
     for (const request of await db.query("signInRequests").withIndex("by_approved_machine", (q) =>
       q.eq("approvedAccountId", device.accountId).eq("machine.publicKey", publicKey)).collect()) requests.set(request._id, request);
@@ -96,9 +104,12 @@ export async function forgetDevice(db: DatabaseWriter, device: Device): Promise<
       q.eq("accountId", device.accountId).eq("publicKey", publicKey)).collect()) await db.delete(machine._id);
   }
   for (const event of await db.query("deviceEvents").withIndex("by_device", (q) => q.eq("deviceId", deviceId)).collect()) {
-    if (event.requestId !== undefined) {
-      const request = await db.get(event.requestId);
-      if (request !== null && (request.approvedAccountId ?? request.forAccountId) === device.accountId) requests.set(request._id, request);
+    for (const requestId of Option.toArray(Option.fromUndefinedOr(event.requestId))) {
+      const maybeRequest = Option.filter(Option.fromNullOr(await db.get(requestId)), (request) => {
+        const maybeAccountId = Option.orElse(Option.fromUndefinedOr(request.approvedAccountId), () => Option.fromUndefinedOr(request.forAccountId));
+        return Option.contains(maybeAccountId, device.accountId);
+      });
+      if (Option.isSome(maybeRequest)) requests.set(maybeRequest.value._id, maybeRequest.value);
     }
     await db.delete(event._id);
   }
@@ -116,7 +127,7 @@ export async function forgetDevice(db: DatabaseWriter, device: Device): Promise<
       await db.delete(event._id);
     }
     for (const event of await db.query("deviceEvents").withIndex("by_deciding_session", (q) => q.eq("decidedBySessionId", session._id)).collect()) {
-      await db.patch(event._id, { decidedBySessionId: undefined });
+      await db.replace(event._id, Struct.omit(event, ["decidedBySessionId"]));
     }
     await db.delete(session._id);
   }
@@ -137,7 +148,7 @@ export async function turnOffApproval(db: DatabaseWriter, deviceId: Id<"linkedDe
 }
 
 /** Whether what happened at `at` on this device was undone by signing it out since. */
-export const signedOutSince = (device: Device | null, at: number): boolean => device?.signedOutAt !== undefined && device.signedOutAt >= at;
+export const signedOutSince = (device: Device, at: number): boolean => Option.exists(Option.fromUndefinedOr(device.signedOutAt), (signedOutAt) => signedOutAt >= at);
 
 /**
  * Joins a row that turned out to be another device's: its sessions, history and approval registration move to that
@@ -149,7 +160,7 @@ export async function joinDevices(db: DatabaseWriter, input: { readonly from: De
   const { from, into } = input;
   if (from._id === into._id || from.accountId !== into.accountId || isRecognisable(from)) return;
   for (const session of await db.query("sessions").withIndex("by_device_and_expiry", (q) => q.eq("deviceId", from._id)).collect()) {
-    const ended = session.revokedAt === undefined && signedOutSince(into, session.createdAt);
+    const ended = !isRevoked(session) && signedOutSince(into, session.createdAt);
     await db.patch(session._id, { deviceId: into._id, ...(ended ? { revokedAt: Date.now() } : {}) });
   }
   for (const event of await db.query("deviceEvents").withIndex("by_device", (q) => q.eq("deviceId", from._id)).collect()) {
@@ -158,18 +169,17 @@ export async function joinDevices(db: DatabaseWriter, input: { readonly from: De
   await trimEveryOutcome(db, { accountId: into.accountId, deviceId: into._id });
   const approvals = await db.query("approvalDevices").withIndex("by_device", (q) => q.eq("deviceId", from._id)).collect();
   // An unidentified legacy admin's registration moves only when a phone check-in presents its token.
-  const keepLegacyApproval = from.sessionAdmin === true && approvals.length > 0;
+  const keepLegacyApproval = isSessionAdmin(from) && approvals.length > 0;
   if (!keepLegacyApproval) {
     for (const approval of approvals) await db.patch(approval._id, { deviceId: into._id });
   }
-  const signedInAt = [from.lastSignedInAt, into.lastSignedInAt].filter((at) => at !== undefined);
-  const signedOutAt = [from.signedOutAt, into.signedOutAt].filter((at) => at !== undefined);
   await db.patch(into._id, {
     firstSeenAt: Math.min(from.firstSeenAt, into.firstSeenAt),
-    ...(signedInAt.length === 0 ? {} : { lastSignedInAt: Math.max(...signedInAt) }),
-    ...(signedOutAt.length === 0 ? {} : { signedOutAt: Math.max(...signedOutAt) }),
-    ...(into.phoneLinkedAt === undefined && from.phoneLinkedAt !== undefined ? { phoneLinkedAt: from.phoneLinkedAt } : {}),
-    ...(into.nickname === undefined && from.nickname !== undefined ? { nickname: from.nickname } : {}),
+    ...optionalField("lastSignedInAt", latestOf([Option.fromUndefinedOr(from.lastSignedInAt), Option.fromUndefinedOr(into.lastSignedInAt)])),
+    ...optionalField("signedOutAt", latestOf([Option.fromUndefinedOr(from.signedOutAt), Option.fromUndefinedOr(into.signedOutAt)])),
+    // What the device it becomes already says stands.
+    ...Struct.pick(from, ["phoneLinkedAt", "nickname"]),
+    ...Struct.pick(into, ["phoneLinkedAt", "nickname"]),
   });
   if (!keepLegacyApproval) await db.delete(from._id);
 }

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { Effect, Option, Result } from "effect";
 import type { Id } from "../convex/_generated/dataModel";
 import { SHARED_PIPELINE_WORKFLOW_REF, authorizeSharedPipelineCiJob, authorizeSharedPipelineDeployJob } from "../convex/model/connectorPermissions";
-import { connectorForVariable } from "../convex/model/connectors";
+import { connectorProviding } from "../convex/model/connectors";
 import { authorizePipelineCaller, authorizePipelineCiIdentity } from "../convex/model/pipelineCaller";
 import { repositoryRegistrationOf } from "../convex/model/pipelineSessions";
 
@@ -51,8 +51,8 @@ function npmDecision(claims: Record<string, unknown>, organizationOwnerId: strin
 
 describe("npm's token goes to a pipeline job", () => {
   test("the variable NPM_TOKEN is npm's", () => {
-    expect(connectorForVariable("NPM_TOKEN")?.name).toBe("npm");
-    expect(connectorForVariable("CLOUDFLARE_API_TOKEN")).toBeUndefined();
+    expect(Option.map(connectorProviding("NPM_TOKEN"), ({ name }) => name)).toEqual(Option.some("npm"));
+    expect(connectorProviding("CLOUDFLARE_API_TOKEN")).toEqual(Option.none());
   });
 
   test.each([

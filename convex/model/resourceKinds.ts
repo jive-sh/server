@@ -1,3 +1,5 @@
+import { v, type Infer } from "convex/values";
+import { Array as Arr, type Option } from "effect";
 import type { ActionCtx } from "../_generated/server";
 import { convexDeploymentOrganization } from "./convexDeploymentOrganization";
 import { packageRegistryNpm } from "./packageRegistryNpm";
@@ -10,17 +12,19 @@ import type { ProvisionCaller } from "./provisionCaller";
  * (`resourceImplementations`), and `provision` calls that one.
  */
 
-/** What `provision` answers, whatever the kind: jive-abstract-connector's `EnsureInstanceResult`. */
-export type ProvisionResult =
-  /**
-   * `outputs` holds what the deploy job needs to use the instance, when the kind has any (a `convex-deployment`'s URL
-   * and deploy key); `jive provision` prints them on stdout. They may be secret: never logged.
-   */
-  | { readonly status: "ready"; readonly instanceId: string; readonly instance: unknown; readonly outputs?: Readonly<Record<string, string>> }| { readonly status: "ready"; readonly instanceId: string; readonly instance: unknown }
-  | { readonly status: "inProgress"; readonly retryAfterSeconds: number }
-  | { readonly status: "personNeeded"; readonly reason: string; readonly url: string }
-  | { readonly status: "passkeyApproval"; readonly reason: string; readonly url: string; readonly rpId: string; readonly passkeyId?: string }
-  | { readonly status: "refused"; readonly reason: string };
+/**
+ * What `provision` answers, whatever the kind: jive-abstract-connector's `EnsureInstanceResult`. `outputs` holds what the
+ * deploy job needs to use the instance, when the kind has any (a `convex-deployment`'s URL and deploy key);
+ * `jive provision` prints them on stdout. They may be secret: never logged.
+ */
+export const provisionResult = v.union(
+  v.object({ status: v.literal("ready"), instanceId: v.string(), instance: v.any(), outputs: v.optional(v.record(v.string(), v.string())) }),
+  v.object({ status: v.literal("inProgress"), retryAfterSeconds: v.number() }),
+  v.object({ status: v.literal("personNeeded"), reason: v.string(), url: v.string() }),
+  v.object({ status: v.literal("passkeyApproval"), reason: v.string(), url: v.string(), rpId: v.string(), passkeyId: v.optional(v.string()) }),
+  v.object({ status: v.literal("refused"), reason: v.string() }),
+);
+export type ProvisionResult = Infer<typeof provisionResult>;
 
 /** A provisioning `provision` hands an implementation once the session, organization and kind are resolved. */
 export interface ProvisionRequest {
@@ -56,6 +60,8 @@ export const RESOURCE_KINDS: ReadonlyArray<ResourceKind> = [
   { kind: "convex-deployment", implementations: [convexDeploymentOrganization], requiresProtectedRef: false },
 ];
 
-export function resourceKindNamed(kind: string): ResourceKind | undefined {
-  return RESOURCE_KINDS.find((candidate) => candidate.kind === kind);
-}
+export const provisionableKind = (kind: string): Option.Option<ResourceKind> => Arr.findFirst(RESOURCE_KINDS, (candidate) => candidate.kind === kind);
+
+/** The implementation of a kind an organization configured, when this server installed it. */
+export const installedImplementation = ({ implementations }: ResourceKind, packageName: string): Option.Option<ResourceImplementation> =>
+  Arr.findFirst(implementations, (candidate) => candidate.packageName === packageName);

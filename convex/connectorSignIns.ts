@@ -5,11 +5,11 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
 import { managedOAuthTarget, OAUTH_REQUEST_MS, oauthAuthorization } from "./model/connectorOAuth";
 import { connectorInputs, expired, type SignInResult, unavailable, validConnectorInputs } from "./model/connectorSignInContract";
-import { driverFor, showDevice } from "./model/connectorSignInDrivers";
-import { membershipOf } from "./model/organizationMembership";
-import { NOT_SIGNED_IN, resolveSession } from "./model/sessions";
+import { showDevice } from "./model/connectorSignInDrivers";
+import { NOT_SIGNED_IN } from "./model/sessions";
 import { githubUsesOfAccount } from "./model/systemConnections";
 import { mintSecret, sha256Hex } from "./model/tokens";
+import { driverFor, membershipOf, resolveSession } from "./model/beforeOption";
 
 export const connectorSignInIdentityArgs = { sessionToken: v.string(), organizationName: v.string(), system: v.string() };
 const refused = (reason: string) => ({ status: "refused", reason }) as const;

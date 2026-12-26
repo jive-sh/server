@@ -1,11 +1,11 @@
 import { ConvexError, v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { mutation, query, type DatabaseWriter } from "./_generated/server";
-import { nameOf } from "./model/linkedDevices";
 import { nicknameOf } from "./model/machines";
 import { machineKeyNameOf } from "./model/naming";
-import { NOT_SIGNED_IN, resolveAndExtendSession, resolveSession } from "./model/sessions";
+import { NOT_SIGNED_IN } from "./model/sessions";
 import { coarseLocation } from "./schema";
+import { nameOf, resolveAndExtendSession, resolveSession } from "./model/beforeOption";
 
 /**
  * The account's computers among its linked devices, for apps that came before `linkedDevices.ts`, which replaces every

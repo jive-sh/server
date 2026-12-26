@@ -1,5 +1,6 @@
+import { Array as Arr, Option } from "effect";
 import type { Doc } from "../_generated/dataModel";
-import { maySeedAdopt } from "./organizationOwner";
+import { maySeedAdopt, namesItsCreator } from "./organizationOwner";
 import { REGISTRATIONS } from "./registrations";
 import type { ConvexServer } from "./convexServers";
 
@@ -22,37 +23,39 @@ export type DeployTarget =
  * the repository's and its owner's ids (`pipelineSessions.ts`).
  */
 export function deployTargetOf(input: {
-  readonly organization: Doc<"organizations"> | null;
-  readonly repository: Doc<"codeRepositories"> | null;
-  readonly boundRepository: Doc<"codeRepositories"> | null;
+  readonly maybeOrganization: Option.Option<Doc<"organizations">>;
+  readonly maybeRepository: Option.Option<Doc<"codeRepositories">>;
+  readonly maybeBoundRepository: Option.Option<Doc<"codeRepositories">>;
   readonly chosenAsRequired: boolean;
 }): DeployTarget {
-  const { organization, repository, boundRepository } = input;
   const refused = (reason: string): DeployTarget => ({ status: "refused", reason });
-  if (organization === null) return refused("the organization is not registered with Jive");
-  if (organization.convexServer === undefined) return refused(`the organization ${organization.name} has no Convex server yet`);
-  if (!maySeedAdopt(organization) && organization.createdByAccountId === undefined) {
+  if (Option.isNone(input.maybeOrganization)) return refused("the organization is not registered with Jive");
+  const organization = input.maybeOrganization.value;
+  const maybeServer = Option.fromUndefinedOr(organization.convexServer);
+  if (Option.isNone(maybeServer)) return refused(`the organization ${organization.name} has no Convex server yet`);
+  const convexServer = maybeServer.value;
+  if (!maySeedAdopt(organization) && !namesItsCreator(organization)) {
     return refused(`Jive has no record of who made the organization ${organization.name}, so nothing deploys to its Convex server`);
   }
-  if (repository === null || repository.organizationId !== organization._id) return refused(`the repository is not registered to the organization ${organization.name}`);
-  const bound = organization.convexServer.codeRepositoryId;
-  const registration = REGISTRATIONS.find(({ organizationName }) => organizationName === organization.name);
-  if (registration !== undefined && repository.repositoryId !== registration.convexServerRepositoryId) {
+  if (Option.isNone(input.maybeRepository) || input.maybeRepository.value.organizationId !== organization._id) return refused(`the repository is not registered to the organization ${organization.name}`);
+  const repository = input.maybeRepository.value;
+  const maybeBound = Option.fromUndefinedOr(convexServer.codeRepositoryId);
+  const maybeRegistration = Arr.findFirst(REGISTRATIONS, ({ organizationName }) => organizationName === organization.name);
+  if (Option.exists(maybeRegistration, ({ convexServerRepositoryId }) => repository.repositoryId !== convexServerRepositoryId)) {
     return refused(`the Convex server of ${organization.name} is deployed by the repository its registration names`);
   }
-  if (bound !== undefined && bound !== repository._id) {
-    return refused(`the Convex server of ${organization.name} is deployed by ${boundRepository === null ? "another repository" : `${boundRepository.owner}/${boundRepository.name}`}, which it is bound to`);
+  if (Option.exists(maybeBound, (bound) => bound !== repository._id)) {
+    const bound = Option.match(input.maybeBoundRepository, { onNone: () => "another repository", onSome: ({ owner, name }) => `${owner}/${name}` });
+    return refused(`the Convex server of ${organization.name} is deployed by ${bound}, which it is bound to`);
   }
-  // A chosen repository verifies its owner only for an organization nothing else binds: a registration's ids or a bound GitHub account decide otherwise.
-  const chosenAndUnbound = input.chosenAsRequired && registration === undefined && organization.githubOwner === undefined;
-  const verifiedOwnerMatches = chosenAndUnbound || (organization.githubOwner !== undefined
-    ? organization.githubOwner.id === repository.repositoryOwnerId
-    : registration?.repositories.some(({ repositoryId, repositoryOwnerId }) =>
-      repositoryId === repository.repositoryId && repositoryOwnerId === repository.repositoryOwnerId,
-    ) === true);
-  return {
-    status: "allowed",
-    convexServer: organization.convexServer,
-    mayManageEnvironment: bound === repository._id && verifiedOwnerMatches,
-  };
+  const verifiedOwnerMatches = Option.match(Option.fromUndefinedOr(organization.githubOwner), {
+    onSome: ({ id }) => id === repository.repositoryOwnerId,
+    onNone: () => Option.match(maybeRegistration, {
+      onSome: ({ repositories }) => repositories.some(({ repositoryId, repositoryOwnerId }) =>
+        repositoryId === repository.repositoryId && repositoryOwnerId === repository.repositoryOwnerId),
+      // A chosen repository verifies its owner only for an organization nothing else binds: a registration's ids or a bound GitHub account decide otherwise.
+      onNone: () => input.chosenAsRequired,
+    }),
+  });
+  return { status: "allowed", convexServer, mayManageEnvironment: Option.contains(maybeBound, repository._id) && verifiedOwnerMatches };
 }

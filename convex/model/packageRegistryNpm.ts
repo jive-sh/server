@@ -44,7 +44,7 @@ export const packageRegistryNpm: ResourceImplementation = {
     if (connected.status === "missing") return { status: "refused", reason: `the organization ${organizationName} has not connected an npm account to Jive` };
     const { connection } = connected;
     const session = await ctx.runQuery(npm.connection.status, { organization, connection });
-    if (session.status !== "connected" || (session.expiresAt !== null && session.expiresAt <= Date.now())) {
+    if (session.status !== "connected" || Option.exists(Option.fromNullOr(session.expiresAt), (expiresAt) => expiresAt <= Date.now())) {
       return { status: "refused", reason: "This npm session expired. Reconnect npm in Jive." };
     }
     await ctx.runMutation(npm.connection.allow, { connection, organization, holder, grants: [{ resourceType: "package", instance: "*", permission: "publish" }] });
@@ -58,8 +58,10 @@ export const packageRegistryNpm: ResourceImplementation = {
       },
     });
     if (created.status !== "ready") return created;
-    const instanceId = await ctx.runQuery(npm.resource.instanceId, { packageName });
-    if (instanceId === null) throw new Error(`${packageName} was provisioned and has no row`);
+    const instanceId = Option.getOrThrowWith(
+      Option.fromNullOr(await ctx.runQuery(npm.resource.instanceId, { packageName })),
+      () => new Error(`${packageName} was provisioned and has no row`),
+    );
     return { status: "ready", instanceId, instance: { packageName } };
   },
 };

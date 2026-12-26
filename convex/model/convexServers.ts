@@ -1,13 +1,15 @@
 import { v, type Infer } from "convex/values";
+import { Option } from "effect";
 import {
   cloudDeploymentNames,
   CONVEX_MANAGEMENT_API_URL,
   createDeployKey,
-  findProductionDeployment,
-  findProject,
+  productionDeploymentOf,
+  projectWithSlug,
   type ConvexCloudDeployment,
   type ManagementApi,
 } from "./convexManagementApi";
+import { convexTeam, convexTeamAccessToken } from "./deploymentVariables";
 
 /**
  * An organization's Convex server: the Convex app its repository deploys. Chosen when the organization is created
@@ -26,6 +28,11 @@ export const convexServer = v.union(
   v.object({ hosting: v.literal("selfHosted"), url: v.string(), codeRepositoryId: v.optional(v.id("codeRepositories")) }),
 );
 export type ConvexServer = Infer<typeof convexServer>;
+export type ManagedConvexServer = Extract<ConvexServer, { hosting: "managed" }>;
+
+/** An organization's server, when Jive hosts it; none for a self-hosted one, and for an organization with no server. */
+export const managedServerOf = (maybeServer: Option.Option<ConvexServer>): Option.Option<ManagedConvexServer> =>
+  Option.flatMap(maybeServer, (server) => (server.hosting === "managed" ? Option.some(server) : Option.none()));
 
 /** A server as `organizations:list` and `organizations:create` show it: how it is hosted and its address. */
 export const publicConvexServer = v.union(
@@ -52,27 +59,22 @@ export const ORGANIZATION_NAME = /^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$/;
  * by its deploy from the pipeline's secret). `CONVEX_MANAGEMENT_API_URL` points the calls elsewhere, for tests.
  */
 export function jiveTeamApi(): ManagementApi {
-  const token = process.env.CONVEX_TEAM_ACCESS_TOKEN;
-  if (token === undefined || token.trim() === "") throw new Error("this Jive server has no Convex team: its deployment lacks CONVEX_TEAM_ACCESS_TOKEN");
-  return { url: process.env.CONVEX_MANAGEMENT_API_URL ?? CONVEX_MANAGEMENT_API_URL, token: token.trim() };
+  const token = Option.getOrThrowWith(convexTeamAccessToken(), () => new Error("this Jive server has no Convex team: its deployment lacks CONVEX_TEAM_ACCESS_TOKEN"));
+  return { url: Option.getOrElse(Option.fromUndefinedOr(process.env["CONVEX_MANAGEMENT_API_URL"]), () => CONVEX_MANAGEMENT_API_URL), token };
 }
 
 /** This server's own project: no organization's server is ever in it, whatever a row says. */
 export const JIVE_SERVER_PROJECT = "jive-server";
 
 /** Jive's team, which this deployment names as `CONVEX_TEAM_ID`. A server recorded in any other team is none of Jive's. */
-export function jiveTeam(): number {
-  const team = Number(process.env.CONVEX_TEAM_ID);
-  if (!Number.isInteger(team) || team <= 0) throw new Error("this Jive server has no Convex team: its deployment lacks CONVEX_TEAM_ID");
-  return team;
-}
+export const jiveTeam = (): number => Option.getOrThrowWith(convexTeam(), () => new Error("this Jive server has no Convex team: its deployment lacks CONVEX_TEAM_ID"));
 
 /**
  * The deployment a managed server's deploy key may be minted for, or why none may. Reads only, so it is decided before
  * anything is bound or minted: the server is recorded in Jive's team, the project is the organization's own and never
  * this server's, and its production deployment is the one recorded.
  */
-export async function mintableDeployment(input: { readonly organizationName: string; readonly server: ConvexServer & { readonly hosting: "managed" } }): Promise<
+export async function mintableDeployment(input: { readonly organizationName: string; readonly server: ManagedConvexServer }): Promise<
   { readonly status: "mintable"; readonly deployment: ConvexCloudDeployment } | { readonly status: "refused"; readonly reason: string }
 > {
   const refused = (reason: string) => ({ status: "refused" as const, reason });
@@ -80,13 +82,16 @@ export async function mintableDeployment(input: { readonly organizationName: str
   if (input.server.team !== team) return refused(`the Convex server of ${input.organizationName} is not in Jive's Convex team`);
   if (input.organizationName === JIVE_SERVER_PROJECT) return refused("this server's own project is no organization's");
   const api = jiveTeamApi();
-  const project = await findProject(api, { team, slug: input.organizationName });
-  const deployment = project === undefined ? undefined : await findProductionDeployment(api, { project, url: input.server.url });
-  if (deployment === undefined || deployment.deploymentUrl !== input.server.url) {
+  const maybeProject = await projectWithSlug(api, { team, slug: input.organizationName });
+  const maybeDeployment = Option.isNone(maybeProject)
+    ? Option.none()
+    : await productionDeploymentOf(api, { project: maybeProject.value, maybeUrl: Option.some(input.server.url), maybeReference: Option.none() });
+  if (Option.isNone(maybeDeployment) || maybeDeployment.value.deploymentUrl !== input.server.url) {
     return refused(`Jive's Convex team has no project "${input.organizationName}" whose production deployment is the one recorded`);
   }
-  const own = await findProject(api, { team, slug: JIVE_SERVER_PROJECT });
-  const ownDeployments = own === undefined ? [] : await cloudDeploymentNames(api, { project: own });
+  const deployment = maybeDeployment.value;
+  const maybeOwn = await projectWithSlug(api, { team, slug: JIVE_SERVER_PROJECT });
+  const ownDeployments = Option.isNone(maybeOwn) ? [] : await cloudDeploymentNames(api, { project: maybeOwn.value });
   // Not found means it can't be told apart, so no key.
   if (ownDeployments.length === 0) return refused("this server's own deployment could not be found, so no deployment can be told apart from it");
   if (ownDeployments.includes(deployment.name)) return refused("this server's own deployment is no organization's");

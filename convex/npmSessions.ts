@@ -1,8 +1,9 @@
 import { ConvexError, v } from "convex/values";
 import { components, internal } from "./_generated/api";
 import { action, internalMutation, internalQuery, query, type DatabaseReader } from "./_generated/server";
-import { accountOfSession, NOT_THE_OWNER, ownedRepositoryNamed } from "./model/organizationOwner";
+import { NOT_THE_OWNER, ownedRepositoryNamed } from "./model/organizationOwner";
 import { NOT_SIGNED_IN } from "./model/sessions";
+import { accountOfSession } from "./model/beforeOption";
 
 /**
  * The state of the organization's npm connection, for a live Jive session that names a registered code repository.

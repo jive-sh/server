@@ -5,7 +5,7 @@ import { api, internal } from "../convex/_generated/api";
 import schema from "../convex/schema";
 import { MANAGED_REFUSALS } from "../convex/model/billing";
 import { BILLING_ACCESS_TOKEN_TYPE, billingAccessAudience, signBillingAccessToken } from "../convex/model/billingAccessToken";
-import { BILLING_STATUS_AUDIENCE, BILLING_STATUS_TOKEN_TYPE, ORGANIZATION_JWKS_PATH, siteUrlOf, verifyBillingStatusToken } from "../convex/model/billingStatusToken";
+import { BILLING_STATUS_AUDIENCE, BILLING_STATUS_TOKEN_TYPE, ORGANIZATION_JWKS_PATH, readBillingStatusToken, siteUrlOf, verifyBillingStatusToken } from "../convex/model/billingStatusToken";
 import { JIVE_TOKEN_ISSUER } from "../convex/model/es256Jwt";
 import { parseConnectionKey, seal } from "../convex/model/sealing";
 import { fromBase64Url, sha256Hex, toBase64Url } from "../convex/model/tokens";
@@ -159,14 +159,15 @@ describe("billing status reports", () => {
   test("verifyBillingStatusToken reads the claims it checked", async () => {
     const billing = await billingKey();
     const token = await billing.sign({ claims: statusClaims({ account: "account-1", status: "paymentFailed", changedAt: 7 }) });
-    expect(await verifyBillingStatusToken({ token, issuer: BILLING_SITE, jwks: billing.jwks, now: Date.now() })).toEqual(Option.some({ account: "account-1", status: "paymentFailed", changedAt: 7 }));
+    const plausible = await Effect.runPromise(readBillingStatusToken({ token, issuer: BILLING_SITE, now: Date.now() }));
+    expect(await Effect.runPromise(verifyBillingStatusToken({ token: plausible, jwks: billing.jwks }))).toEqual({ account: "account-1", status: "paymentFailed", changedAt: 7 });
     expect(siteUrlOf(BILLING_SERVER)).toEqual(Option.some(BILLING_SITE));
     expect(siteUrlOf("http://127.0.0.1:3210")).toEqual(Option.none());
   });
 });
 
 test("a billing access token names only the account, for the billing audience, and never outlives the session", async () => {
-  const sealingKey = await Effect.runPromise(parseConnectionKey(`1:${btoa(String.fromCharCode(...new Uint8Array(32).fill(9)))}`));
+  const sealingKey = await Effect.runPromise(parseConnectionKey(Option.some(`1:${btoa(String.fromCharCode(...new Uint8Array(32).fill(9)))}`)));
   const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   const privateKey = toBase64Url(new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey)));
   const signingKey = { keyId: "access-1", keyVersion: sealingKey.version, sealed: await Effect.runPromise(seal(sealingKey, JSON.stringify({ keyId: "access-1", privateKey }))) };

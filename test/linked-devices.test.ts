@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Option } from "effect";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
@@ -7,7 +8,7 @@ import { api } from "../convex/_generated/api";
 import { joinDevices } from "../convex/model/linkedDevices";
 import { checkInMessage, claimMessage, openMessage } from "../convex/model/machineKeys";
 import { machineKeyNameOf } from "../convex/model/naming";
-import { SESSION_MS, addPasskeyPermission } from "../convex/model/sessions";
+import { SESSION_MS, permissionToAddPasskey } from "../convex/model/sessions";
 import { sha256Hex, toBase64Url } from "../convex/model/tokens";
 import { directApproval, enableSessionAdmin, registerAccount } from "./support/accounts";
 import { SERVER_DIR, TEST_CONNECTION_KEY, TIMEOUT, convex, generateGithubActionsJwks, initLocalDeployment, localSiteUrl, startDevServer, type DevServer } from "./support/localBackend";
@@ -1165,9 +1166,9 @@ describe("the keychain", () => {
     expect(await count()).toBe(1);
     // A permission runs out when its time does, not a moment later.
     const permission = { authorizedBy: own as never, until: 1000 };
-    expect(addPasskeyPermission({ addsPasskey: permission }, 999)).toEqual(permission);
-    expect(addPasskeyPermission({ addsPasskey: permission }, 1000)).toBeUndefined();
-    expect(addPasskeyPermission({}, 0)).toBeUndefined();
+    expect(permissionToAddPasskey({ addsPasskey: permission }, 999)).toEqual(Option.some(permission));
+    expect(permissionToAddPasskey({ addsPasskey: permission }, 1000)).toEqual(Option.none());
+    expect(permissionToAddPasskey({}, 0)).toEqual(Option.none());
   }, TIMEOUT);
 });
 

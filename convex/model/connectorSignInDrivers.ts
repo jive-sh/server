@@ -1,33 +1,29 @@
+import { Array as Arr, Option, String as Str, Struct } from "effect";
 import { digitalOceanOAuth } from "jive-connector-digitalocean";
 import { jiraOAuth } from "jive-connector-jira";
 import type { ConnectorConnectDeclaration, ResourceTypeRef } from "jive-abstract-connector";
-import type { FunctionReference } from "convex/server";
+import type { FunctionArgs, FunctionReference, FunctionReturnType } from "convex/server";
 import { CALLBACK_PATH } from "./connectorOAuth";
 import { components } from "../_generated/api";
 import { connectorIdentity } from "./connectorIdentity";
-import type { ConnectDeclaration, SignInRefusal, SignInResult } from "./connectorSignInContract";
+import type { ConnectDeclaration, SignInResult } from "./connectorSignInContract";
+import { optionalField } from "./optionalField";
 
-export type OrganizationUse = { organization: string; reach: string[] };
-export type DeviceStart = {
-  status: "started"; requestId: string; verificationUrl: string; verificationUrlComplete?: string;
-  userCode: string; expiresAt: number; pollAfterMs: number;
-};
-type DevicePoll =
-  | { status: "connected"; account: string; connectionId?: string; previousNotEnded?: string }
-  | { status: "pending"; pollAfterMs: number }
-  | { status: "denied"; reason: string }
-  | { status: "expired" }
-  | SignInRefusal;
+/** A connector's call as every connector of its kind makes it: one connector's own, without the name of its mount. */
+type CallLike<Call extends FunctionReference<"action" | "query", "internal">> = FunctionReference<Call["_type"], "internal", FunctionArgs<Call>, FunctionReturnType<Call>>;
+type DeviceSignIn = typeof components.gitHostGithub.deviceSignIn;
 
-type Ref<Kind extends "action" | "query", Args extends Record<string, any>, Result> = FunctionReference<Kind, "internal", Args, Result>;
+export type DeviceStart = Extract<FunctionReturnType<DeviceSignIn["start"]>, { status: "started" }>;
+
 export interface DeviceDriver {
   readonly kind: "device-code";
   readonly declaration: ConnectDeclaration;
   readonly requested: ReadonlyArray<ResourceTypeRef>;
-  readonly sharedGitHub?: true;
-  readonly start: Ref<"action", { owner: string; organization: string; inputs?: Record<string, string>; requested: Array<{ provider: string; resourceType: string }> }, DeviceStart | SignInRefusal>;
-  readonly poll: Ref<"action", { owner: string; requestId: string; organization?: string; uses: OrganizationUse[] }, DevicePoll>;
-  readonly present: Ref<"query", { owner: string; organization: string; requestId: string }, DeviceStart | null>;
+  /** Whether one sign-in serves every organization its owner has, as GitHub's does. */
+  readonly sharedGitHub: boolean;
+  readonly start: CallLike<DeviceSignIn["start"]>;
+  readonly poll: CallLike<DeviceSignIn["poll"]>;
+  readonly present: CallLike<DeviceSignIn["present"]>;
 }
 
 export interface OAuthDriver {
@@ -37,10 +33,9 @@ export interface OAuthDriver {
   readonly authorizationEndpoint: string;
   readonly clientId: string;
   readonly scopes: ReadonlyArray<string>;
-  readonly parameters?: Readonly<Record<string, string>>;
-  readonly requiresManagedTarget?: true;
-  readonly connect: Ref<"action", { organization: string; reach: string[]; blob: string; requested: Array<{ provider: string; resourceType: string }> },
-    { status: "connected"; connection: string; account: { id: string; name: string }; previousNotEnded?: string } | SignInRefusal>;
+  readonly parameters: Readonly<Record<string, string>>;
+  readonly requiresManagedTarget: boolean;
+  readonly connect: CallLike<typeof components.computeDigitalOcean.connection.connect>;
 }
 
 export type ConnectorDriver = DeviceDriver | OAuthDriver;
@@ -55,30 +50,49 @@ export function wireDeclaration(declaration: ConnectorConnectDeclaration): Conne
   };
 }
 
-const drivers: Partial<Record<Mount, ConnectorDriver>> = {
-  backendHostConvex: {
+const nonEmptyVariable = (name: string): Option.Option<string> => Option.filter(Option.fromUndefinedOr(process.env[name]), Str.isNonEmpty);
+
+/** The OAuth client of a system whose client is this deployment's own, once its secret and this server's callback address are set with it. */
+const oauthClientId = (prefix: "JIRA"): Option.Option<string> =>
+  Option.flatMap(
+    Option.all({
+      clientId: nonEmptyVariable(prefix + "_OAUTH_CLIENT_ID"),
+      secret: nonEmptyVariable(prefix + "_OAUTH_CLIENT_SECRET"),
+      redirectUri: nonEmptyVariable(prefix + "_OAUTH_REDIRECT_URI"),
+      site: Option.filter(nonEmptyVariable("CONVEX_SITE_URL"), (site) => URL.canParse(site)),
+    }),
+    ({ clientId, redirectUri, site }) => (redirectUri === new URL(CALLBACK_PATH, site).href ? Option.some(clientId) : Option.none()),
+  );
+
+const always = (driver: ConnectorDriver) => () => Option.some(driver);
+
+/** How each mounted connector signs in; none while this deployment lacks what its sign-in needs. */
+const drivers: Readonly<Record<Mount, () => Option.Option<ConnectorDriver>>> = {
+  backendHostConvex: always({
     kind: "device-code",
+    sharedGitHub: false,
     declaration: wireDeclaration(connectorIdentity.backendHostConvex.connect),
     requested: [{ provider: "backend-host", resourceType: "server" }],
     start: components.backendHostConvex.deviceSignIn.start,
     poll: components.backendHostConvex.deviceSignIn.poll,
     present: components.backendHostConvex.deviceSignIn.present,
-  },
-  computeDigitalOcean: {
-    kind: "oauth-pkce", ...digitalOceanOAuth,
+  }),
+  computeDigitalOcean: always({
+    kind: "oauth-pkce", ...digitalOceanOAuth, parameters: {}, requiresManagedTarget: false,
     declaration: wireDeclaration(connectorIdentity.computeDigitalOcean.connect),
     requested: [{ provider: "compute", resourceType: "worker" }, { provider: "compute", resourceType: "filesystem" }],
     connect: components.computeDigitalOcean.connection.connect,
-  },
-  domainHostCloudflare: {
+  }),
+  domainHostCloudflare: always({
     kind: "device-code",
+    sharedGitHub: false,
     declaration: wireDeclaration(connectorIdentity.domainHostCloudflare.connect),
     requested: [{ provider: "domain-host", resourceType: "zone" }, { provider: "domain-host", resourceType: "record" }],
     start: components.domainHostCloudflare.deviceSignIn.start,
     poll: components.domainHostCloudflare.deviceSignIn.poll,
     present: components.domainHostCloudflare.deviceSignIn.present,
-  },
-  gitHostGithub: {
+  }),
+  gitHostGithub: always({
     kind: "device-code",
     sharedGitHub: true,
     declaration: wireDeclaration(connectorIdentity.gitHostGithub.connect),
@@ -90,49 +104,34 @@ const drivers: Partial<Record<Mount, ConnectorDriver>> = {
     start: components.gitHostGithub.deviceSignIn.start,
     poll: components.gitHostGithub.deviceSignIn.poll,
     present: components.gitHostGithub.deviceSignIn.present,
-  },
-  packageRegistryNpm: {
+  }),
+  packageRegistryNpm: always({
     kind: "device-code",
+    sharedGitHub: false,
     declaration: wireDeclaration(connectorIdentity.packageRegistryNpm.connect),
     requested: [{ provider: "package-registry", resourceType: "organization" }, { provider: "package-registry", resourceType: "package" }],
     start: components.packageRegistryNpm.deviceSignIn.start,
     poll: components.packageRegistryNpm.deviceSignIn.poll,
     present: components.packageRegistryNpm.deviceSignIn.present,
-  },
-};
-
-function oauthClientId(prefix: "JIRA"): string | undefined {
-  const clientId = process.env[prefix + "_OAUTH_CLIENT_ID"];
-  const site = process.env.CONVEX_SITE_URL;
-  if (!clientId || !process.env[prefix + "_OAUTH_CLIENT_SECRET"] || !site || !URL.canParse(site)) return undefined;
-  return process.env[prefix + "_OAUTH_REDIRECT_URI"] === new URL(CALLBACK_PATH, site).href ? clientId : undefined;
-}
-
-function jiraDriver(): OAuthDriver | undefined {
-  const clientId = oauthClientId("JIRA");
-  if (clientId === undefined) return undefined;
-  return {
-    kind: "oauth-pkce", ...jiraOAuth, clientId,
+  }),
+  taskBoardJira: () => Option.map(oauthClientId("JIRA"), (clientId) => ({
+    kind: "oauth-pkce", ...jiraOAuth, clientId, requiresManagedTarget: false,
     declaration: wireDeclaration(connectorIdentity.taskBoardJira.connect),
     requested: [{ provider: "task-board", resourceType: "board" }, { provider: "task-board", resourceType: "task" }],
     connect: components.taskBoardJira.connection.connect,
-  };
-}
+  })),
+};
 
-export function driverFor(system: string) {
-  for (const mount of Object.keys(connectorIdentity) as Mount[]) {
-    if (connectorIdentity[mount].system !== system) continue;
-    const driver = mount === "taskBoardJira" ? jiraDriver() : drivers[mount];
-    if (driver !== undefined) return { mount, driver };
-  }
-  return null;
-}
+/** The mounted connector of a system, and how it signs in; none for a system not installed here, or that can't sign in yet. */
+export const installedDriver = (system: string): Option.Option<{ readonly mount: Mount; readonly driver: ConnectorDriver }> =>
+  Arr.findFirst(Struct.keys(connectorIdentity), (mount) =>
+    connectorIdentity[mount].system === system ? Option.map(drivers[mount](), (driver) => ({ mount, driver })) : Option.none());
 
 export function showDevice(instructions: DeviceStart, pollAfterMs = instructions.pollAfterMs): SignInResult {
-  const { requestId, verificationUrl, verificationUrlComplete, userCode, expiresAt } = instructions;
+  const { requestId, verificationUrl, userCode, expiresAt } = instructions;
   return {
     status: "waiting", requestId,
     step: { kind: "device-code", verificationUrl, userCode, expiresAt, pollAfterMs,
-      ...(verificationUrlComplete === undefined ? {} : { verificationUrlComplete }) },
+      ...optionalField("verificationUrlComplete", Option.fromUndefinedOr(instructions.verificationUrlComplete)) },
   };
 }

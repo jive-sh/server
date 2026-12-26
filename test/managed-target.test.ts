@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { findProductionDeployment } from "../convex/model/convexManagementApi";
+import { Option } from "effect";
+import { productionDeploymentOf } from "../convex/model/convexManagementApi";
 
 test("managed lookup uses the exact recorded URL regardless of deployment order, and refuses ambiguity", async () => {
   const deployment = (name: string, reference = "production") => ({ name, deploymentUrl: `https://${name}.convex.cloud`, kind: "cloud", deploymentType: "prod", reference });
@@ -10,15 +11,17 @@ test("managed lookup uses the exact recorded URL regardless of deployment order,
     const api = { url: `http://127.0.0.1:${server.port}`, token: "fake" };
     const project = { id: 1, slug: "organization" };
     const url = "https://canonical.convex.cloud";
-    expect(await findProductionDeployment(api, { project, url })).toEqual({ name: "canonical", deploymentUrl: url });
+    const anyDeployment = { project, maybeUrl: Option.none(), maybeReference: Option.none() };
+    const recorded = { ...anyDeployment, maybeUrl: Option.some(url) };
+    expect(await productionDeploymentOf(api, recorded)).toEqual(Option.some({ name: "canonical", deploymentUrl: url }));
     listed.reverse();
-    expect(await findProductionDeployment(api, { project, url })).toEqual({ name: "canonical", deploymentUrl: url });
-    expect(await findProductionDeployment(api, { project, url: "https://missing.convex.cloud" })).toBeUndefined();
-    await expect(findProductionDeployment(api, { project })).rejects.toThrow("ambiguous");
+    expect(await productionDeploymentOf(api, recorded)).toEqual(Option.some({ name: "canonical", deploymentUrl: url }));
+    expect(await productionDeploymentOf(api, { ...anyDeployment, maybeUrl: Option.some("https://missing.convex.cloud") })).toEqual(Option.none());
+    await expect(productionDeploymentOf(api, anyDeployment)).rejects.toThrow("ambiguous");
     listed.push(deployment("canonical"));
-    await expect(findProductionDeployment(api, { project, url })).rejects.toThrow("ambiguous");
+    await expect(productionDeploymentOf(api, recorded)).rejects.toThrow("ambiguous");
     listed = [local, deployment("extra", "latest")];
-    await expect(findProductionDeployment(api, { project, reference: "production" })).rejects.toThrow("unexpected production deployment reference");
+    await expect(productionDeploymentOf(api, { ...anyDeployment, maybeReference: Option.some("production") })).rejects.toThrow("unexpected production deployment reference");
   } finally {
     server.stop(true);
   }

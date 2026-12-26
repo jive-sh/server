@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
+import { Option } from "effect";
 import { convexTest } from "convex-test";
 import { internal } from "../convex/_generated/api";
-import { callbackParameters, oauthAuthorization } from "../convex/model/connectorOAuth";
+import { oauthAuthorization, oauthCallbackOf } from "../convex/model/connectorOAuth";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
 
@@ -24,11 +25,11 @@ test("OAuth uses the fixed HTTPS callback and S256, and refuses ambiguous provid
   expect(authorization.searchParams.get("code_challenge")).toBe("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
   const callback = new URL(result.redirectUri);
   callback.search = new URLSearchParams({ state, code: "one-code" }).toString();
-  expect(callbackParameters(callback)).toEqual({ state, code: "one-code" });
+  expect(oauthCallbackOf(callback)).toEqual(Option.some({ state, maybeCode: Option.some("one-code") }));
   callback.searchParams.append("code", "another-code");
-  expect(callbackParameters(callback)).toBeNull();
+  expect(oauthCallbackOf(callback)).toEqual(Option.none());
   callback.search = new URLSearchParams({ state, error: "access_denied" }).toString();
-  expect(callbackParameters(callback)).toEqual({ state });
+  expect(oauthCallbackOf(callback)).toEqual(Option.some({ state, maybeCode: Option.none() }));
 });
 
 test("only an active owner session can complete the OAuth state, and the verifier is removed when it is claimed", async () => {

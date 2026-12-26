@@ -1,6 +1,7 @@
+import { Array as Arr, Option } from "effect";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader } from "../_generated/server";
-import { resolveSession } from "./sessions";
+import { accountOf, liveSession } from "./sessions";
 import { organizationsForMember } from "./organizationMembership";
 
 /**
@@ -13,11 +14,9 @@ import { organizationsForMember } from "./organizationMembership";
 /** What an account is refused with that owns no organization, or not the one it acts for. */
 export const NOT_THE_OWNER = "This account doesn't own this organization.";
 
-/** The account of a live session, or null. */
-export async function accountOfSession(db: DatabaseReader, sessionToken: string): Promise<Doc<"accounts"> | null> {
-  const session = await resolveSession(db, sessionToken);
-  return session === null ? null : await db.get(session.accountId);
-}
+/** The account of the live session a token opens; none when it opens none. */
+export const signedInAccount = async (db: DatabaseReader, sessionToken: string): Promise<Option.Option<Doc<"accounts">>> =>
+  accountOf(db, await liveSession(db, sessionToken));
 
 /** Every organization where this account currently holds an owner membership. */
 export const organizationsOwnedBy = (db: DatabaseReader, accountId: Id<"accounts">): Promise<ReadonlyArray<Doc<"organizations">>> =>
@@ -50,11 +49,14 @@ export async function ownedRepositoryNamed(db: DatabaseReader, input: {
       .map((repository) => ({ status: "found" as const, organization, repository }));
   }))).flat();
   if (found.length > 1) return { status: "ambiguous" };
-  return found[0] ?? { status: "notOwned" };
+  return Option.getOrElse(Arr.head(found), () => ({ status: "notOwned" as const }));
 }
 
 /** When `organizations:create` first existed on any deployment (0.19.0's push); no earlier row can be one it made. */
 const CREATE_EXISTS_SINCE = Date.UTC(2026, 10, 29, 21, 28);
+
+/** Whether the record names the account that made it, as every row `organizations:create` made does. */
+export const namesItsCreator = (organization: Doc<"organizations">): boolean => Option.isSome(Option.fromUndefinedOr(organization.createdByAccountId));
 
 /**
  * Whether a deploy's registration may take over this row: only one a registration made (`seeded`), or one older than
@@ -62,4 +64,5 @@ const CREATE_EXISTS_SINCE = Date.UTC(2026, 10, 29, 21, 28);
  * would hand both to that organization's deploy job.
  */
 export const maySeedAdopt = (organization: Doc<"organizations">): boolean =>
-  organization.createdByAccountId === undefined && (organization.seeded === true || organization._creationTime < CREATE_EXISTS_SINCE);
+  !namesItsCreator(organization)
+  && (Option.contains(Option.fromUndefinedOr(organization.seeded), true) || organization._creationTime < CREATE_EXISTS_SINCE);

@@ -5,12 +5,13 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type DatabaseReader } from "./_generated/server";
 import { allowedOrigins } from "./model/androidApps";
 import { relyingParty, run } from "./model/ceremony";
-import { liveSessionsOf, nameOf, turnOffApproval } from "./model/linkedDevices";
+import { liveSessionsOf, turnOffApproval } from "./model/linkedDevices";
 import { nicknameOf } from "./model/machines";
-import { NOT_SIGNED_IN, addPasskeyPermission, resolveAndExtendSession, resolveSession } from "./model/sessions";
+import { NOT_SIGNED_IN } from "./model/sessions";
 import { SIGN_IN_REQUEST_MS } from "./model/signInRequests";
 import { CLAIM_SECRET_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
 import { authenticationOptions, registrationOptions, verifyAuthentication } from "./model/webAuthn";
+import { addPasskeyPermission, nameOf, resolveAndExtendSession, resolveSession } from "./model/beforeOption";
 
 /**
  * Changing which passkeys open the account. A session alone changes none of them: each change takes a fresh assertion

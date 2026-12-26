@@ -1,10 +1,12 @@
 import { ConvexError } from "convex/values";
+import { Option, Result, Schema, pipe } from "effect";
 import validatePackageName from "validate-npm-package-name";
 import type { PaginationOptions } from "convex/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
-import { membershipOf } from "./organizationMembership";
-import { extendLiveSession, NOT_SIGNED_IN, resolveSession } from "./sessions";
+import { documentOf } from "./documents";
+import { isOwnerOf, organizationNamed } from "./organizationMembership";
+import { accountOf, extendLiveSession, liveSession, notSignedIn } from "./sessions";
 import { usernameOf } from "./usernames";
 import type { FeedbackSection } from "./feedbackValues";
 
@@ -15,9 +17,9 @@ export const ONLY_AUTHOR_OR_MODERATOR = "Only the author or a jive-sh owner can 
 type Item = Doc<"feedbackPosts"> | Doc<"feedbackComments">;
 
 export async function feedbackSession(db: DatabaseReader, sessionToken: string): Promise<Doc<"sessions">> {
-  const session = await resolveSession(db, sessionToken);
-  if (session === null || await db.get(session.accountId) === null) throw new ConvexError(NOT_SIGNED_IN);
-  return session;
+  const maybeSession = await liveSession(db, sessionToken);
+  if (Option.isNone(await accountOf(db, maybeSession))) throw notSignedIn();
+  return Option.getOrThrowWith(maybeSession, notSignedIn);
 }
 
 export async function feedbackWrite(db: DatabaseWriter, sessionToken: string): Promise<Id<"accounts">> {
@@ -27,27 +29,29 @@ export async function feedbackWrite(db: DatabaseWriter, sessionToken: string): P
 }
 
 export async function moderatesFeedback(db: DatabaseReader, accountId: Id<"accounts">): Promise<boolean> {
-  const organization = await db.query("organizations").withIndex("by_name", (q) => q.eq("name", "jive-sh")).unique();
-  return organization !== null && (await membershipOf(db, organization._id, accountId))?.role === "owner";
+  const maybeOrganization = await organizationNamed(db, "jive-sh");
+  return Option.isSome(maybeOrganization) && await isOwnerOf(db, maybeOrganization.value._id, accountId);
 }
 
+/** Whether the account wrote it. A removed item, and one whose author's account was deleted, is nobody's. */
+const isAuthor = (item: Item, accountId: Id<"accounts">): boolean => Option.contains(Option.fromUndefinedOr(item.authorId), accountId);
+
 export function requireAuthor(item: Item, accountId: Id<"accounts">): void {
-  if (item.authorId !== accountId) throw new ConvexError(ONLY_AUTHOR);
+  if (!isAuthor(item, accountId)) throw new ConvexError(ONLY_AUTHOR);
 }
 
 export async function requireRemover(db: DatabaseReader, item: Item, accountId: Id<"accounts">): Promise<void> {
-  if (item.authorId !== accountId && !await moderatesFeedback(db, accountId)) throw new ConvexError(ONLY_AUTHOR_OR_MODERATOR);
+  if (!isAuthor(item, accountId) && !await moderatesFeedback(db, accountId)) throw new ConvexError(ONLY_AUTHOR_OR_MODERATOR);
 }
 
-export async function visiblePost(db: DatabaseReader, postId: Id<"feedbackPosts">): Promise<Doc<"feedbackPosts">> {
-  const post = await db.get(postId);
-  if (post?.visible !== true) throw new ConvexError(MISSING_FEEDBACK);
-  return post;
-}
+const visibleItem = <Shown extends Item>(maybeItem: Option.Option<Shown>): Shown =>
+  pipe(maybeItem, Option.filter(({ visible }) => visible), Option.getOrThrowWith(() => new ConvexError(MISSING_FEEDBACK)));
+
+export const visiblePost = async (db: DatabaseReader, postId: Id<"feedbackPosts">): Promise<Doc<"feedbackPosts">> =>
+  visibleItem(Option.fromNullOr(await db.get(postId)));
 
 export async function visibleComment(db: DatabaseReader, commentId: Id<"feedbackComments">): Promise<Doc<"feedbackComments">> {
-  const comment = await db.get(commentId);
-  if (comment?.visible !== true) throw new ConvexError(MISSING_FEEDBACK);
+  const comment = visibleItem(Option.fromNullOr(await db.get(commentId)));
   await visiblePost(db, comment.postId);
   return comment;
 }
@@ -78,54 +82,67 @@ export function pageOptions(paginationOpts: PaginationOptions): PaginationOption
   };
 }
 
-function voteOf(db: DatabaseReader, target: Item["_id"], accountId: Id<"accounts">) {
-  return db.query("feedbackVotes").withIndex("by_target_and_account", (q) =>
-    q.eq("target", target).eq("accountId", accountId)).unique();
-}
+const voteOf = async (db: DatabaseReader, target: Item["_id"], accountId: Id<"accounts">): Promise<Option.Option<Doc<"feedbackVotes">>> =>
+  Option.fromNullOr(await db.query("feedbackVotes").withIndex("by_target_and_account", (q) => q.eq("target", target).eq("accountId", accountId)).unique());
+
+type Vote = -1 | 0 | 1;
+const votedOf = (maybeVote: Option.Option<Doc<"feedbackVotes">>): Vote => Option.match(maybeVote, { onNone: () => 0, onSome: ({ vote }) => vote });
+
+/** The fields clients read as null for none. */
+const encodePresentation = Schema.encodeSync(Schema.Struct({
+  editedAt: Schema.OptionFromNullOr(Schema.Number),
+  author: Schema.OptionFromNullOr(Schema.Struct({ username: Schema.String })),
+}));
 
 export async function feedbackPresentation(db: DatabaseReader, item: Item, accountId: Id<"accounts">, moderator: boolean) {
-  const [author, vote] = await Promise.all([
-    item.authorId === undefined ? null : db.get(item.authorId),
+  const [maybeAuthor, maybeVote] = await Promise.all([
+    documentOf(db, Option.fromUndefinedOr(item.authorId)),
     voteOf(db, item._id, accountId),
   ]);
-  const canEdit = item.authorId === accountId;
-  const myVote: -1 | 0 | 1 = vote?.vote ?? 0;
+  const canEdit = isAuthor(item, accountId);
   return {
+    ...encodePresentation({
+      editedAt: Option.fromUndefinedOr(item.editedAt),
+      author: Option.map(maybeAuthor, (author) => ({ username: usernameOf(author) })),
+    }),
     body: item.body,
     createdAt: item.createdAt,
-    editedAt: item.editedAt ?? null,
-    author: author === null ? null : { username: usernameOf(author) },
     score: item.score,
-    myVote,
+    myVote: votedOf(maybeVote),
     canEdit,
     canRemove: canEdit || moderator,
   };
 }
 
 /** The vote and its score change share a transaction. Concurrent votes retry against the latest score and vote. */
-export async function saveVote(db: DatabaseWriter, item: Item, accountId: Id<"accounts">, vote: -1 | 0 | 1) {
-  const previous = await voteOf(db, item._id, accountId);
-  const before = previous?.vote ?? 0;
+export async function saveVote(db: DatabaseWriter, item: Item, accountId: Id<"accounts">, vote: Vote) {
+  const maybePrevious = await voteOf(db, item._id, accountId);
+  const before = votedOf(maybePrevious);
   if (before === vote) return { score: item.score, myVote: vote };
-  if (previous === null && vote !== 0) await db.insert("feedbackVotes", { accountId, target: item._id, vote });
-  else if (previous !== null && vote === 0) await db.delete(previous._id);
-  else if (previous !== null && vote !== 0) await db.patch(previous._id, { vote });
+  if (Option.isNone(maybePrevious)) {
+    if (vote !== 0) await db.insert("feedbackVotes", { accountId, target: item._id, vote });
+  } else if (vote === 0) await db.delete(maybePrevious.value._id);
+  else await db.patch(maybePrevious.value._id, { vote });
   const score = item.score + vote - before;
   await db.patch(item._id, { score });
   return { score, myVote: vote };
 }
 
-export function allowsPackage(section: FeedbackSection, packageName: string | null | undefined): void {
-  if (typeof packageName !== "string") return;
+/** Refuses a package a post of this section may not name. */
+export function allowsPackage(section: FeedbackSection, maybePackageName: Option.Option<string>): void {
+  if (Option.isNone(maybePackageName)) return;
   if (section === "platform") throw new ConvexError("Platform posts cannot name a package.");
-  if (packageName.length > 214 || !validatePackageName(packageName).validForOldPackages) {
+  if (maybePackageName.value.length > 214 || !validatePackageName(maybePackageName.value).validForOldPackages) {
     throw new ConvexError("Enter the name of a public npm package.");
   }
 }
 
-/** Check the latest manifest through an anonymous registry request. */
-export async function requirePublicPackage(packageName: string, registry = "https://registry.npmjs.org/"): Promise<void> {
+const Manifest = Schema.fromJsonString(Schema.Struct({ name: Schema.String, version: Schema.String, private: Schema.OptionFromOptionalKey(Schema.Unknown) }));
+
+/** Check the latest manifest through an anonymous registry request: npm's own, or the one tests serve. */
+export async function requirePublicPackage(packageName: string, maybeRegistry: Option.Option<string>): Promise<void> {
   const unavailable = "npm could not verify that package. Try again.";
+  const registry = Option.getOrElse(maybeRegistry, () => "https://registry.npmjs.org/");
   let response: Response;
   try {
     response = await fetch(new URL(encodeURIComponent(packageName) + "/latest", registry), {
@@ -137,8 +154,9 @@ export async function requirePublicPackage(packageName: string, registry = "http
   const missing = "That public npm package was not found.";
   if ([401, 403, 404, 410].includes(response.status)) throw new ConvexError(missing);
   if (!response.ok) throw new ConvexError(unavailable);
-  const manifest = await response.json().catch(() => null);
-  if (manifest?.name !== packageName || typeof manifest.version !== "string" || manifest.private === true) {
+  // An answer that can't be read names no package, so it is refused as a missing one is.
+  const manifest = await response.text().then(Schema.decodeUnknownResult(Manifest), Result.fail);
+  if (Result.isFailure(manifest) || manifest.success.name !== packageName || Option.contains(manifest.success.private, true)) {
     throw new ConvexError(missing);
   }
 }

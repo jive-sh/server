@@ -50,7 +50,8 @@ export interface SoftwarePasskey {
   signIn(options: { readonly challenge: string }, origin?: string): Promise<unknown>;
 }
 
-export async function createSoftwarePasskey(relyingPartyId: string): Promise<SoftwarePasskey> {
+/** `verifiesPerson: false` makes one that only notices somebody touched it, which no ceremony here accepts. */
+export async function createSoftwarePasskey(relyingPartyId: string, { verifiesPerson } = { verifiesPerson: true }): Promise<SoftwarePasskey> {
   const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
   const jwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
   const coseKey = encodeCbor(new Map<Cbor, Cbor>([
@@ -62,7 +63,7 @@ export async function createSoftwarePasskey(relyingPartyId: string): Promise<Sof
   const credentialId = base64Url(rawId);
   const rpIdHash = await sha256(new TextEncoder().encode(relyingPartyId));
   // User present (0x01) and user verified (0x04); 0x40 marks attested credential data.
-  const userPresentAndVerified = 0x05;
+  const userPresence = verifiesPerson ? 0x05 : 0x01;
   let userHandle = "";
 
   const clientData = (type: string, challenge: string, origin: string) =>
@@ -75,7 +76,7 @@ export async function createSoftwarePasskey(relyingPartyId: string): Promise<Sof
       userHandle = options.user.id;
       const authData = concat(
         rpIdHash,
-        Uint8Array.from([userPresentAndVerified | 0x40, 0, 0, 0, 0]),
+        Uint8Array.from([userPresence | 0x40, 0, 0, 0, 0]),
         new Uint8Array(16),
         Uint8Array.from([0, rawId.length]),
         rawId,
@@ -95,7 +96,7 @@ export async function createSoftwarePasskey(relyingPartyId: string): Promise<Sof
       };
     },
     async signIn(options, origin = `https://${relyingPartyId}`) {
-      const authData = concat(rpIdHash, Uint8Array.from([userPresentAndVerified, 0, 0, 0, 0]));
+      const authData = concat(rpIdHash, Uint8Array.from([userPresence, 0, 0, 0, 0]));
       const clientDataJSON = clientData("webauthn.get", options.challenge, origin);
       const signed = concat(authData, await sha256(clientDataJSON));
       const raw = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, signed));

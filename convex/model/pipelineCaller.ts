@@ -1,5 +1,5 @@
-import { Data, Effect, Option, Schema, SchemaIssue, pipe } from "effect";
-import { pipelineIdentityOfIssuer } from "./pipelineIdentity";
+import { Data, Effect, Option, Record, Schema, SchemaIssue, pipe } from "effect";
+import { pipelineIdentityIssuedBy } from "./pipelineIdentity";
 
 /** The job may not sign in, with a reason its log shows. */
 export class PipelineSignInRefused extends Data.TaggedError("PipelineSignInRefused")<{ readonly reason: string }> {}
@@ -98,18 +98,21 @@ const PipelineClaims = Schema.Struct({
   runnerEnvironment: Schema.String,
   // GitHub's documented example writes it as the string "true"; a JSON boolean is accepted too.
   refProtected: Schema.Union([Schema.Literal("true"), Schema.Literal("false"), Schema.Boolean]),
-  environment: Schema.optionalKey(Schema.String),
+  environment: Schema.OptionFromOptionalKey(Schema.String),
 });
+
+const RepositoryClaim = Schema.Tuple([Schema.NonEmptyString, Schema.NonEmptyString]);
 
 const IdentityRecord = Schema.Record(Schema.String, Schema.Unknown);
 
 /** The identity's claims by meaning, read under the names its issuer's connector declares, or why there are none. */
 const claimsOf = (identity: unknown) => Effect.gen(function* () {
   const fields = yield* pipe(Schema.decodeUnknownEffect(IdentityRecord)(identity), Effect.mapError(() => new PipelineSignInRefused({ reason: "the caller is not a pipeline job Jive can identify" })));
-  const pipelineIdentity = pipelineIdentityOfIssuer(fields["issuer"]);
-  if (pipelineIdentity === undefined) return yield* new PipelineSignInRefused({ reason: "the caller's token comes from no git host connector Jive installs" });
-  const names = pipelineIdentity.claims;
-  const byMeaning = Object.fromEntries(Object.entries(names).flatMap(([meaning, name]) => fields[name] === undefined ? [] : [[meaning, fields[name]]]));
+  const { claims: names } = yield* Option.match(Option.flatMap(Record.get(fields, "issuer"), pipelineIdentityIssuedBy), {
+    onNone: () => Effect.fail(new PipelineSignInRefused({ reason: "the caller's token comes from no git host connector Jive installs" })),
+    onSome: Effect.succeed,
+  });
+  const byMeaning = Record.getSomes(Record.map(names, (name) => Record.get(fields, name)));
   return yield* pipe(
     Schema.decodeUnknownEffect(PipelineClaims)(byMeaning),
     Effect.mapError((e) => new PipelineSignInRefused({ reason: `the caller is not a pipeline job Jive can identify: ${formatIssue(e.issue)}` })),
@@ -120,8 +123,8 @@ const formatIssue = SchemaIssue.makeFormatterDefault();
 
 /** `owner/repo/.github/workflows/pipeline.yml@refs/heads/main` → `pipeline.yml`. */
 function workflowFileOf(workflowRef: string): Option.Option<string> {
-  const match = workflowRef.match(/^[^/]+\/[^/]+\/\.github\/workflows\/([^@/]+)@/);
-  return match === null ? Option.none() : Option.some(match[1]!);
+  const maybeMatch = Option.fromNullOr(workflowRef.match(/^[^/]+\/[^/]+\/\.github\/workflows\/([^@/]+)@/));
+  return Option.flatMapNullishOr(maybeMatch, (match) => match[1]);
 }
 
 /**
@@ -141,10 +144,10 @@ export function authorizePipelineCaller(identity: unknown): Effect.Effect<Pipeli
 function sharedPipelineIdentityOf(identity: unknown) {
   return Effect.gen(function* () {
     const claims = yield* claimsOf(identity);
-    const [owner, name, ...rest] = claims.repository.split("/");
-    if (!owner || !name || rest.length > 0) {
-      return yield* new PipelineSignInRefused({ reason: `the token's repository claim "${claims.repository}" is not owner/name` });
-    }
+    const [owner, name] = yield* pipe(
+      Schema.decodeUnknownEffect(RepositoryClaim)(claims.repository.split("/")),
+      Effect.mapError(() => new PipelineSignInRefused({ reason: `the token's repository claim "${claims.repository}" is not owner/name` })),
+    );
     const maybeWorkflowFile = workflowFileOf(claims.workflowRef);
     if (Option.isNone(maybeWorkflowFile) || maybeWorkflowFile.value !== PIPELINE_WORKFLOW_FILE) {
       return yield* new PipelineSignInRefused({
@@ -158,7 +161,7 @@ function sharedPipelineIdentityOf(identity: unknown) {
       repositoryId: claims.repositoryId,
       repositoryOwnerId: claims.repositoryOwnerId,
       repository: { owner, name },
-      maybeEnvironment: Option.fromUndefinedOr(claims.environment),
+      maybeEnvironment: claims.environment,
       workflowFile: maybeWorkflowFile.value,
       ref: claims.ref,
       refProtected: claims.refProtected === true || claims.refProtected === "true",

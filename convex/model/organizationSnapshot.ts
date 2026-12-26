@@ -1,5 +1,6 @@
 import { v } from "convex/values";
-import type { ConvexServer } from "./convexServers";
+import { Option } from "effect";
+import { managedServerOf, type ConvexServer } from "./convexServers";
 import { measuredBilling } from "./organizationBilling";
 import { organizationWorkflows } from "./organizationWorkflows";
 
@@ -12,9 +13,9 @@ export const organizationSnapshot = {
   billing: v.optional(v.object({ target: snapshotTarget, sampledAt: v.number(), month: v.number(), value: snapshotBilling })),
 };
 
-export function sameSnapshotTarget(server: ConvexServer | undefined, target: { url: string; team: number }) {
-  return server?.hosting === "managed" && server.url === target.url && server.team === target.team;
-}
+/** Whether what was read from `target` was read from the organization's managed server. */
+export const isTargetOf = (maybeServer: Option.Option<ConvexServer>, target: { readonly url: string; readonly team: number }): boolean =>
+  Option.exists(managedServerOf(maybeServer), ({ url, team }) => url === target.url && team === target.team);
 
 export function utcMonth(at: number) {
   const date = new Date(at);

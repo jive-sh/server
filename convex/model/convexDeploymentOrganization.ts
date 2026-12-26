@@ -1,4 +1,4 @@
-import { Effect, Result } from "effect";
+import { Effect, Option, Result, Schema } from "effect";
 import { components, internal } from "../_generated/api";
 import { authorizeSharedPipelineDeployJob } from "./connectorPermissions";
 import { ProvisionActor } from "./provisionCaller";
@@ -6,6 +6,7 @@ import { CONVEX_DEPLOYMENT_IMPLEMENTATION, mintableDeployment, mintDeployKey } f
 import type { ProvisionResult, ResourceImplementation } from "./resourceKinds";
 
 const refused = (reason: string): ProvisionResult => ({ status: "refused", reason });
+const decodeInstance = Schema.decodeUnknownOption(Schema.Struct({ name: Schema.String }));
 
 /**
  * The `convex-deployment` implementation `jive-connector-backend-host-convex`: the organization's own Convex
@@ -35,8 +36,7 @@ export const convexDeploymentOrganization: ResourceImplementation = {
       Person: () => Effect.void,
     })));
     if (Result.isFailure(allowed)) return refused(`Jive refuses the Convex server's deploy key: ${allowed.failure.reason}`);
-    const name = typeof instance === "object" && instance !== null && "name" in instance ? instance.name : undefined;
-    if (name !== organizationName) {
+    if (!Option.exists(decodeInstance(instance), ({ name }) => name === organizationName)) {
       return refused(`a convex-deployment instance is { name } naming the repository's organization, ${organizationName}; got ${JSON.stringify(instance)}`);
     }
     const target = {
@@ -47,16 +47,16 @@ export const convexDeploymentOrganization: ResourceImplementation = {
     const decided = await ctx.runQuery(internal.organizations.deployTarget, target);
     if (decided.status === "refused") return refused(decided.reason);
     const server = decided.convexServer;
-    const ready = (outputs: Readonly<Record<string, string>>): ProvisionResult => ({ status: "ready", instanceId: caller.organizationId, instance: { name: organizationName }, outputs });
+    const ready = (outputs: Record<string, string>): ProvisionResult => ({ status: "ready", instanceId: caller.organizationId, instance: { name: organizationName }, outputs });
     const bind = async () => await ctx.runMutation(internal.organizations.bindConvexServer, target);
     if (server.hosting === "selfHosted") {
       if (ProvisionActor.$is("Person")(caller.actor)) {
         return refused(`the Convex server of ${organizationName} is self-hosted: its owner supplied its admin key, so Jive hands it only to a deploy job`);
       }
-      const stored = await ctx.runAction(components.accountKeys.convexServer.credential, { organizationId: caller.organizationId });
-      if (stored === null) return refused(`the organization ${organizationName} has no Convex server yet`);
+      const maybeStored = Option.fromNullOr(await ctx.runAction(components.accountKeys.convexServer.credential, { organizationId: caller.organizationId }));
+      if (Option.isNone(maybeStored)) return refused(`the organization ${organizationName} has no Convex server yet`);
       const bound = await bind();
-      return bound.status === "refused" ? refused(bound.reason) : ready({ hosting: server.hosting, url: server.url, adminKey: stored.credential });
+      return bound.status === "refused" ? refused(bound.reason) : ready({ hosting: server.hosting, url: server.url, adminKey: maybeStored.value.credential });
     }
     let step = "look up its deployment";
     try {

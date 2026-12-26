@@ -1,4 +1,5 @@
 import { v, type Infer } from "convex/values";
+import { Array as Arr, Option } from "effect";
 import type { CurrentMonthUsage } from "./convexDeploymentUsage";
 import { CONVEX_PRICES, type ConvexPrice } from "./convexPrices";
 
@@ -41,18 +42,19 @@ export function billingOf(input: { readonly usage: CurrentMonthUsage; readonly n
   const reported = new Map(input.usage.metrics.map(({ metric, currentMonth }) => [metric, currentMonth]));
   const lines = CONVEX_PRICES.prices.map((price): Infer<typeof billingLine> => {
     const named = { label: price.label, unit: price.unit, ...(price.included === 0 ? {} : { included: price.included }) };
-    const used = price.metrics.flatMap((metric) => reported.get(metric) ?? []);
+    const used = Arr.getSomes(price.metrics.map((metric) => Option.fromUndefinedOr(reported.get(metric))));
     if (price.metrics.length === 0 || used.length < price.metrics.length) return named;
     const value = used.reduce((sum, amount) => sum + amount, 0);
     return { ...named, value, projectedValue: value * carry, projectedCost: costOf(price, value * carry) };
   });
   const missing = CONVEX_PRICES.prices.some(({ metrics }) => metrics.some((metric) => !reported.has(metric)));
+  const costs = Arr.getSomes(lines.map((line) => Option.fromUndefinedOr(line.projectedCost)));
   return {
     status: "measured",
     complete: input.usage.seedStatus === "complete",
     monthEndsAt,
     lines,
-    ...(missing ? {} : { projectedCost: lines.reduce((sum, { projectedCost }) => sum + (projectedCost ?? 0), 0) }),
+    ...(missing ? {} : { projectedCost: costs.reduce((sum, cost) => sum + cost, 0) }),
     prices: { url: CONVEX_PRICES.url, readOn: CONVEX_PRICES.readOn, plan: CONVEX_PRICES.plan },
   };
 }

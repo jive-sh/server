@@ -1,5 +1,8 @@
-import { Effect, Schema, pipe } from "effect";
+import type { Infer } from "convex/values";
+import { Effect, Option, Schema, String as Str, pipe } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import type { coarseLocation } from "../schema";
+import { optionalField } from "./optionalField";
 
 /**
  * Where a sign-in request came from, roughly, for the approval page and the phone (Alex, 2026-11-28: "api for now. but
@@ -9,23 +12,17 @@ import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } fr
  * opening the request never waits more than `LOOKUP_TIMEOUT`.
  */
 
-export interface CoarseLocation {
-  readonly city?: string;
-  readonly region?: string;
-  /** Two letters (`CA`). */
-  readonly countryCode?: string;
-  readonly latitude: number;
-  readonly longitude: number;
-}
+export type CoarseLocation = Infer<typeof coarseLocation>;
 
 const LOOKUP_TIMEOUT = "2 seconds";
 // Tests point it at a fake.
-const lookupOrigin = () => process.env.IP_LOCATION_URL ?? "https://ipinfo.is";
+const lookupOrigin = () => Option.getOrElse(Option.fromUndefinedOr(process.env["IP_LOCATION_URL"]), () => "https://ipinfo.is");
 
+const OptionalString = Schema.OptionFromOptionalKey(Schema.String);
 const Answer = Schema.Struct({
-  city: Schema.optionalKey(Schema.String),
-  region: Schema.optionalKey(Schema.String),
-  country: Schema.optionalKey(Schema.Struct({ short_name: Schema.optionalKey(Schema.String) })),
+  city: OptionalString,
+  region: OptionalString,
+  country: Schema.OptionFromOptionalKey(Schema.Struct({ short_name: OptionalString })),
   latitude: Schema.Number,
   longitude: Schema.Number,
 });
@@ -35,30 +32,29 @@ const NOT_PUBLIC = /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.
 const LOOKS_LIKE_IP = /^[0-9a-f:.]+$/i;
 
 const round = (degrees: number) => Math.round(degrees * 10) / 10;
-const named = (value: string | undefined) => value === undefined || value.trim() === "" ? undefined : value.trim().slice(0, 80);
+const named = (maybeText: Option.Option<string>) =>
+  pipe(maybeText, Option.map(Str.trim), Option.filter(Str.isNonEmpty), Option.map((text) => text.slice(0, 80)));
 
-export async function coarseLocationOf(ipAddress: string): Promise<CoarseLocation | undefined> {
-  if (!LOOKS_LIKE_IP.test(ipAddress) || NOT_PUBLIC.test(ipAddress)) return undefined;
+/** Where the address is; none for one no lookup can place, and when the lookup failed or was slow. */
+export async function placeOfAddress(ipAddress: string): Promise<Option.Option<CoarseLocation>> {
+  if (!LOOKS_LIKE_IP.test(ipAddress) || NOT_PUBLIC.test(ipAddress)) return Option.none();
   return await Effect.runPromise(pipe(
     Effect.gen(function* () {
       const client = HttpClient.filterStatusOk(yield* HttpClient.HttpClient);
       const response = yield* client.execute(HttpClientRequest.get(`${lookupOrigin()}/${encodeURIComponent(ipAddress)}`));
       return yield* HttpClientResponse.schemaBodyJson(Answer)(response);
     }),
-    Effect.map((answer): CoarseLocation => {
-      const city = named(answer.city);
-      const region = named(answer.region);
-      const countryCode = named(answer.country?.short_name);
-      return {
-        ...(city === undefined ? {} : { city }),
-        ...(region === undefined ? {} : { region }),
-        ...(countryCode === undefined ? {} : { countryCode }),
-        latitude: round(answer.latitude),
-        longitude: round(answer.longitude),
-      };
-    }),
+    Effect.map((answer): CoarseLocation => ({
+      ...optionalField("city", named(answer.city)),
+      ...optionalField("region", named(answer.region)),
+      // Two letters (`CA`).
+      ...optionalField("countryCode", named(Option.flatMap(answer.country, ({ short_name }) => short_name))),
+      latitude: round(answer.latitude),
+      longitude: round(answer.longitude),
+    })),
     Effect.timeout(LOOKUP_TIMEOUT),
     Effect.provide(FetchHttpClient.layer),
-    Effect.orElseSucceed(() => undefined),
+    // Opening a request never fails for its place: it is shown without one, as the comment above says.
+    Effect.option,
   ));
 }

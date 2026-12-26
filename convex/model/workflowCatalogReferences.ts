@@ -1,10 +1,6 @@
-import { makeFunctionReference } from "convex/server";
-import type { PublishedWorkflowMetadata } from "./workflowCatalog";
+import { internal } from "../_generated/api";
 
-export const refreshWorkflowCatalog = makeFunctionReference<"action", { after?: string }, null>("workflowCatalogSync:refresh");
-export const workflowCatalogPage = makeFunctionReference<"query", { after: string }, Array<{
-  name: string; metadata?: PublishedWorkflowMetadata;
-}>>("workflowCatalogIndex:page");
-export const publishWorkflowMetadata = makeFunctionReference<"mutation", {
-  name: string; sampledAt: number; metadata: PublishedWorkflowMetadata;
-}, null>("workflowCatalogIndex:publish");
+/** The calls the workflow catalog's refresh is made of, by what each does. */
+export const refreshWorkflowCatalog = internal.workflowCatalogSync.refresh;
+export const workflowCatalogPage = internal.workflowCatalogIndex.page;
+export const publishWorkflowMetadata = internal.workflowCatalogIndex.publish;

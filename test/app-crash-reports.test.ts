@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Option } from "effect";
 import { convexTest } from "convex-test";
 import { api, internal } from "../convex/_generated/api";
 import { insertAccountSession } from "../convex/model/sessions";
@@ -22,7 +23,7 @@ test("phone diagnostics require the device's live session and secret, and keep t
     const deviceId = await db.insert("linkedDevices", {
       accountId, kind: "phone", secretHash: await sha256Hex(deviceSecret), trusted: false, firstSeenAt: now, lastCheckInAt: now, running,
     });
-    await insertAccountSession(db, { accountId, deviceId, tokenHash: await sha256Hex(sessionToken), origin: "browser" });
+    await insertAccountSession(db, { accountId, deviceId, tokenHash: await sha256Hex(sessionToken), origin: "browser", maybePasskeyId: Option.none(), maybeAddsPasskey: Option.none() });
   });
   const report = { kind: "workflow-render" as const, at: now, release: running.release, runtime: running.app.runtime, stack: ["WorkflowList (index.android.bundle:1:241)"] };
   const base = { sessionToken, deviceSecret, report };

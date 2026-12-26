@@ -4,7 +4,7 @@ import { internalMutation } from "./_generated/server";
 import { usernameFor } from "./model/naming";
 import { isUsernameTaken } from "./model/usernames";
 import { maySeedAdopt } from "./model/organizationOwner";
-import { resourceKindNamed } from "./model/resourceKinds";
+import { resourceKindNamed } from "./model/beforeOption";
 
 const createdByAPerson = (name: string) => `the organization ${name} was created by a person, so no registration adopts it`;
 

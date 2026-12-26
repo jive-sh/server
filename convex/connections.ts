@@ -3,11 +3,10 @@ import { connectorSignInIdentityArgs, pollSignIn, startSignIn } from "./connecto
 import { connectorInputs, signInResult } from "./model/connectorSignInContract";
 import { components, internal } from "./_generated/api";
 import { action, internalAction, internalMutation, internalQuery, query } from "./_generated/server";
-import { accountOfSession } from "./model/organizationOwner";
-import { membershipOf } from "./model/organizationMembership";
-import { NOT_SIGNED_IN, resolveAndExtendSession } from "./model/sessions";
+import { NOT_SIGNED_IN } from "./model/sessions";
 import { githubUsesOfAccount, isJiraAuthorization, isOneTimeCode } from "./model/systemConnections";
 import { mintSecret, sha256Hex } from "./model/tokens";
+import { accountOfSession, membershipOf, resolveAndExtendSession } from "./model/beforeOption";
 
 /**
  * The older npm credential path is used by the server's registered organizations. The generic sign-in

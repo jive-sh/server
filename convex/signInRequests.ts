@@ -3,19 +3,19 @@ import { approvalRegistrations } from "./model/approvalDevices";
 import { adminSession } from "./model/sessionAdmins";
 import { challengeFor, authorize } from "./keychain";
 import { ConvexError, v } from "convex/values";
-import { Effect } from "effect";
+import { Option } from "effect";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
-import { coarseLocationOf } from "./model/ipLocation";
 import { OPEN_SIGNATURE_WINDOW_MS, claimMessage, openMessage, verifyMachineSignature } from "./model/machineKeys";
 import { machineKeyNameOf } from "./model/naming";
-import { changeEvent, expireRequestEvents, eventOfRequest, recordEvent } from "./model/deviceEvents";
-import { deviceWithKey, insertDevice, isUnnamedComputer, joinDevices, signedOutSince } from "./model/linkedDevices";
+import { expireRequestEvents, recordEvent } from "./model/deviceEvents";
+import { insertDevice, isUnnamedComputer, joinDevices } from "./model/linkedDevices";
 import { extendLiveSession, insertAccountSession } from "./model/sessions";
-import { approveSignInRequest, SIGN_IN_REQUEST_MS, UNUSABLE_SIGN_IN_REQUEST, describeMachine, isPending, isUnidentifiedMachine, jiveVersionOf } from "./model/signInRequests";
+import { SIGN_IN_REQUEST_MS, UNUSABLE_SIGN_IN_REQUEST, isPending, isUnidentifiedMachine } from "./model/signInRequests";
 import { CLAIM_SECRET_PREFIX, SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
-import { relyingPartyOf } from "./model/webAuthn";
+import { relyingParty } from "./model/ceremony";
+import { approveSignInRequest, changeEvent, coarseLocationOf, describeMachine, deviceWithKey, eventOfRequest, jiveVersionOf, signedOutSince } from "./model/beforeOption";
 
 /**
  * Signing in a program on a person's machine (a CLI or the Jive daemon), which holds no passkey and opens no
@@ -55,7 +55,7 @@ export const open = action({
     approvalDevices: v.number(),
   }),
   handler: async (ctx, { previousSessionToken }) => {
-    const relyingParty = await Effect.runPromise(relyingPartyOf(process.env.WEBSITE_DOMAIN));
+    const party = await relyingParty();
     const claimSecret = mintSecret(CLAIM_SECRET_PREFIX);
     const approvalLinkSecret = mintSecret("");
     const { requestId, expiresAt, approvalDevices } = await ctx.runMutation(internal.signInRequests.store, {
@@ -63,7 +63,7 @@ export const open = action({
       approvalLinkHash: await sha256Hex(approvalLinkSecret),
       ...(previousSessionToken === undefined ? {} : { previousSessionTokenHash: await sha256Hex(previousSessionToken) }),
     });
-    return { requestId, claimSecret, loginUrl: `${relyingParty.origin}/login?request=${requestId}&approval=${approvalLinkSecret}`, expiresAt, approvalDevices };
+    return { requestId, claimSecret, loginUrl: `${party.origin}/login?request=${requestId}&approval=${approvalLinkSecret}`, expiresAt, approvalDevices };
   },
 });
 
@@ -176,7 +176,7 @@ export const openForMachine = internalAction({
     if (!await verifyMachineSignature({ publicKey: opener.publicKey, message: openMessage({ publicKey: opener.publicKey, signedAt }), signature })) {
       return { status: "refused", reason: "the request was not signed by the machine key it names" } as const;
     }
-    const relyingParty = await Effect.runPromise(relyingPartyOf(process.env.WEBSITE_DOMAIN));
+    const party = await relyingParty();
     const claimSecret = mintSecret(CLAIM_SECRET_PREFIX);
     const approvalLinkSecret = mintSecret("");
     const where = ipAddress === undefined ? undefined : await coarseLocationOf(ipAddress);
@@ -195,7 +195,7 @@ export const openForMachine = internalAction({
       ...(ipAddress === undefined ? {} : { ipAddress }),
       ...(where === undefined ? {} : { location: where }),
     });
-    return { status: "opened", request: { requestId, claimSecret, loginUrl: `${relyingParty.origin}/login?request=${requestId}&approval=${approvalLinkSecret}`, expiresAt, approvalDevices } } as const;
+    return { status: "opened", request: { requestId, claimSecret, loginUrl: `${party.origin}/login?request=${requestId}&approval=${approvalLinkSecret}`, expiresAt, approvalDevices } } as const;
   },
 });
 
@@ -344,8 +344,8 @@ export const claimWithToken = internalMutation({
       tokenHash,
       origin: "signInRequest",
       deviceId,
-      ...(maybePasskeyId === undefined ? {} : { passkeyId: maybePasskeyId }),
-      ...(request.addsPasskeyAuthorizedBy === undefined ? {} : { addsPasskey: { authorizedBy: request.addsPasskeyAuthorizedBy, until: now + ADD_PASSKEY_MS } }),
+      maybePasskeyId: Option.fromUndefinedOr(maybePasskeyId),
+      maybeAddsPasskey: Option.map(Option.fromUndefinedOr(request.addsPasskeyAuthorizedBy), (authorizedBy) => ({ authorizedBy, until: now + ADD_PASSKEY_MS })),
     });
     if (request.addsPasskeyAuthorizedBy !== undefined) {
       await recordEvent(ctx.db, {

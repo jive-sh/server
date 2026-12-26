@@ -1,3 +1,5 @@
+import { Array as Arr, Option, Schema, Struct } from "effect";
+import type { WithoutSystemFields } from "convex/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
 
@@ -13,44 +15,54 @@ type DeviceEvent = Doc<"deviceEvents">;
 export const EVENTS_KEPT_MS = 90 * 24 * 60 * 60 * 1000;
 export const MAX_EVENTS: Readonly<Record<DeviceEvent["outcome"], number>> = { signedIn: 100, approved: 100, refused: 50, pending: 50, expired: 50 };
 
-export async function recordEvent(db: DatabaseWriter, event: Omit<DeviceEvent, "_id" | "_creationTime">): Promise<Id<"deviceEvents">> {
+export async function recordEvent(db: DatabaseWriter, event: WithoutSystemFields<DeviceEvent>): Promise<Id<"deviceEvents">> {
   const id = await db.insert("deviceEvents", event);
-  await trimEvents(db, event);
+  await trimEvents(db, { accountId: event.accountId, maybeDeviceId: Option.fromUndefinedOr(event.deviceId), outcome: event.outcome });
   return id;
 }
 
-/** Changes an entry, and limits the outcome or device it moves to. */
-export async function changeEvent(db: DatabaseWriter, input: { readonly event: DeviceEvent; readonly change: Partial<Omit<DeviceEvent, "_id" | "_creationTime">> }): Promise<void> {
-  await db.patch(input.event._id, input.change);
-  await trimEvents(db, { ...input.event, ...input.change });
+/** Stores an entry as changed, and limits the outcome or device it moved to. `changed` is the entry as it is stored now, but for the change. */
+export async function changeEvent(db: DatabaseWriter, changed: DeviceEvent): Promise<void> {
+  await db.replace(changed._id, changed);
+  await trimEvents(db, { accountId: changed.accountId, maybeDeviceId: Option.fromUndefinedOr(changed.deviceId), outcome: changed.outcome });
 }
 
+interface OutcomeOfDevice {
+  readonly accountId: Id<"accounts">;
+  readonly maybeDeviceId: Option.Option<Id<"linkedDevices">>;
+  readonly outcome: DeviceEvent["outcome"];
+}
+
+const DeviceId = Schema.declare((value: unknown): value is Id<"linkedDevices"> => typeof value === "string");
+/** The index range of one device's rows, or for none, of the rows that name no device. */
+const encodeDeviceRange = Schema.encodeSync(Schema.Tuple([Schema.Literal("deviceId"), Schema.OptionFromUndefinedOr(DeviceId)]));
+
 /** The entries of one outcome of a device (or of no known device), the newest first. */
-export const eventsOf = (db: DatabaseReader, input: Pick<DeviceEvent, "accountId" | "deviceId" | "outcome">) =>
+export const eventsOf = (db: DatabaseReader, { accountId, maybeDeviceId, outcome }: OutcomeOfDevice) =>
   db.query("deviceEvents").withIndex("by_account_device_and_outcome", (q) =>
-    q.eq("accountId", input.accountId).eq("deviceId", input.deviceId).eq("outcome", input.outcome)).order("desc");
+    q.eq("accountId", accountId).eq(...encodeDeviceRange(["deviceId", maybeDeviceId])).eq("outcome", outcome)).order("desc");
 
 /** Deletes the oldest entries of the same device and outcome beyond the limit. */
-async function trimEvents(db: DatabaseWriter, event: Pick<DeviceEvent, "accountId" | "deviceId" | "outcome">): Promise<void> {
-  const limit = MAX_EVENTS[event.outcome];
-  const newest = await eventsOf(db, event).take(limit + 200);
+async function trimEvents(db: DatabaseWriter, of: OutcomeOfDevice): Promise<void> {
+  const limit = MAX_EVENTS[of.outcome];
+  const newest = await eventsOf(db, of).take(limit + 200);
   for (const old of newest.slice(limit)) await db.delete(old._id);
 }
 
 /** Limits every outcome of a device that entries were moved to. */
-export async function trimEveryOutcome(db: DatabaseWriter, device: Pick<DeviceEvent, "accountId" | "deviceId">): Promise<void> {
-  for (const outcome of Object.keys(MAX_EVENTS) as ReadonlyArray<DeviceEvent["outcome"]>) await trimEvents(db, { ...device, outcome });
+export async function trimEveryOutcome(db: DatabaseWriter, device: { readonly accountId: Id<"accounts">; readonly deviceId: Id<"linkedDevices"> }): Promise<void> {
+  for (const outcome of Struct.keys(MAX_EVENTS)) await trimEvents(db, { accountId: device.accountId, maybeDeviceId: Option.some(device.deviceId), outcome });
 }
 
 /** The entry of a request in one account's history; a request another account approved has one in each. */
-export async function eventOfRequest(db: DatabaseReader, input: { readonly requestId: Id<"signInRequests">; readonly accountId: Id<"accounts"> }): Promise<DeviceEvent | null> {
+export async function entryOfRequest(db: DatabaseReader, input: { readonly requestId: Id<"signInRequests">; readonly accountId: Id<"accounts"> }): Promise<Option.Option<DeviceEvent>> {
   const events = await db.query("deviceEvents").withIndex("by_request", (q) => q.eq("requestId", input.requestId)).collect();
-  return events.find((event) => event.accountId === input.accountId) ?? null;
+  return Arr.findFirst(events, (event) => event.accountId === input.accountId);
 }
 
 /** A request that ended without being approved or refused expired, in every account's history it is in. */
 export async function expireRequestEvents(db: DatabaseWriter, requestId: Id<"signInRequests">): Promise<void> {
   for (const event of await db.query("deviceEvents").withIndex("by_request", (q) => q.eq("requestId", requestId)).collect()) {
-    if (event.outcome === "pending") await changeEvent(db, { event, change: { outcome: "expired" } });
+    if (event.outcome === "pending") await changeEvent(db, { ...event, outcome: "expired" });
   }
 }

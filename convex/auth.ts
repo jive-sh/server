@@ -1,5 +1,6 @@
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import { ConvexError, v } from "convex/values";
+import { Option } from "effect";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, type MutationCtx } from "./_generated/server";
@@ -10,8 +11,7 @@ import { usernameFor } from "./model/naming";
 import { isUsernameTaken, usernameOf } from "./model/usernames";
 import { recordEvent } from "./model/deviceEvents";
 import { insertDevice } from "./model/linkedDevices";
-import { addPasskeyPermission, insertAccountSession, resolveAndExtendSession, resolveSession } from "./model/sessions";
-import { approveSignInRequest } from "./model/signInRequests";
+import { insertAccountSession } from "./model/sessions";
 import { ensureAccountKey } from "./ssh";
 import { UPDATE_FOR_SESSIONS } from "./model/sessionAdmins";
 import { challengePurpose } from "./schema";
@@ -22,6 +22,7 @@ import {
   verifyAuthentication,
   verifyRegistration,
 } from "./model/webAuthn";
+import { addPasskeyPermission, approveSignInRequest, resolveAndExtendSession, resolveSession } from "./model/beforeOption";
 
 /**
  * Passkey registration and sign-in for people, relying party `jive.sh`. Each ceremony is two calls: options,
@@ -59,7 +60,7 @@ export const registrationOptions = action({
       purpose: "registration",
       registration: { webAuthnUserId, username },
     });
-    return { options: await run(creationOptions({ relyingParty: party, challenge, webAuthnUserId, username })) };
+    return { options: await run(creationOptions({ relyingParty: party, challenge, webAuthnUserId, username, excludeCredentialIds: [] })) };
   },
 });
 
@@ -102,7 +103,7 @@ export const signInOptions = action({
     const party = await relyingParty();
     const challenge = mintSecret("");
     await ctx.runMutation(internal.auth.storeChallenge, { challengeHash: await sha256Hex(challenge), purpose: "signIn" });
-    return { options: await run(authenticationOptions({ relyingParty: party, challenge })) };
+    return { options: await run(authenticationOptions({ relyingParty: party, challenge, allowCredentialIds: [] })) };
   },
 });
 
@@ -336,7 +337,7 @@ async function insertSession(ctx: MutationCtx, input: {
   const now = Date.now();
   await ctx.db.patch(passkeyId, { lastUsedAt: now });
   const deviceId = await insertDevice(ctx.db, { accountId, kind: "unknown", trusted: false, firstSeenAt: now, lastSignedInAt: now });
-  const { sessionId, expiresAt } = await insertAccountSession(ctx.db, { accountId, tokenHash, origin: "browser", deviceId, passkeyId });
+  const { sessionId, expiresAt } = await insertAccountSession(ctx.db, { accountId, tokenHash, origin: "browser", deviceId, maybePasskeyId: Option.some(passkeyId), maybeAddsPasskey: Option.none() });
   await recordEvent(ctx.db, { accountId, deviceId, at: now, event: "signIn", outcome: "signedIn", sessionId });
   if (input.signInRequestId !== undefined) {
     if (input.approvalLinkSecret === undefined) throw new ConvexError(UPDATE_FOR_SESSIONS);

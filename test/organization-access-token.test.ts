@@ -2,12 +2,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import { api } from "../convex/_generated/api";
 import { NOT_A_MEMBER } from "../convex/model/organizationMembership";
 import { organizationAccessAudience, ORGANIZATION_ACCESS_TOKEN_TYPE, signOrganizationAccessToken } from "../convex/model/organizationAccessToken";
 import { parseConnectionKey } from "../convex/model/sealing";
-import { NOT_SIGNED_IN } from "../convex/model/sessions";
+import { NOT_SIGNED_IN, SESSION_MS } from "../convex/model/sessions";
 import { fromBase64Url, sha256Hex } from "../convex/model/tokens";
 import { JIVE_TOKEN_ISSUER } from "../convex/model/es256Jwt";
 import { signWorkerToken } from "../convex/model/workerSigningKey";
@@ -205,8 +205,8 @@ describe("organization access tokens", () => {
     expect(await seenByOrganizationServer(live.token)).toEqual(expectedIdentity);
     const signingKey = JSON.parse(await convex(["run", "--component", "accountKeys", "accessTokenSigningKey:active", "{}"]));
     const expired = await Effect.runPromise(signOrganizationAccessToken({
-      signingKey, sealingKey: await Effect.runPromise(parseConnectionKey(TEST_CONNECTION_KEY)), organization: organizationName,
-      account: people.member.accountId, role: "member", now: Date.now() - 3_600_000, sessionExpiresAt: Date.now() + 60_000,
+      signingKey, sealingKey: await Effect.runPromise(parseConnectionKey(Option.some(TEST_CONNECTION_KEY))), organization: organizationName,
+      account: people.member.accountId, role: "member", now: Date.now() - 3_600_000, sessionExpiresAt: Date.now() + 60_000, maybeDevice: Option.none(),
     }));
     expect(headerOf(expired.token)).toEqual(headerOf(live.token));
     expect(expired.expiresAt).toBeLessThan(Date.now());
@@ -216,13 +216,13 @@ describe("organization access tokens", () => {
 
   test("where both keys are trusted, an access token and a worker token are each refused where the other is expected", async () => {
     // The production JWKS once jive-sh has a worker key: that key beside the access token key.
-    const sealingKey = await Effect.runPromise(parseConnectionKey(TEST_CONNECTION_KEY));
+    const sealingKey = await Effect.runPromise(parseConnectionKey(Option.some(TEST_CONNECTION_KEY)));
     const workerKey = await workerSigningFixture(organizationName, sealingKey);
     const served = await (await fetch(jwksUrl())).json() as { keys: ReadonlyArray<unknown> };
     const bothKeys = `data:text/plain;charset=utf-8;base64,${Buffer.from(JSON.stringify({ keys: [workerKey.publicKey, ...served.keys] })).toString("base64")}`;
     const worker = await Effect.runPromise(signWorkerToken({
-      activeKey: workerKey, sealingKey, organization: organizationName, account: people.owner.accountId,
-      device: "device", deviceName: "computer", purpose: "work", now: Date.now(),
+      maybeActiveKey: Option.some(workerKey), sealingKey, organization: organizationName, account: people.owner.accountId,
+      device: "device", deviceName: "computer", purpose: "work", now: Date.now(), sessionExpiresAt: Date.now() + SESSION_MS,
     }));
     organizationServer = await startOrganizationServer({ audience: organizationAccessAudience(organizationName), jwks: bothKeys });
     expect(await seenByOrganizationServer((await accessToken(people.member.sessionToken)).token)).toEqual({ identity: expect.objectContaining({ role: "member" }) });

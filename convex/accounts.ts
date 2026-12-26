@@ -2,8 +2,9 @@ import { ConvexError, v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { mutation, query } from "./_generated/server";
 import { accountPreferenceFields, accountPreferences } from "./model/accountPreferences";
-import { NOT_SIGNED_IN, resolveAndExtendSession, resolveSession } from "./model/sessions";
+import { NOT_SIGNED_IN } from "./model/sessions";
 import { setUsername as storeUsername, usernameOf } from "./model/usernames";
+import { resolveAndExtendSession, resolveSession } from "./model/beforeOption";
 
 /**
  * The signed-in person's account and passkeys, and when the presented session ends unless it is used before then
