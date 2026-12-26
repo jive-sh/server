@@ -5,9 +5,11 @@ import { internalAction, internalMutation, query, type QueryCtx } from "./_gener
 const conventions = [
   { prefix: "jive-abstract-", kind: "abstraction" },
   { prefix: "jive-connector-", kind: "connector" },
+  { prefix: "jive-resource-provider-", kind: "resource-provider" },
   { prefix: "jive-agentic-workflow-", kind: "workflow" },
 ] as const;
 
+export const packageKinds = conventions.map(({ kind }) => kind);
 export const packageKind = v.union(...conventions.map(({ kind }) => v.literal(kind)));
 const indexedPackage = v.object({
   name: v.string(),

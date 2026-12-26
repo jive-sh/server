@@ -4,7 +4,7 @@ import { api, components, internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
 import { CALLBACK_PATH, callbackParameters } from "./model/connectorOAuth";
 import { relyingParty } from "./model/ceremony";
-import { packageKindNamed } from "./packageIndex";
+import { packageKindNamed, packageKinds } from "./packageIndex";
 
 /**
  * `POST /sign-in-requests` on the deployment's site URL: how `jive-daemon` opens a sign-in request for its machine
@@ -139,7 +139,8 @@ http.route({
     const kind = values[0] === undefined ? undefined : packageKindNamed(values[0]);
     const headers = { "access-control-allow-origin": "*" };
     if (values.length > 1 || (values.length === 1 && kind === undefined)) {
-      return Response.json({ error: "kind must be abstraction, connector, or workflow." }, { status: 400, headers });
+      const allowed = [...packageKinds.slice(0, -1), "or " + packageKinds[packageKinds.length - 1]].join(", ");
+      return Response.json({ error: "kind must be " + allowed + "." }, { status: 400, headers });
     }
     const packages = await ctx.runQuery(api.packageIndex.list, kind === undefined ? {} : { kind });
     return Response.json(packages, { headers });

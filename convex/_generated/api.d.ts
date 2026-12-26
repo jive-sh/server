@@ -1158,10 +1158,10 @@ export declare const api: {
     list: FunctionReference<
       "query",
       "public",
-      { kind?: "abstraction" | "connector" | "workflow" },
+      { kind?: "abstraction" | "connector" | "resource-provider" | "workflow" },
       Array<{
         firstSeenAt: number;
-        kind: "abstraction" | "connector" | "workflow";
+        kind: "abstraction" | "connector" | "resource-provider" | "workflow";
         name: string;
         npmUrl: string;
       }>

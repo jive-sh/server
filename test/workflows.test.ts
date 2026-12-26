@@ -18,7 +18,7 @@ async function fixture() {
     refresh: () => t.action(internal.packageIndex.refresh, {}),
     entries: () => t.run(({ db }) => db.query("publicPackageNames").withIndex("by_name").collect()),
     workflows: () => t.query(api.workflows.list, { sessionToken: token }),
-    list: (kind: "abstraction" | "connector" | "workflow") => t.query(api.packageIndex.list, { kind }),
+    list: (kind: "abstraction" | "connector" | "resource-provider" | "workflow") => t.query(api.packageIndex.list, { kind }),
   };
 }
 
@@ -52,12 +52,13 @@ test("each minute adds new names from every convention and preserves existing na
     "jive-abstract-library": "abstraction",
     "jive-abstract-connector-dns": "abstraction",
     "jive-connector-dns-x": "connector",
+    "jive-resource-provider-observability": "resource-provider",
     "jive-agentic-workflow-alpha": "workflow",
     "jive-agentic-workflow-zeta": "workflow",
   } as const;
   const names = [
-    ...Object.keys(kinds), "@jive-team/agentic-workflow-hidden", "jive-agentic-workflow-", "unrelated-package",
-    "example-tool-x", "jive-chat-x", "jive-abstract", "jive-connector",
+    ...Object.keys(kinds), "@jive-team/agentic-workflow-hidden", "jive-agentic-workflow-", "jive-resource-provider-",
+    "unrelated-package", "example-tool-x", "jive-chat-x", "jive-abstract", "jive-connector", "jive-resource-provider",
   ];
   const npm = fakeNpm(names, "jive-agentic-workflow-alpha");
   try {
@@ -72,7 +73,7 @@ test("each minute adds new names from every convention and preserves existing na
     );
     expect(npm.starts).toContain("jive-agentic-workflow-alpha");
     expect(new Set(npm.starts.filter((start) => start.endsWith("-")))).toEqual(new Set([
-      "jive-abstract-", "jive-agentic-workflow-", "jive-connector-",
+      "jive-abstract-", "jive-agentic-workflow-", "jive-connector-", "jive-resource-provider-",
     ]));
 
     const requests = npm.requests.length;
@@ -81,6 +82,7 @@ test("each minute adds new names from every convention and preserves existing na
     expect((await list("workflow")).map(({ name, npmUrl }) => ({ name, npmUrl }))).toEqual(await workflows());
     expect((await list("abstraction")).map(({ name }) => name)).toEqual(["jive-abstract-connector-dns", "jive-abstract-library"]);
     expect((await list("connector")).map(({ name }) => name)).toEqual(["jive-connector-dns-x"]);
+    expect((await list("resource-provider")).map(({ name }) => name)).toEqual(["jive-resource-provider-observability"]);
     expect(npm.requests).toHaveLength(requests);
 
     const newName = "jive-agentic-workflow-next";

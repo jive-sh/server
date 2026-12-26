@@ -843,7 +843,7 @@ export type DataModel = {
   publicPackageNames: {
     document: {
       firstSeenAt: number;
-      kind: "abstraction" | "connector" | "workflow";
+      kind: "abstraction" | "connector" | "resource-provider" | "workflow";
       name: string;
       workflowMetadata?: {
         sampledAt: number;

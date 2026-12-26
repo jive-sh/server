@@ -73,7 +73,7 @@ its account and passkey.
 | `accounts:preferences` | query | Read the signed-in account's chosen appearance, theme, and tab style. Fields are absent until chosen |
 | `accounts:setPreferences` | mutation | Update the supplied appearance, theme, or tabStyle fields and return the current preferences. Omitted fields keep their previous values |
 | `packageIndex:list` | public query | List indexed npm packages with optional `kind`. Returns `{ name, kind, firstSeenAt, npmUrl }[]` in name order |
-| `GET <site>/package-index` | public HTTP | The same JSON array. Optionally pass `?kind=abstraction`, `?kind=connector`, or `?kind=workflow` |
+| `GET <site>/package-index` | public HTTP | The same JSON array. Optionally pass `?kind=abstraction`, `?kind=connector`, `?kind=resource-provider`, or `?kind=workflow` |
 | `workflows:list` | query | Compatibility read for older apps, returning workflow names and npm links |
 | `sessions:signOut` | mutation | Signs out the device that presents it: every session it holds |
 | `signInRequests:open`, `:describe`, `:claim`, `:addCaller` | action, query, action, action | Sign a program in (below) |

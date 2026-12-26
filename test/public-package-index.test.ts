@@ -16,6 +16,7 @@ const published = [
   { name: "jive-abstract-sample", kind: "abstraction", firstSeenAt: 1796178841000 },
   { name: "jive-agentic-workflow-sample", kind: "workflow", firstSeenAt: 1796178842000 },
   { name: "jive-connector-sample", kind: "connector", firstSeenAt: 1796178843000 },
+  { name: "jive-resource-provider-observability", kind: "resource-provider", firstSeenAt: 1796178844000 },
 ] as const;
 const packages = published.map((entry) => ({ ...entry, npmUrl: "https://www.npmjs.com/package/" + entry.name }));
 
@@ -46,7 +47,12 @@ test("an anonymous HTTP GET returns exactly the same JSON array and accepts the 
   const filtered = await t.fetch("/package-index?kind=workflow");
   expect(filtered.status).toBe(200);
   expect(await filtered.json()).toEqual(await t.query(api.packageIndex.list, { kind: "workflow" }));
-  expect((await t.fetch("/package-index?kind=unknown")).status).toBe(400);
+  const providers = await t.fetch("/package-index?kind=resource-provider");
+  expect(providers.status).toBe(200);
+  expect(await providers.json()).toEqual(await t.query(api.packageIndex.list, { kind: "resource-provider" }));
+  const invalid = await t.fetch("/package-index?kind=unknown");
+  expect(invalid.status).toBe(400);
+  expect(await invalid.json()).toEqual({ error: "kind must be abstraction, connector, resource-provider, or workflow." });
   expect((await t.fetch("/package-index?kind=workflow&kind=connector")).status).toBe(400);
 });
 
