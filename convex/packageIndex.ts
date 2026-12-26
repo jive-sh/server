@@ -126,17 +126,35 @@ export const insertNewNames = internalMutation({
   },
 });
 
+/** Removes every indexed name not in `listed`, the names one complete walk of npm found, and answers the names it removed. */
+export const removeNamesNoLongerListed = internalMutation({
+  args: { listed: v.array(v.string()) },
+  returns: v.array(v.string()),
+  handler: async (ctx, { listed }) => {
+    const stillListed = new Set(listed);
+    const gone = (await ctx.db.query("publicPackageNames").withIndex("by_name").collect()).filter(({ name }) => !stillListed.has(name));
+    for (const row of gone) await ctx.db.delete(row._id);
+    return gone.map(({ name }) => name);
+  },
+});
+
 export const refresh = internalAction({
   args: {},
   returns: v.number(),
   handler: async (ctx): Promise<number> => {
     const firstSeenAt = Date.now();
     let added = 0;
+    const listed: Array<string> = [];
     for (const { prefix } of conventions) {
       for await (const names of namesInRange(prefix)) {
+        listed.push(...names);
         added += await ctx.runMutation(internal.packageIndex.insertNewNames, { names, firstSeenAt });
       }
     }
+    // npm's _all_docs stops listing a package once it is unpublished. A walk that failed part way threw above, so this
+    // runs only after every range was read to its end.
+    const removed = await ctx.runMutation(internal.packageIndex.removeNamesNoLongerListed, { listed });
+    if (removed.length > 0) console.log(`Removed from the package index because npm no longer lists them: ${removed.join(", ")}`);
     return added;
   },
 });

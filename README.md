@@ -94,8 +94,9 @@ choices as `APPEARANCE_CHOICES`, `LOOK_NAMES`, and `TAB_STYLES`. Clients supply 
 preferences the account has yet to choose.
 
 The package index looks up unscoped public npm names every minute through the replication API's ordered
-`_all_docs` ranges. Each new name is stored with its kind and first-seen time. Subsequent scans leave existing
-entries intact. Community Workflows calls the public index with kind `workflow`. See the [Package index API](https://docs.jive.sh/packages/index-api/).
+`_all_docs` ranges. Each new name is stored with its kind and first-seen time. A later scan keeps each name it finds
+again, with its first-seen time, and removes each name npm no longer lists, such as an unpublished package; a scan that
+fails part way removes nothing. Community Workflows calls the public index with kind `workflow`. See the [Package index API](https://docs.jive.sh/packages/index-api/).
 
 **Changing which passkeys open an account takes a passkey it already has** (`convex/keychain.ts`). A session alone changes
 none: each change takes an assertion by one of the account's own passkeys over a challenge issued to that session for that

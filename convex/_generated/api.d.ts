@@ -2484,6 +2484,12 @@ export declare const internal: {
       number
     >;
     refresh: FunctionReference<"action", "internal", {}, number>;
+    removeNamesNoLongerListed: FunctionReference<
+      "mutation",
+      "internal",
+      { listed: Array<string> },
+      Array<string>
+    >;
   };
   pipelineSessions: {
     deleteSession: FunctionReference<

@@ -49,7 +49,7 @@ function fakeNpm(names: string[], unpublished: ReadonlyArray<string> = []) {
   return { starts, requests: get.mock.calls, restore: answerRequests(get) };
 }
 
-test("each minute adds new names from every convention and preserves existing names and first-seen times", async () => {
+test("each minute adds new names from every convention, keeps the first-seen times of names npm still lists, and removes the rest", async () => {
   const firstMinute = Date.parse("2026-12-02T00:01:00Z");
   const secondMinute = firstMinute + 60_000;
   setSystemTime(firstMinute);
@@ -106,7 +106,8 @@ test("each minute adds new names from every convention and preserves existing na
     expect(await refresh()).toBe(0);
     const second = await entries();
     expect(Option.getOrThrow(Arr.findFirst(second, ({ name }) => name === newName))).toMatchObject({ kind: "workflow", firstSeenAt: secondMinute });
-    expect(second.filter(({ name }) => name !== newName)).toEqual(first);
+    expect(second.filter(({ name }) => name !== newName)).toEqual(first.filter(({ name }) => name !== "jive-abstract-library"));
+    expect((await list("abstraction")).map(({ name }) => name)).toEqual(["jive-abstract-connector-dns"]);
   } finally {
     npm.restore();
     setSystemTime();

@@ -67,6 +67,14 @@ test("npm's names are indexed only from pages in their range and order, each nam
   expect(await insert()).toBe(1);
   expect(await insert()).toBe(0);
   expect((await t.query(api.packageIndex.list, {})).map(({ name }) => name)).toEqual(["jive-connector-a", "jive-connector-b", "jive-connector-c"]);
+  // npm lists no connectors, then fails on the last range walked: a walk that didn't finish removes nothing.
+  answerWith(({ searchParams }) =>
+    printedText(Option.getOrThrow(Option.fromNullOr(searchParams.get("startkey")))).startsWith("jive-agentic-workflow-")
+      ? new Response("unavailable", { status: 503 })
+      : Response.json({ rows: [] }),
+  );
+  await expect(t.action(internal.packageIndex.refresh, {})).rejects.toThrow("returned HTTP 503");
+  expect((await t.query(api.packageIndex.list, {})).map(({ name }) => name)).toEqual(["jive-connector-a", "jive-connector-b", "jive-connector-c"]);
 });
 
 test("a workflow's metadata is replaced only by a newer reading", async () => {
