@@ -2,49 +2,55 @@ import { Option, Schema } from "effect";
 import { version } from "convex";
 import { v, type Infer } from "convex/values";
 import { internal } from "./_generated/api";
-import { internalAction, internalMutation, internalQuery } from "./_generated/server";
-import { mintableDeployment, mintDeployKey } from "./model/convexServers";
+import type { Doc, Id } from "./_generated/dataModel";
+import { internalAction, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
+import { managedServerOf, mintableDeployment, mintDeployKey, type ManagedConvexServer } from "./model/convexServers";
 import { bootstrapCompute, invokeOrganizationBootstrap } from "./model/invokeOrganizationBootstrap";
 import { organizationBootstrapOutcome } from "./model/organizationBootstrap";
 
 type Outcome = Infer<typeof organizationBootstrapOutcome>;
 const organization = { organizationId: v.id("organizations") };
 
+/** The organization's template bootstrap; none for one that was made without. */
+const bootstrapOf = (row: Doc<"organizations">) => Option.fromUndefinedOr(row.templateBootstrap);
+
+/** The organization's managed server while no repository deploys to it. */
+const unboundServerOf = (row: Doc<"organizations">): Option.Option<ManagedConvexServer> =>
+  Option.filter(managedServerOf(Option.fromUndefinedOr(row.convexServer)), (server) => Option.isNone(Option.fromUndefinedOr(server.codeRepositoryId)));
+
 export const claim = internalMutation({
   args: organization,
   returns: v.union(v.null(), v.object({ name: v.string(), url: v.string(), team: v.number() })),
   handler: async (ctx, { organizationId }) => {
-    const row = await ctx.db.get(organizationId);
-    if (row?.templateBootstrap?.status !== "queued") return null;
-    const server = row.convexServer;
-    if (server?.hosting !== "managed" || server.url !== row.templateBootstrap.url || server.codeRepositoryId !== undefined) {
+    const maybeRow = Option.fromNullOr(await ctx.db.get(organizationId));
+    const maybeQueued = Option.flatMap(Option.flatMap(maybeRow, bootstrapOf), (bootstrap) => (bootstrap.status === "queued" ? Option.some(bootstrap) : Option.none()));
+    if (Option.isNone(maybeRow) || Option.isNone(maybeQueued)) return;
+    const maybeServer = Option.filter(unboundServerOf(maybeRow.value), ({ url }) => url === maybeQueued.value.url);
+    if (Option.isNone(maybeServer)) {
       await ctx.db.patch(organizationId, { templateBootstrap: { status: "refused", reason: "targetChanged" } });
-      return null;
+      return;
     }
-    await ctx.db.patch(organizationId, { templateBootstrap: { status: "claimed", url: server.url, claimedAt: Date.now() } });
-    return { name: row.name, url: server.url, team: server.team };
+    const { url, team } = maybeServer.value;
+    await ctx.db.patch(organizationId, { templateBootstrap: { status: "claimed", url, claimedAt: Date.now() } });
+    return { name: maybeRow.value.name, url, team };
   },
 });
+
+const isClaimed = (row: Doc<"organizations">): boolean => Option.exists(bootstrapOf(row), ({ status }) => status === "claimed");
 
 export const targetMatches = internalQuery({
   args: { ...organization, url: v.string(), team: v.number() },
   returns: v.boolean(),
-  handler: async (ctx, { organizationId, url, team }) => {
-    const row = await ctx.db.get(organizationId);
-    const server = row?.convexServer;
-    return row?.templateBootstrap?.status === "claimed" && server?.hosting === "managed" &&
-      server.url === url && server.team === team && server.codeRepositoryId === undefined;
-  },
+  handler: async (ctx, { organizationId, url, team }) =>
+    Option.exists(Option.fromNullOr(await ctx.db.get(organizationId)), (row) =>
+      isClaimed(row) && Option.exists(unboundServerOf(row), (server) => server.url === url && server.team === team)),
 });
 
 export const record = internalMutation({
   args: { ...organization, outcome: organizationBootstrapOutcome },
   returns: v.null(),
   handler: async (ctx, { organizationId, outcome }) => {
-    if ((await ctx.db.get(organizationId))?.templateBootstrap?.status === "claimed") {
-      await ctx.db.patch(organizationId, { templateBootstrap: outcome });
-    }
-    return null;
+    if (Option.exists(Option.fromNullOr(await ctx.db.get(organizationId)), isClaimed)) await ctx.db.patch(organizationId, { templateBootstrap: outcome });
   },
 });
 
@@ -65,48 +71,53 @@ async function targetIsEmpty(url: string, deployKey: string): Promise<boolean> {
   return configuration.moduleHashes.length === 0;
 }
 
+interface Target {
+  readonly organizationId: Id<"organizations">;
+  readonly name: string;
+  readonly url: string;
+  readonly team: number;
+}
+
+/** A deploy key for the claimed server, once it is verified and empty, or the outcome that ends the bootstrap. */
+async function deployKeyFor(target: Target): Promise<{ readonly status: "minted"; readonly deployKey: string } | { readonly status: "ended"; readonly outcome: Outcome }> {
+  const refused = (reason: "targetChanged" | "targetNotEmpty" | "targetVerificationFailed") => ({ status: "ended" as const, outcome: { status: "refused" as const, reason } });
+  try {
+    const verified = await mintableDeployment({ organizationName: target.name, server: { hosting: "managed", team: target.team, url: target.url } });
+    if (verified.status !== "mintable") return refused("targetChanged");
+    const deployKey = await mintDeployKey({
+      deployment: verified.deployment,
+      keyName: `organization-bootstrap-${target.organizationId}`,
+      mayManageEnvironment: true,
+    });
+    return await targetIsEmpty(target.url, deployKey) ? { status: "minted", deployKey } : refused("targetNotEmpty");
+  } catch {
+    return refused("targetVerificationFailed");
+  }
+}
+
+async function bootstrap(ctx: ActionCtx, target: Target): Promise<Outcome> {
+  const maybeCompute = bootstrapCompute();
+  if (Option.isNone(maybeCompute)) return { status: "blocked", reason: "computeConfiguration" };
+  const minted = await deployKeyFor(target);
+  if (minted.status === "ended") return minted.outcome;
+  const { organizationId, name, url, team } = target;
+  if (!await ctx.runQuery(internal.organizationBootstraps.targetMatches, { organizationId, url, team })) return { status: "refused", reason: "targetChanged" };
+  try {
+    const result = await invokeOrganizationBootstrap(ctx, { organizationId, organizationName: name, deploymentUrl: url, deployKey: minted.deployKey, compute: maybeCompute.value });
+    return result.status === "ready" ? { status: "submitted", workerId: result.resource.id } : { status: "refused", reason: "workerRefused" };
+  } catch {
+    return { status: "unknown", reason: "workerResponseUnknown" };
+  }
+}
+
 export const run = internalAction({
   args: organization,
   returns: v.null(),
   handler: async (ctx, { organizationId }) => {
     // Convex commits the claim before any external write. An interrupted or ambiguous attempt never reopens it.
-    const target = await ctx.runMutation(internal.organizationBootstraps.claim, { organizationId });
-    if (target === null) return null;
-    const finish = (outcome: Outcome) => ctx.runMutation(internal.organizationBootstraps.record, { organizationId, outcome });
-    const maybeCompute = bootstrapCompute();
-    if (Option.isNone(maybeCompute)) return await finish({ status: "blocked", reason: "computeConfiguration" });
-
-    let deployKey;
-    try {
-      const verified = await mintableDeployment({
-        organizationName: target.name,
-        server: { hosting: "managed", team: target.team, url: target.url },
-      });
-      if (verified.status !== "mintable") return await finish({ status: "refused", reason: "targetChanged" });
-      deployKey = await mintDeployKey({
-        deployment: verified.deployment,
-        keyName: `organization-bootstrap-${organizationId}`,
-        mayManageEnvironment: true,
-      });
-      if (!await targetIsEmpty(target.url, deployKey)) return await finish({ status: "refused", reason: "targetNotEmpty" });
-    } catch {
-      return await finish({ status: "refused", reason: "targetVerificationFailed" });
-    }
-
-    if (!await ctx.runQuery(internal.organizationBootstraps.targetMatches, { organizationId, url: target.url, team: target.team })) {
-      return await finish({ status: "refused", reason: "targetChanged" });
-    }
-
-    let result;
-    try {
-      result = await invokeOrganizationBootstrap(ctx, {
-        organizationId, organizationName: target.name, deploymentUrl: target.url, deployKey, compute: maybeCompute.value,
-      });
-    } catch {
-      return await finish({ status: "unknown", reason: "workerResponseUnknown" });
-    }
-    return await finish(result.status === "ready"
-      ? { status: "submitted", workerId: result.resource.id }
-      : { status: "refused", reason: "workerRefused" });
+    const maybeClaimed = Option.fromNullOr(await ctx.runMutation(internal.organizationBootstraps.claim, { organizationId }));
+    if (Option.isNone(maybeClaimed)) return;
+    const outcome = await bootstrap(ctx, { organizationId, ...maybeClaimed.value });
+    await ctx.runMutation(internal.organizationBootstraps.record, { organizationId, outcome });
   },
 });

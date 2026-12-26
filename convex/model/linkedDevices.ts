@@ -3,6 +3,7 @@ import type { WithoutSystemFields } from "convex/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
 import { trimEveryOutcome } from "./deviceEvents";
+import { documentOf } from "./documents";
 import { optionalField } from "./optionalField";
 import { SESSION_MS, isRevoked } from "./sessions";
 
@@ -30,6 +31,16 @@ export const isRecognisable = (device: Device): boolean =>
 export const isUnnamedComputer = (device: Device): boolean => device.kind === "computer" && !isRecognisable(device);
 
 export const isSessionAdmin = (device: Device): boolean => Option.contains(Option.fromUndefinedOr(device.sessionAdmin), true);
+
+/** The computer a session is on, by the machine key it proved; none for another kind of device, another account's, and one signed out since. */
+export async function linkedComputerOf(db: DatabaseReader, session: Doc<"sessions">): Promise<Option.Option<{ readonly id: Id<"linkedDevices">; readonly name: string; readonly publicKey: string }>> {
+  const maybeComputer = Option.filter(await documentOf(db, Option.fromUndefinedOr(session.deviceId)), (device) =>
+    device.kind === "computer" && device.accountId === session.accountId && !signedOutSince(device, session.createdAt));
+  return Option.flatMap(maybeComputer, (computer) => Option.map(
+    Option.filter(Option.fromUndefinedOr(computer.publicKey), (publicKey) => publicKey !== ""),
+    (publicKey) => ({ id: computer._id, name: Option.getOrElse(shownNameOf(computer), () => "Computer"), publicKey }),
+  ));
+}
 
 /** The name the person gave it, or the one it reported; none when neither is known. */
 export const shownNameOf = (device: Device): Option.Option<string> =>

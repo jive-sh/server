@@ -1,8 +1,8 @@
 import { Option } from "effect";
 import type { Id } from "../_generated/dataModel";
 import type { DatabaseReader } from "../_generated/server";
-import { documentOf } from "./documents";
-import { shownNameOf, signedOutSince } from "./linkedDevices";
+import { managedServerOf } from "./convexServers";
+import { linkedComputerOf } from "./linkedDevices";
 import { isOwnerOf, organizationNamed } from "./organizationMembership";
 import { OPEN_SIGNATURE_WINDOW_MS, verifyMachineSignature } from "./machineKeys";
 import { liveSession } from "./sessions";
@@ -31,23 +31,21 @@ export async function grantableWorkerAuthority(db: DatabaseReader, input: {
   const maybeSession = await liveSession(db, input.sessionToken);
   if (Option.isNone(maybeSession)) return Option.none();
   const session = maybeSession.value;
-  const maybeDevice = await documentOf(db, Option.fromUndefinedOr(session.deviceId));
-  if (Option.isNone(maybeDevice)) return Option.none();
-  const device = maybeDevice.value;
-  const maybePublicKey = Option.fromUndefinedOr(device.publicKey);
-  if (device.kind !== "computer" || device.accountId !== session.accountId || Option.isNone(maybePublicKey) || signedOutSince(device, session.createdAt)) return Option.none();
+  const maybeComputer = await linkedComputerOf(db, session);
+  if (Option.isNone(maybeComputer)) return Option.none();
+  const computer = maybeComputer.value;
   const maybeOrganization = await organizationNamed(db, input.organization);
   if (Option.isNone(maybeOrganization)) return Option.none();
   const organization = maybeOrganization.value;
-  const maybeServer = Option.filter(Option.fromUndefinedOr(organization.convexServer), ({ hosting }) => hosting === "managed");
+  const maybeServer = managedServerOf(Option.fromUndefinedOr(organization.convexServer));
   if (Option.isNone(maybeServer)) return Option.none();
   const deployment = maybeServer.value.url;
   if (!/^https:\/\/[a-z0-9-]+\.convex\.cloud$/.test(deployment)) return Option.none();
   if (!await isOwnerOf(db, organization._id, session.accountId)) return Option.none();
   const message = workerRequestMessage({ ...input, sessionHash: session.tokenHash });
-  if (!await verifyMachineSignature({ publicKey: maybePublicKey.value, message, signature: input.signature })) return Option.none();
+  if (!await verifyMachineSignature({ publicKey: computer.publicKey, message, signature: input.signature })) return Option.none();
   return Option.some({
-    organizationId: organization._id, deployment, account: session.accountId, device: device._id,
-    deviceName: Option.getOrElse(shownNameOf(device), () => "Computer"), sessionExpiresAt: session.expiresAt,
+    organizationId: organization._id, deployment, account: session.accountId, device: computer.id,
+    deviceName: computer.name, sessionExpiresAt: session.expiresAt,
   });
 }

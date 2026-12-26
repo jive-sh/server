@@ -32,6 +32,9 @@ export interface Registration {
   readonly convexServerRepositoryId: string;
 }
 
+/** Whether a deploy registers the organization of that name, so no person may make or rebind one. */
+export const isRegisteredName = (name: string): boolean => REGISTRATIONS.some(({ organizationName }) => organizationName === name);
+
 export const REGISTRATIONS: ReadonlyArray<Registration> = [
   {
     organizationName: "open-empires",

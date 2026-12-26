@@ -1,39 +1,52 @@
 import { ConvexError, v, type Infer } from "convex/values";
-import { Effect, Option } from "effect";
-import { makeFunctionReference } from "convex/server";
+import { Array as Arr, Effect, Option, Result, Schema, Struct, pipe } from "effect";
 import { api, components, internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import type { Doc } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type DatabaseReader } from "./_generated/server";
-import { CONVEX_DEPLOYMENT_IMPLEMENTATION, convexServer, convexServerChoice, ORGANIZATION_NAME, publicConvexServer, publicConvexServerOf, type ConvexServer } from "./model/convexServers";
+import { awaitsTemplate } from "./organizationCreations";
+import { snapshotOf } from "./organizationSnapshots";
+import { CONVEX_DEPLOYMENT_IMPLEMENTATION, convexServer, convexServerChoice, managedServerOf, ORGANIZATION_NAME, publicConvexServer, publicConvexServerOf, type ConvexServer } from "./model/convexServers";
 import { currentMonthUsage, readCurrentMonthUsage, usageReader } from "./model/convexDeploymentUsage";
+import { deployTargetOf } from "./model/deployTarget";
+import { documentOf } from "./model/documents";
+import { linkedComputerOf } from "./model/linkedDevices";
+import { memberOf } from "./model/memberOrganization";
+import { optionalField } from "./model/optionalField";
 import { billingOf, measuredBilling } from "./model/organizationBilling";
 import { organizationConnector, organizationConnectorGroups, readConnectorGroups, readConnectors, readWorkflowConnections, readWorkflowResourceConnections } from "./model/organizationConnectors";
-import { utcMonth } from "./model/organizationSnapshot";
+import { isTargetOf, utcMonth } from "./model/organizationSnapshot";
 import { organizationWorkflows, readWorkflows } from "./model/organizationWorkflows";
-import { maySeedAdopt, NOT_THE_OWNER, organizationsOwnedBy } from "./model/organizationOwner";
+import { maySeedAdopt, NOT_THE_OWNER, organizationsOwnedBy, signedInAccount } from "./model/organizationOwner";
+import { organizationOfGithubOwner } from "./model/pipelineSessions";
 import { platformAdmins } from "./model/platformRole";
-import { REGISTRATIONS } from "./model/registrations";
-import { NOT_SIGNED_IN } from "./model/sessions";
-import { initializeOwnerMembership, NOT_A_MEMBER, organizationsForMember } from "./model/organizationMembership";
-import { workflowCatalog as workflowCatalogAnswer } from "./model/workflowCatalog";
-import { ORGANIZATION_REQUIRED_RESOURCES, SERVER_DEPLOYING_RESOURCES, verifiedRepository, verifyRequiredRepository } from "./model/requiredResources";
-import { accountOfSession, deployTargetOf, managedRefusalFor, memberOf, membershipOf, parseConnectionKey, requiredResourceNamed, resolveSession, sameSnapshotTarget, signOrganizationAccessToken, signWorkerToken, workerGrantAuthority } from "./model/beforeOption";
+import { isPlatformAdmin, refusalOfManagedCreation, reservationOf } from "./model/billing";
+import { isRegisteredName } from "./model/registrations";
+import { liveSession, notSignedIn } from "./model/sessions";
+import { initializeOwnerMembership, isOwnerOf, membershipIn, NOT_A_MEMBER, organizationNamed, organizationsForMember } from "./model/organizationMembership";
+import { grantableWorkerAuthority } from "./model/workerGrants";
+import { deploymentKey } from "./model/sealing";
+import { decodeActiveKey, signWorkerToken } from "./model/workerSigningKey";
+import { signOrganizationAccessToken } from "./model/organizationAccessToken";
+import { workflowCatalog as workflowCatalogAnswer, type PublishedWorkflowMetadata, type WorkflowResourceBinding } from "./model/workflowCatalog";
+import { ORGANIZATION_REQUIRED_RESOURCES, requiredResourceWithName, SERVER_DEPLOYING_RESOURCES, verifiedRepository, verifyRequiredRepository } from "./model/requiredResources";
 
 const workerGrantArgs = {
   organization: v.literal("jive-sh"), purpose: v.union(v.literal("work"), v.literal("intake")),
   sessionToken: v.string(), signedAt: v.number(), signature: v.string(),
 };
-type GrantAuthority = Awaited<ReturnType<typeof workerGrantAuthority>>;
-const checkWorkerGrant = makeFunctionReference<"query", { organization: "jive-sh"; purpose: "work" | "intake"; sessionToken: string; signedAt: number; signature: string }, GrantAuthority>("organizations:workerAuthority");
+const workerGrant = v.object({
+  account: v.id("accounts"), deployment: v.string(), device: v.id("linkedDevices"), deviceName: v.string(),
+  organizationId: v.id("organizations"), sessionExpiresAt: v.number(),
+});
 
 export const workerAuthority = internalQuery({
   args: workerGrantArgs,
-  returns: v.union(v.null(), v.object({
-    account: v.id("accounts"), deployment: v.string(), device: v.id("linkedDevices"), deviceName: v.string(),
-    organizationId: v.id("organizations"), sessionExpiresAt: v.number(),
-  })),
-  handler: (ctx, input) => workerGrantAuthority(ctx.db, input),
+  returns: v.union(v.null(), workerGrant),
+  handler: async (ctx, input) => Option.match(await grantableWorkerAuthority(ctx.db, input), { onNone: () => {}, onSome: (authority) => authority }),
 });
+
+/** Answers the organization's worker signing key, or null while none is stored. */
+const activeWorkerKey = components.accountKeys.workerSigningKeys.active;
 
 export const workerPublicKeys = internalQuery({
   args: {},
@@ -42,72 +55,80 @@ export const workerPublicKeys = internalQuery({
     use: v.literal("sig"), x: v.string(), y: v.string(),
   })),
   handler: async (ctx) => {
-    const organization = await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "jive-sh")).unique();
-    if (organization?.convexServer?.hosting !== "managed") return [];
-    const key = await ctx.runQuery(components.accountKeys.workerSigningKeys.active, { organizationId: organization._id });
-    return key === null || key.organization !== organization.name ? [] : [key.publicKey];
+    const maybeOrganization = Option.filter(await organizationNamed(ctx.db, "jive-sh"), (organization) => Option.isSome(managedServerOf(Option.fromUndefinedOr(organization.convexServer))));
+    if (Option.isNone(maybeOrganization)) return [];
+    const { _id, name } = maybeOrganization.value;
+    const maybeKey = Option.filter(decodeActiveKey(await ctx.runQuery(activeWorkerKey, { organizationId: _id })), ({ organization }) => organization === name);
+    return Option.toArray(Option.map(maybeKey, ({ publicKey }) => publicKey));
   },
 });
+
+/** Whether a key read again after signing is the one that signed: a new one meanwhile refuses. */
+const isSameKey = (maybeLatest: Option.Option<{ readonly keyId: string; readonly sealed: string }>, used: { readonly keyId: string; readonly sealed: string }): boolean =>
+  Option.exists(maybeLatest, ({ keyId, sealed }) => keyId === used.keyId && sealed === used.sealed);
 
 export const workerToken = action({
   args: workerGrantArgs,
   returns: v.object({ deployment: v.string(), token: v.string(), expiresAt: v.number() }),
   handler: async (ctx, input): Promise<{ deployment: string; token: string; expiresAt: number }> => {
     const refused = () => new ConvexError("Worker grant is unavailable.");
-    const authority = await ctx.runQuery(checkWorkerGrant, input);
-    if (authority === null) throw refused();
-    const keyRef = components.accountKeys.workerSigningKeys.active;
-    const keyArgs = { organizationId: authority.organizationId };
-    const activeKey = await ctx.runQuery(keyRef, keyArgs);
-    if (activeKey === null) throw refused();
-    const result = await Effect.runPromise(Effect.result(Effect.gen(function* () {
-      const sealingKey = yield* parseConnectionKey(process.env.CONNECTION_KEY);
-      return yield* signWorkerToken({ ...authority, activeKey, sealingKey, organization: input.organization, purpose: input.purpose, now: Date.now() });
+    const readAuthority = async (): Promise<Infer<typeof workerGrant>> =>
+      Option.getOrThrowWith(Option.fromNullOr(await ctx.runQuery(internal.organizations.workerAuthority, input)), refused);
+    const authority = await readAuthority();
+    const activeKey = Option.getOrThrowWith(decodeActiveKey(await ctx.runQuery(activeWorkerKey, { organizationId: authority.organizationId })), refused);
+    const signed = await Effect.runPromise(Effect.result(Effect.gen(function* () {
+      const sealingKey = yield* deploymentKey();
+      return yield* signWorkerToken({ ...authority, maybeActiveKey: Option.some(activeKey), sealingKey, organization: input.organization, purpose: input.purpose, now: Date.now() });
     })));
-    if (result._tag === "Failure") throw refused();
-    const latest = await ctx.runQuery(checkWorkerGrant, input);
-    const latestKey = await ctx.runQuery(keyRef, keyArgs);
-    if (latest === null || latest.account !== authority.account || latest.device !== authority.device
+    if (Result.isFailure(signed)) throw refused();
+    const latest = await readAuthority();
+    const maybeLatestKey = decodeActiveKey(await ctx.runQuery(activeWorkerKey, { organizationId: authority.organizationId }));
+    if (latest.account !== authority.account || latest.device !== authority.device
       || latest.organizationId !== authority.organizationId || latest.deployment !== authority.deployment
-      || result.success.expiresAt > latest.sessionExpiresAt
-      || latestKey?.keyId !== activeKey.keyId || latestKey.sealed !== activeKey.sealed) throw refused();
-    return { deployment: authority.deployment, ...result.success };
+      || signed.success.expiresAt > latest.sessionExpiresAt || !isSameKey(maybeLatestKey, activeKey)) throw refused();
+    return { deployment: authority.deployment, ...signed.success };
   },
 });
 
 const accessTokenArgs = { sessionToken: v.string(), organization: v.string(), deviceBound: v.optional(v.literal(true)) };
+const role = v.union(v.literal("owner"), v.literal("member"));
 const accessTokenAuthorityAnswer = v.object({
-  organizationId: v.id("organizations"), account: v.id("accounts"),
-  role: v.union(v.literal("owner"), v.literal("member")), sessionExpiresAt: v.number(),
+  organizationId: v.id("organizations"), account: v.id("accounts"), role, sessionExpiresAt: v.number(),
   device: v.optional(v.object({ id: v.id("linkedDevices"), name: v.string(), publicKey: v.string() })),
   workerDeployment: v.optional(v.string()),
 });
+type AccessTokenAuthority = Infer<typeof accessTokenAuthorityAnswer>;
 
 /** The caller's live session and their membership in the organization now; refuses as `memberOf` does. */
 export const accessTokenAuthority = internalQuery({
   args: accessTokenArgs,
   returns: accessTokenAuthorityAnswer,
-  handler: async (ctx, { sessionToken, organization: name, deviceBound }) => {
-    const session = await resolveSession(ctx.db, sessionToken);
-    if (session === null) throw new ConvexError(NOT_SIGNED_IN);
-    const { account, organization, role } = await memberOf(ctx.db, { session, name });
+  handler: async (ctx, { sessionToken, organization: name, ...asked }): Promise<AccessTokenAuthority> => {
+    const maybeSession = await liveSession(ctx.db, sessionToken);
+    const { account, organization, role } = await memberOf(ctx.db, { maybeSession, name });
+    const session = Option.getOrThrowWith(maybeSession, notSignedIn);
     const membership = { organizationId: organization._id, account: account._id, role, sessionExpiresAt: session.expiresAt };
-    if (!deviceBound) return membership;
-    const device = session.deviceId === undefined ? null : await ctx.db.get(session.deviceId);
-    if (device === null || device.kind !== "computer" || device.accountId !== account._id || !device.publicKey ||
-      (device.signedOutAt !== undefined && device.signedOutAt >= session.createdAt)) {
-      throw new ConvexError("This session has no active linked computer key.");
-    }
-    const deployment = organization.convexServer;
-    if (deployment?.hosting !== "managed" || !/^https:\/\/[a-z0-9-]+\.convex\.cloud$/.test(deployment.url)) {
-      throw new ConvexError("This organization has no managed worker deployment.");
-    }
-    return {
-      ...membership, device: { id: device._id, name: device.nickname ?? device.osName ?? "Computer", publicKey: device.publicKey },
-      workerDeployment: deployment.url,
-    };
+    if (Option.isNone(Option.fromUndefinedOr(asked.deviceBound))) return membership;
+    const device = Option.getOrThrowWith(await linkedComputerOf(ctx.db, session), () => new ConvexError("This session has no active linked computer key."));
+    const maybeDeployment = Option.filter(managedServerOf(Option.fromUndefinedOr(organization.convexServer)), ({ url }) => /^https:\/\/[a-z0-9-]+\.convex\.cloud$/.test(url));
+    const deployment = Option.getOrThrowWith(maybeDeployment, () => new ConvexError("This organization has no managed worker deployment."));
+    return { ...membership, device, workerDeployment: deployment.url };
   },
 });
+
+/** Whether the authority read again after signing still covers what was signed. */
+function isSameAuthority(latest: AccessTokenAuthority, signed: AccessTokenAuthority): boolean {
+  const deviceOf = (authority: AccessTokenAuthority) => Option.fromUndefinedOr(authority.device);
+  const isSameDevice = Option.match(deviceOf(signed), {
+    onNone: () => Option.isNone(deviceOf(latest)),
+    onSome: ({ id, name, publicKey }) => Option.exists(deviceOf(latest), (device) => device.id === id && device.name === name && device.publicKey === publicKey),
+  });
+  const isSameDeployment = Option.match(Option.fromUndefinedOr(signed.workerDeployment), {
+    onNone: () => Option.isNone(Option.fromUndefinedOr(latest.workerDeployment)),
+    onSome: (deployment) => Option.contains(Option.fromUndefinedOr(latest.workerDeployment), deployment),
+  });
+  return latest.account === signed.account && latest.organizationId === signed.organizationId && latest.role === signed.role && isSameDevice && isSameDeployment;
+}
 
 /**
  * A token for the organization's own Convex server (`model/organizationAccessToken.ts`), for a member with a live session:
@@ -118,25 +139,24 @@ export const accessTokenAuthority = internalQuery({
 export const accessToken = action({
   args: accessTokenArgs,
   returns: v.object({ token: v.string(), expiresAt: v.number(), workerDeployment: v.optional(v.string()) }),
-  handler: async (ctx, input): Promise<{ token: string; expiresAt: number; workerDeployment?: string }> => {
+  handler: async (ctx, input) => {
     const unavailable = () => new ConvexError("This organization's server can't be reached with Jive yet.");
-    const authority: Infer<typeof accessTokenAuthorityAnswer> = await ctx.runQuery(internal.organizations.accessTokenAuthority, input);
-    const signingKey = await ctx.runAction(components.accountKeys.accessTokenSigningKey.ensure, {}).catch(() => null);
-    if (signingKey === null) throw unavailable();
-    const result = await Effect.runPromise(Effect.result(Effect.gen(function* () {
-      const sealingKey = yield* parseConnectionKey(process.env.CONNECTION_KEY);
-      return yield* signOrganizationAccessToken({ ...authority, signingKey, sealingKey, organization: input.organization, now: Date.now() });
+    const authority: AccessTokenAuthority = await ctx.runQuery(internal.organizations.accessTokenAuthority, input);
+    const { sessionExpiresAt, account, role } = authority;
+    const signed = await Effect.runPromise(Effect.result(Effect.gen(function* () {
+      const signingKey = yield* Effect.tryPromise(() => ctx.runAction(components.accountKeys.accessTokenSigningKey.ensure, {}));
+      const sealingKey = yield* deploymentKey();
+      const token = yield* signOrganizationAccessToken({
+        signingKey, sealingKey, organization: input.organization, account, role, now: Date.now(), sessionExpiresAt, maybeDevice: Option.fromUndefinedOr(authority.device),
+      });
+      return { token, signingKey };
     })));
-    if (result._tag === "Failure") throw unavailable();
-    const latest: Infer<typeof accessTokenAuthorityAnswer> = await ctx.runQuery(internal.organizations.accessTokenAuthority, input);
-    const latestKey = await ctx.runQuery(components.accountKeys.accessTokenSigningKey.active, {});
-    if (latest.account !== authority.account || latest.organizationId !== authority.organizationId || latest.role !== authority.role
-      || result.success.expiresAt > latest.sessionExpiresAt
-      || latest.device?.id !== authority.device?.id || latest.device?.name !== authority.device?.name
-      || latest.device?.publicKey !== authority.device?.publicKey
-      || latest.workerDeployment !== authority.workerDeployment
-      || latestKey?.keyId !== signingKey.keyId || latestKey.sealed !== signingKey.sealed) throw unavailable();
-    return { ...result.success, ...(authority.workerDeployment === undefined ? {} : { workerDeployment: authority.workerDeployment }) };
+    if (Result.isFailure(signed)) throw unavailable();
+    const { token, signingKey } = signed.success;
+    const latest: AccessTokenAuthority = await ctx.runQuery(internal.organizations.accessTokenAuthority, input);
+    const maybeLatestKey = Option.fromNullOr(await ctx.runQuery(components.accountKeys.accessTokenSigningKey.active, {}));
+    if (!isSameAuthority(latest, authority) || token.expiresAt > latest.sessionExpiresAt || !isSameKey(maybeLatestKey, signingKey)) throw unavailable();
+    return { ...token, ...Struct.pick(authority, ["workerDeployment"]) };
   },
 });
 
@@ -155,19 +175,20 @@ export const list = query({
     convexServer: v.optional(publicConvexServer),
   })),
   handler: async (ctx, { sessionToken }) => {
-    const session = await resolveSession(ctx.db, sessionToken);
-    if (session === null) throw new ConvexError(NOT_SIGNED_IN);
-    const organizations = await organizationsForMember(ctx.db, session.accountId);
+    const { accountId } = Option.getOrThrowWith(await liveSession(ctx.db, sessionToken), notSignedIn);
+    const organizations = await organizationsForMember(ctx.db, accountId);
     return await Promise.all(organizations.map(async (organization) => {
       const repositories = await ctx.db.query("codeRepositories").withIndex("by_organization", (q) => q.eq("organizationId", organization._id)).collect();
       return {
         name: organization.name,
         codeRepositories: repositories.map(({ owner, name }) => ({ owner, name })),
-        ...(organization.convexServer === undefined ? {} : { convexServer: publicConvexServerOf(organization.convexServer) }),
+        ...optionalField("convexServer", Option.map(Option.fromUndefinedOr(organization.convexServer), publicConvexServerOf)),
       };
     }));
   },
 });
+
+const nameTaken = (name: string) => new ConvexError(`An organization named ${name} already exists.`);
 
 /**
  * Creates an organization with its Convex server, owned by the signed-in person. They choose the server: `managed`,
@@ -184,20 +205,19 @@ export const create = action({
   handler: async (ctx, { sessionToken, name, convexServer: choice }) => {
     // Before anything is created: a self-hosted row names its creator's server and key, and a managed one costs Jive.
     const caller = await ctx.runQuery(internal.organizations.creator, { sessionToken, name });
-    if (caller.status === "notSignedIn") throw new ConvexError(NOT_SIGNED_IN);
-    if (choice.hosting === "managed" && caller.managedRefusal !== null) throw new ConvexError(caller.managedRefusal);
+    if (caller.status === "notSignedIn") throw notSignedIn();
+    const maybeRefusal = choice.hosting === "managed" ? Option.fromNullOr(caller.managedRefusal) : Option.none();
+    if (Option.isSome(maybeRefusal)) throw new ConvexError(maybeRefusal.value);
     if (!ORGANIZATION_NAME.test(name)) throw new ConvexError("An organization name is 3 to 64 lowercase letters, digits and inner hyphens.");
-    if (REGISTRATIONS.some(registration => registration.organizationName === name)) throw new ConvexError(`An organization named ${name} already exists.`);
-    if (choice.hosting === "selfHosted" && !/^https?:\/\/[^/\s]+/.test(choice.url)) {
-      throw new ConvexError("A self-hosted Convex server's address is an http or https URL.");
-    }
+    if (isRegisteredName(name)) throw nameTaken(name);
     if (choice.hosting === "managed") {
       return { name, convexServer: await ctx.runAction(internal.organizationCreations.managed, { sessionToken, name }) };
     }
-    if (await ctx.runQuery(internal.organizations.isNameTaken, { name })) throw new ConvexError(`An organization named ${name} already exists.`);
+    if (!/^https?:\/\/[^/\s]+/.test(choice.url)) throw new ConvexError("A self-hosted Convex server's address is an http or https URL.");
+    if (await ctx.runQuery(internal.organizations.isNameTaken, { name })) throw nameTaken(name);
     const created: ConvexServer = { hosting: "selfHosted", url: choice.url };
     const organizationId = await ctx.runMutation(internal.organizations.insert, { name, convexServer: created, createdByAccountId: caller.accountId, sessionToken });
-    if (choice.hosting === "selfHosted") await ctx.runAction(components.accountKeys.convexServer.save, { organizationId, credential: choice.adminKey });
+    await ctx.runAction(components.accountKeys.convexServer.save, { organizationId, credential: choice.adminKey });
     return { name, convexServer: publicConvexServerOf(created) };
   },
 });
@@ -208,43 +228,41 @@ const deployTargetAnswer = v.union(
 );
 
 /** The server and the repository that would deploy to it, and, when a person asks, their account. */
-const deployTargetArgs = { organizationId: v.id("organizations"), codeRepositoryId: v.id("codeRepositories"), askedByAccountId: v.optional(v.id("accounts")) };
+const deployTargetArgs = v.object({ organizationId: v.id("organizations"), codeRepositoryId: v.id("codeRepositories"), askedByAccountId: v.optional(v.id("accounts")) });
 
-async function readDeployTarget(db: DatabaseReader, target: {
-  readonly organizationId: Id<"organizations">;
-  readonly codeRepositoryId: Id<"codeRepositories">;
-  readonly askedByAccountId?: Id<"accounts"> | undefined;
-}) {
-  const organization = await db.get(target.organizationId);
-  if (target.askedByAccountId !== undefined && (await membershipOf(db, target.organizationId, target.askedByAccountId))?.role !== "owner") {
-    return { status: "refused" as const, reason: NOT_A_MEMBER };
-  }
-  const bound = organization?.convexServer?.codeRepositoryId;
-  const chosen = await db.query("organizationRequiredResources").withIndex("by_organization_and_name", (q) => q.eq("organizationId", target.organizationId)).collect();
+async function readDeployTarget(db: DatabaseReader, target: Infer<typeof deployTargetArgs>) {
+  const { organizationId, codeRepositoryId } = target;
+  const maybeAsker = Option.fromUndefinedOr(target.askedByAccountId);
+  if (Option.isSome(maybeAsker) && !await isOwnerOf(db, organizationId, maybeAsker.value)) return { status: "refused" as const, reason: NOT_A_MEMBER };
+  const maybeOrganization = Option.fromNullOr(await db.get(organizationId));
+  const maybeServer = Option.flatMapNullishOr(maybeOrganization, (organization) => organization.convexServer);
+  const chosen = await db.query("organizationRequiredResources").withIndex("by_organization_and_name", (q) => q.eq("organizationId", organizationId)).collect();
   return deployTargetOf({
-    organization,
-    repository: await db.get(target.codeRepositoryId),
-    boundRepository: bound === undefined ? null : await db.get(bound),
-    chosenAsRequired: chosen.some(({ name, codeRepositoryId }) => SERVER_DEPLOYING_RESOURCES.includes(name) && codeRepositoryId === target.codeRepositoryId),
+    maybeOrganization,
+    maybeRepository: Option.fromNullOr(await db.get(codeRepositoryId)),
+    maybeBoundRepository: await documentOf(db, Option.flatMapNullishOr(maybeServer, (server) => server.codeRepositoryId)),
+    chosenAsRequired: chosen.some((resource) => SERVER_DEPLOYING_RESOURCES.includes(resource.name) && resource.codeRepositoryId === codeRepositoryId),
   });
 }
 
 /** Whether this repository's pipeline may be provisioned to deploy to the organization's server (`model/deployTarget.ts`). Writes nothing. */
 export const deployTarget = internalQuery({
-  args: deployTargetArgs,
+  args: deployTargetArgs.fields,
   returns: deployTargetAnswer,
   handler: (ctx, target) => readDeployTarget(ctx.db, target),
 });
 
+const isUnbound = (server: ConvexServer): boolean => Option.isNone(Option.fromUndefinedOr(server.codeRepositoryId));
+
 /** Decides the same again, then binds the server to the repository: one mutation, so two first deploys can't both bind it. */
 export const bindConvexServer = internalMutation({
-  args: deployTargetArgs,
+  args: deployTargetArgs.fields,
   returns: deployTargetAnswer,
   handler: async (ctx, target) => {
     const decided = await readDeployTarget(ctx.db, target);
     if (decided.status === "refused") return decided;
     const server = { ...decided.convexServer, codeRepositoryId: target.codeRepositoryId };
-    if (decided.convexServer.codeRepositoryId === undefined) await ctx.db.patch(target.organizationId, { convexServer: server });
+    if (isUnbound(decided.convexServer)) await ctx.db.patch(target.organizationId, { convexServer: server });
     return { ...decided, convexServer: server };
   },
 });
@@ -257,21 +275,23 @@ export const bindConvexServerToRegistered = internalMutation({
   args: { organizationId: v.id("organizations"), githubRepositoryId: v.string() },
   returns: v.null(),
   handler: async (ctx, { organizationId, githubRepositoryId }) => {
-    const organization = await ctx.db.get(organizationId);
-    if (organization === null || organization.convexServer === undefined) return null;
+    const maybeOrganization = Option.fromNullOr(await ctx.db.get(organizationId));
+    const maybeServer = Option.flatMapNullishOr(maybeOrganization, (organization) => organization.convexServer);
+    if (Option.isNone(maybeOrganization) || Option.isNone(maybeServer)) return;
+    const server = maybeServer.value;
+    const isRegistered = (repository: Doc<"codeRepositories">) => repository.repositoryId === githubRepositoryId && repository.organizationId === organizationId;
+    if (!isUnbound(server)) {
+      if (Option.exists(await documentOf(ctx.db, Option.fromUndefinedOr(server.codeRepositoryId)), isRegistered)) return;
+      throw new Error(`the Convex server of ${maybeOrganization.value.name} is bound to a repository other than the one its registration names`);
+    }
     const repositories = await ctx.db.query("codeRepositories").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).collect();
-    const registered = repositories.find(({ repositoryId }) => repositoryId === githubRepositoryId);
-    const bound = organization.convexServer.codeRepositoryId;
-    const boundRepository = bound === undefined ? null : await ctx.db.get(bound);
-    if (bound !== undefined && (boundRepository?.repositoryId !== githubRepositoryId || boundRepository.organizationId !== organizationId)) {
-      throw new Error(`the Convex server of ${organization.name} is bound to a repository other than the one its registration names`);
-    }
-    if (bound === undefined && registered !== undefined) {
-      await ctx.db.patch(organizationId, { convexServer: { ...organization.convexServer, codeRepositoryId: registered._id } });
-    }
-    return null;
+    const maybeRegistered = Arr.findFirst(repositories, isRegistered);
+    if (Option.isSome(maybeRegistered)) await ctx.db.patch(organizationId, { convexServer: { ...server, codeRepositoryId: maybeRegistered.value._id } });
   },
 });
+
+/** Clients of `creator` read a creation that isn't refused as null. */
+const encodeManagedRefusal = Schema.encodeSync(Schema.Struct({ managedRefusal: Schema.OptionFromNullOr(Schema.String) }));
 
 /**
  * Which account the session is, and what it is told if it may not create a managed organization named `name`, or null
@@ -284,9 +304,10 @@ export const creator = internalQuery({
     v.object({ status: v.literal("notSignedIn") }),
   ),
   handler: async (ctx, { sessionToken, name }) => {
-    const account = await accountOfSession(ctx.db, sessionToken);
-    if (account === null) return { status: "notSignedIn" as const };
-    return { status: "signedIn" as const, accountId: account._id, managedRefusal: await managedRefusalFor(ctx.db, { account, name }) };
+    const maybeAccount = await signedInAccount(ctx.db, sessionToken);
+    if (Option.isNone(maybeAccount)) return { status: "notSignedIn" as const };
+    const account = maybeAccount.value;
+    return { status: "signedIn" as const, accountId: account._id, ...encodeManagedRefusal({ managedRefusal: await refusalOfManagedCreation(ctx.db, { account, name }) }) };
   },
 });
 
@@ -299,11 +320,15 @@ export const ownedManagedServers = internalQuery({
     v.object({ status: v.literal("notSignedIn") }),
   ),
   handler: async (ctx, { sessionToken, team }) => {
-    const account = await accountOfSession(ctx.db, sessionToken);
-    if (account === null) return { status: "notSignedIn" as const };
-    const owned = await organizationsOwnedBy(ctx.db, account._id);
+    const maybeAccount = await signedInAccount(ctx.db, sessionToken);
+    if (Option.isNone(maybeAccount)) return { status: "notSignedIn" as const };
+    const owned = await organizationsOwnedBy(ctx.db, maybeAccount.value._id);
     if (owned.length === 0) return { status: "ownsNone" as const };
-    const managed = owned.flatMap(({ name, convexServer }) => convexServer !== undefined && convexServer.hosting === "managed" && convexServer.team === team ? [{ name, url: convexServer.url }] : []);
+    const managed = Arr.getSomes(owned.map((organization) => pipe(
+      managedServerOf(Option.fromUndefinedOr(organization.convexServer)),
+      Option.filter((server) => server.team === team),
+      Option.map(({ url }) => ({ name: organization.name, url })),
+    )));
     return { status: "owner" as const, managed: managed.sort((a, b) => a.name.localeCompare(b.name)) };
   },
 });
@@ -318,18 +343,18 @@ export const recordRegisteredOwner = internalMutation({
   args: { organizationName: v.string() },
   returns: v.boolean(),
   handler: async (ctx, { organizationName }) => {
-    if (!REGISTRATIONS.some((registration) => registration.organizationName === organizationName)) {
-      throw new Error(`${organizationName} is not a registered organization, so a deploy records no owner on it`);
-    }
-    const organization = await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", organizationName)).unique();
-    if (organization === null || organization.ownerAccountId !== undefined) return false;
+    if (!isRegisteredName(organizationName)) throw new Error(`${organizationName} is not a registered organization, so a deploy records no owner on it`);
+    const maybeUnowned = Option.filter(await organizationNamed(ctx.db, organizationName), (organization) => Option.isNone(Option.fromUndefinedOr(organization.ownerAccountId)));
+    if (Option.isNone(maybeUnowned)) return false;
+    const organization = maybeUnowned.value;
     if (!maySeedAdopt(organization)) throw new Error(`the organization ${organizationName} was created by a person, so a deploy records no owner on it`);
     const admins = await platformAdmins(ctx.db);
     if (admins.length > 1) throw new Error(`${admins.length} accounts hold the admin platform role, so a deploy can't tell which owns ${organizationName}`);
-    const account = admins[0];
-    if (account === undefined) return false;
-    await ctx.db.patch(organization._id, { ownerAccountId: account._id });
-    await initializeOwnerMembership(ctx.db, (await ctx.db.get(organization._id))!);
+    const maybeAdmin = Arr.head(admins);
+    if (Option.isNone(maybeAdmin)) return false;
+    const owner = { ownerAccountId: maybeAdmin.value._id };
+    await ctx.db.patch(organization._id, owner);
+    await initializeOwnerMembership(ctx.db, { ...organization, ...owner });
     return true;
   },
 });
@@ -345,12 +370,12 @@ export const remove = mutation({
   args: { sessionToken: v.string(), name: v.string() },
   returns: v.null(),
   handler: async (ctx, { sessionToken, name }) => {
-    const { organization, role } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, sessionToken), name });
+    const { organization, role } = await memberOf(ctx.db, { maybeSession: await liveSession(ctx.db, sessionToken), name });
     if (role !== "owner") throw new ConvexError(NOT_THE_OWNER);
-    if (organization.convexServer?.hosting !== "selfHosted") throw new ConvexError("Only a self-hosted organization can be removed.");
-    const repositories = await ctx.db.query("codeRepositories").withIndex("by_organization", (q) => q.eq("organizationId", organization._id)).first();
+    if (!Option.exists(Option.fromUndefinedOr(organization.convexServer), ({ hosting }) => hosting === "selfHosted")) throw new ConvexError("Only a self-hosted organization can be removed.");
+    const maybeRepository = Option.fromNullOr(await ctx.db.query("codeRepositories").withIndex("by_organization", (q) => q.eq("organizationId", organization._id)).first());
     const { hasToken } = await ctx.runQuery(components.accountKeys.npmConnection.status, { organizationId: organization._id });
-    if (repositories !== null || hasToken || (await readWorkflowConnections(ctx, organization._id)).length > 0) {
+    if (Option.isSome(maybeRepository) || hasToken || (await readWorkflowConnections(ctx, organization._id)).length > 0) {
       throw new ConvexError("Remove the organization's repositories and connections first.");
     }
     const memberships = await ctx.db.query("organizationMemberships").withIndex("by_organization_and_account", (q) => q.eq("organizationId", organization._id)).collect();
@@ -360,51 +385,53 @@ export const remove = mutation({
     for (const row of [...memberships, ...implementations, ...snapshots, ...requests]) await ctx.db.delete(row._id);
     await ctx.runMutation(components.accountKeys.convexServer.remove, { organizationId: organization._id });
     await ctx.db.delete(organization._id);
-    return null;
   },
 });
 
 export const isNameTaken = internalQuery({
   args: { name: v.string() },
   returns: v.boolean(),
-  handler: async (ctx, { name }) => await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", name)).unique() !== null,
+  handler: async (ctx, { name }) => Option.isSome(await organizationNamed(ctx.db, name)),
 });
 
 /** Records a new organization with its Convex server, owned by its creator, and configures its `convex-deployment` implementation. */
 export const insert = internalMutation({
   args: { name: v.string(), convexServer, createdByAccountId: v.id("accounts"), sessionToken: v.optional(v.string()), bootstrapTemplate: v.optional(v.boolean()) },
   returns: v.id("organizations"),
-  handler: async (ctx, { name, convexServer, createdByAccountId, sessionToken, bootstrapTemplate }) => {
-    if (sessionToken !== undefined) {
-      const account = await accountOfSession(ctx.db, sessionToken);
-      if (account === null || account._id !== createdByAccountId) throw new ConvexError(NOT_SIGNED_IN);
-      const refusal = convexServer.hosting === "managed" ? await managedRefusalFor(ctx.db, { account, name }) : null;
-      if (refusal !== null) throw new ConvexError(refusal);
+  handler: async (ctx, { name, convexServer, createdByAccountId, ...asked }) => {
+    const maybeToken = Option.fromUndefinedOr(asked.sessionToken);
+    if (Option.isSome(maybeToken)) {
+      const maybeAccount = Option.filter(await signedInAccount(ctx.db, maybeToken.value), ({ _id }) => _id === createdByAccountId);
+      const account = Option.getOrThrowWith(maybeAccount, notSignedIn);
+      const maybeRefusal = convexServer.hosting === "managed" ? await refusalOfManagedCreation(ctx.db, { account, name }) : Option.none();
+      if (Option.isSome(maybeRefusal)) throw new ConvexError(maybeRefusal.value);
     }
-    const reservation = await ctx.db.query("organizationCreations").withIndex("by_name", q => q.eq("name", name)).unique();
-    if (reservation !== null && (convexServer.hosting !== "managed" || reservation.accountId !== createdByAccountId || sessionToken === undefined)) {
+    const maybeReservation = await reservationOf(ctx.db, name);
+    if (Option.exists(maybeReservation, ({ accountId }) => convexServer.hosting !== "managed" || accountId !== createdByAccountId || Option.isNone(maybeToken))) {
       throw new ConvexError("The organization name is reserved for managed creation.");
     }
-    const existing = await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", name)).unique();
-    if (existing !== null) {
-      if (reservation !== null && existing.createdByAccountId === createdByAccountId && existing.convexServer?.url === convexServer.url && existing.convexServer.hosting === convexServer.hosting && (await organizationsOwnedBy(ctx.db, createdByAccountId)).some(row => row._id === existing._id)) return existing._id;
-      throw new ConvexError(`An organization named ${name} already exists.`);
+    const maybeExisting = await organizationNamed(ctx.db, name);
+    if (Option.isSome(maybeExisting)) {
+      const existing = maybeExisting.value;
+      const isThisCreation = Option.isSome(maybeReservation)
+        && Option.contains(Option.fromUndefinedOr(existing.createdByAccountId), createdByAccountId)
+        && Option.exists(Option.fromUndefinedOr(existing.convexServer), ({ url, hosting }) => url === convexServer.url && hosting === convexServer.hosting);
+      if (isThisCreation && (await organizationsOwnedBy(ctx.db, createdByAccountId)).some(({ _id }) => _id === existing._id)) return existing._id;
+      throw nameTaken(name);
     }
-    const creator = await ctx.db.get(createdByAccountId);
-    const paidByCreator = convexServer.hosting === "managed" && creator !== null && creator.platformRole !== "admin";
-    const templateBootstrap = bootstrapTemplate && sessionToken !== undefined && convexServer.hosting === "managed" &&
-      reservation?.project?.slug === name && reservation.project.team === convexServer.team && !reservation.bootstrapQueued
-      ? { status: "queued" as const, url: convexServer.url }
-      : undefined;
+    const maybeCreator = Option.fromNullOr(await ctx.db.get(createdByAccountId));
+    const paidByCreator = convexServer.hosting === "managed" && Option.exists(maybeCreator, (creator) => !isPlatformAdmin(creator));
+    const wantsTemplate = Option.contains(Option.fromUndefinedOr(asked.bootstrapTemplate), true) && Option.isSome(maybeToken);
+    const maybeAwaiting = Option.filter(maybeReservation, (reservation) => wantsTemplate && convexServer.hosting === "managed" && awaitsTemplate({ reservation, server: convexServer }));
     const organizationId = await ctx.db.insert("organizations", {
       name, convexServer, createdByAccountId, ownerAccountId: createdByAccountId, ...(paidByCreator ? { paidByAccountId: createdByAccountId } : {}),
-      templateBootstrap,
+      ...optionalField("templateBootstrap", Option.as(maybeAwaiting, { status: "queued" as const, url: convexServer.url })),
     });
-    if (templateBootstrap?.status === "queued" && reservation !== null) {
-      await ctx.db.patch(reservation._id, { bootstrapQueued: true });
+    if (Option.isSome(maybeAwaiting)) {
+      await ctx.db.patch(maybeAwaiting.value._id, { bootstrapQueued: true });
       await ctx.scheduler.runAfter(0, internal.organizationBootstraps.run, { organizationId });
     }
-    await initializeOwnerMembership(ctx.db, (await ctx.db.get(organizationId))!);
+    await initializeOwnerMembership(ctx.db, Option.getOrThrow(Option.fromNullOr(await ctx.db.get(organizationId))));
     await ctx.db.insert("resourceImplementations", { organizationId, kind: "convex-deployment", implementation: CONVEX_DEPLOYMENT_IMPLEMENTATION });
     return organizationId;
   },
@@ -416,7 +443,6 @@ export const recordConvexServer = internalMutation({
   returns: v.null(),
   handler: async (ctx, { organizationId, convexServer }) => {
     await ctx.db.patch(organizationId, { convexServer });
-    return null;
   },
 });
 
@@ -424,11 +450,8 @@ export const recordConvexServer = internalMutation({
 export const convexServerOf = internalQuery({
   args: { organizationId: v.id("organizations") },
   returns: v.union(v.null(), v.object({ name: v.string(), convexServer: v.optional(convexServer) })),
-  handler: async (ctx, { organizationId }) => {
-    const organization = await ctx.db.get(organizationId);
-    if (organization === null) return null;
-    return { name: organization.name, ...(organization.convexServer === undefined ? {} : { convexServer: organization.convexServer }) };
-  },
+  handler: async (ctx, { organizationId }) =>
+    Option.match(Option.fromNullOr(await ctx.db.get(organizationId)), { onNone: () => {}, onSome: Struct.pick(["name", "convexServer"]) }),
 });
 
 /**
@@ -438,12 +461,13 @@ export const convexServerOf = internalQuery({
 export const convexServerUrl = query({
   args: { name: v.string(), sessionToken: v.optional(v.string()) },
   returns: v.union(v.null(), v.string()),
-  handler: async (ctx, { name, sessionToken }) => {
-    const session = sessionToken === undefined ? null : await resolveSession(ctx.db, sessionToken);
-    if (session === null) return null;
-    const organization = await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", name)).unique();
-    if (organization === null || await membershipOf(ctx.db, organization._id, session.accountId) === null) return null;
-    return organization?.convexServer?.url ?? null;
+  handler: async (ctx, { name, ...presented }) => {
+    const maybeToken = Option.fromUndefinedOr(presented.sessionToken);
+    const maybeSession = Option.isNone(maybeToken) ? Option.none() : await liveSession(ctx.db, maybeToken.value);
+    if (Option.isNone(maybeSession)) return;
+    const maybeOrganization = await organizationNamed(ctx.db, name);
+    if (Option.isNone(maybeOrganization) || Option.isNone(await membershipIn(ctx.db, maybeOrganization.value._id, maybeSession.value.accountId))) return;
+    return Option.match(Option.fromUndefinedOr(maybeOrganization.value.convexServer), { onNone: () => {}, onSome: ({ url }) => url });
   },
 });
 
@@ -464,23 +488,22 @@ export const usage = action({
     ),
   })),
   handler: async (ctx, { sessionToken }) => {
-    const token = process.env.CONVEX_TEAM_ACCESS_TOKEN;
-    const team = Number(process.env.CONVEX_TEAM_ID);
+    const maybeReader = usageReader();
+    // No server is in team 0, so without a team this still says whether the caller is signed in and owns anything.
+    const team = Option.match(maybeReader, { onNone: () => 0, onSome: (reader) => reader.team });
     const caller = await ctx.runQuery(internal.organizations.ownedManagedServers, { sessionToken, team });
-    if (caller.status === "notSignedIn") throw new ConvexError(NOT_SIGNED_IN);
+    if (caller.status === "notSignedIn") throw notSignedIn();
     if (caller.status === "ownsNone") throw new ConvexError(NOT_THE_OWNER);
-    if (token === undefined || token.trim() === "" || !Number.isInteger(team) || team <= 0) {
-      throw new ConvexError("This Jive server has no Convex team to read usage from.");
-    }
+    const { token } = Option.getOrThrowWith(maybeReader, () => new ConvexError("This Jive server has no Convex team to read usage from."));
     const result = await Promise.all(caller.managed.map(async ({ name, url }) => {
       try {
-        return { name, usage: { status: "measured" as const, ...await readCurrentMonthUsage({ deploymentUrl: url, token: token.trim() }) } };
+        return { name, usage: { status: "measured" as const, ...await readCurrentMonthUsage({ deploymentUrl: url, token }) } };
       } catch {
         return { name, usage: { status: "unavailable" as const, reason: "Its Convex deployment did not report its usage." } };
       }
     }));
     const current = await ctx.runQuery(internal.organizations.ownedManagedServers, { sessionToken, team });
-    if (current.status === "notSignedIn") throw new ConvexError(NOT_SIGNED_IN);
+    if (current.status === "notSignedIn") throw notSignedIn();
     if (current.status !== "owner") throw new ConvexError(NOT_A_MEMBER);
     return result.filter(({ name }) => current.managed.some((server) => server.name === name && caller.managed.some((previous) => previous.name === name && previous.url === server.url)));
   },
@@ -497,22 +520,25 @@ export const membershipCounts = internalQuery({
   handler: async (ctx) => {
     const organizations = await ctx.db.query("organizations").collect();
     const owners = new Set((await ctx.db.query("organizationMemberships").collect()).filter(({ role }) => role === "owner").map(({ organizationId }) => organizationId));
-    const registered = new Set(REGISTRATIONS.map(({ organizationName }) => organizationName));
     return {
       organizations: organizations.length,
       withoutOwner: organizations.filter(({ _id }) => !owners.has(_id)).length,
-      registeredWithOwner: organizations.filter(({ _id, name }) => registered.has(name) && owners.has(_id)).length,
+      registeredWithOwner: organizations.filter(({ _id, name }) => isRegisteredName(name) && owners.has(_id)).length,
     };
   },
 });
 
 const namedOrganization = { sessionToken: v.string(), name: v.string() };
 
+/** The caller's membership in the organization they name, for a read, which leaves the session's end alone. */
+const readingMember = async (db: DatabaseReader, { sessionToken, name }: { readonly sessionToken: string; readonly name: string }) =>
+  memberOf(db, { maybeSession: await liveSession(db, sessionToken), name });
+
 /** What an organization is connected to and can be, with the resources under each (`model/organizationConnectors.ts`), for its members. */
 export const connectors = query({
   args: namedOrganization,
   returns: v.array(organizationConnector),
-  handler: async (ctx, named) => readConnectors(ctx, (await memberOf(ctx.db, { session: await resolveSession(ctx.db, named.sessionToken), name: named.name })).organization),
+  handler: async (ctx, named) => readConnectors(ctx, (await readingMember(ctx.db, named)).organization),
 });
 
 /** Categories, installed connectors and attached accounts for a member of the organization. */
@@ -520,7 +546,7 @@ export const connectorGroups = query({
   args: namedOrganization,
   returns: organizationConnectorGroups,
   handler: async (ctx, named) => {
-    const { organization, role } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, named.sessionToken), name: named.name });
+    const { organization, role } = await readingMember(ctx.db, named);
     return await readConnectorGroups(ctx, organization, role === "owner");
   },
 });
@@ -535,9 +561,9 @@ export const requiredResources = query({
   args: namedOrganization,
   returns: v.array(requiredResourceAnswer),
   handler: async (ctx, named) => {
-    const { organization } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, named.sessionToken), name: named.name });
-    if (organization.convexServer?.hosting !== "managed") return [];
-    if (REGISTRATIONS.some(({ organizationName }) => organizationName === organization.name)) return [];
+    const { organization } = await readingMember(ctx.db, named);
+    if (Option.isNone(managedServerOf(Option.fromUndefinedOr(organization.convexServer)))) return [];
+    if (isRegisteredName(organization.name)) return [];
     const recorded = await ctx.db.query("organizationRequiredResources").withIndex("by_organization_and_name", (q) => q.eq("organizationId", organization._id)).collect();
     return ORGANIZATION_REQUIRED_RESOURCES.map(({ name, provider, type, label }) =>
       ({ name, provider, type, label, chosen: recorded.some((resource) => resource.name === name) }));
@@ -549,22 +575,23 @@ export const requiredResourceOwner = internalQuery({
   args: namedOrganization,
   returns: v.union(v.null(), convexServer),
   handler: async (ctx, named) => {
-    const { organization, role } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, named.sessionToken), name: named.name });
+    const { organization, role } = await readingMember(ctx.db, named);
     if (role !== "owner") throw new ConvexError(NOT_THE_OWNER);
-    return organization.convexServer ?? null;
+    return Option.match(Option.fromUndefinedOr(organization.convexServer), { onNone: () => {}, onSome: (server) => server });
   },
 });
 
 const choiceRefused = v.object({ status: v.literal("refused"), reason: v.string() });
-type ResourceChoice = { status: "recorded"; repository: { owner: string; name: string } } | Infer<typeof choiceRefused>;
+const resourceChoice = v.union(v.object({ status: v.literal("recorded"), repository: v.object({ owner: v.string(), name: v.string() }) }), choiceRefused);
 
 /** Records the owner's choice only after verifying it through the organization's own deployment. */
 export const chooseRequiredResource = action({
   args: { ...namedOrganization, resource: v.string(), connection: v.string(), instance: v.string() },
-  returns: v.union(v.object({ status: v.literal("recorded"), repository: v.object({ owner: v.string(), name: v.string() }) }), choiceRefused),
-  handler: async (ctx, { sessionToken, name, ...choice }): Promise<ResourceChoice> => {
-    const server: ConvexServer | null = await ctx.runQuery(internal.organizations.requiredResourceOwner, { sessionToken, name });
-    if (server === null) return { status: "refused", reason: "The organization has no Convex server yet." };
+  returns: resourceChoice,
+  handler: async (ctx, { sessionToken, name, ...choice }): Promise<Infer<typeof resourceChoice>> => {
+    const maybeServer: Option.Option<ConvexServer> = Option.fromNullOr(await ctx.runQuery(internal.organizations.requiredResourceOwner, { sessionToken, name }));
+    if (Option.isNone(maybeServer)) return { status: "refused", reason: "The organization has no Convex server yet." };
+    const server = maybeServer.value;
     if (server.hosting !== "managed") return { status: "refused", reason: "A self-hosted server needs independent proof of repository control." };
     const { token }: { token: string } = await ctx.runAction(api.organizations.accessToken, { sessionToken, organization: name });
     const answer = await verifyRequiredRepository({ organization: name, server, ownerToken: token, choice });
@@ -579,41 +606,39 @@ export const recordRequiredResource = internalMutation({
   args: {
     ...namedOrganization, resource: v.string(), verifiedServer: convexServer, repository: verifiedRepository,
   },
-  returns: v.union(v.object({ status: v.literal("recorded"), repository: v.object({ owner: v.string(), name: v.string() }) }), choiceRefused),
+  returns: resourceChoice,
   handler: async (ctx, input) => {
     const refused = (reason: string) => ({ status: "refused" as const, reason });
     // The session and the owner are decided again here, where the choice is written.
-    const { organization, role } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, input.sessionToken), name: input.name });
+    const { organization, role } = await readingMember(ctx.db, input);
     if (role !== "owner") throw new ConvexError(NOT_THE_OWNER);
-    const resource = requiredResourceNamed(input.resource);
-    if (resource === undefined) return refused(`An organization requires no ${input.resource}.`);
+    const maybeResource = requiredResourceWithName(input.resource);
+    if (Option.isNone(maybeResource)) return refused(`An organization requires no ${input.resource}.`);
+    const resource = maybeResource.value;
     // A registered organization's server is deployed by the repository its registration names, and nothing rebinds it.
-    if (REGISTRATIONS.some(({ organizationName }) => organizationName === organization.name)) {
-      return refused(`${organization.name} is registered with Jive, so its repositories come from its registration.`);
-    }
+    if (isRegisteredName(organization.name)) return refused(`${organization.name} is registered with Jive, so its repositories come from its registration.`);
     const { repository } = input;
     const answer = { status: "recorded" as const, repository: { owner: repository.owner, name: repository.name } };
-    const recorded = await ctx.db.query("organizationRequiredResources").withIndex("by_organization_and_name", (q) => q.eq("organizationId", organization._id).eq("name", resource.name)).unique();
-    if (recorded !== null) {
-      const row = await ctx.db.get(recorded.codeRepositoryId);
-      if (row !== null && row.repositoryId === repository.immutableId && row.repositoryOwnerId === repository.ownerImmutableId) return answer;
-      return refused(`${organization.name}'s ${resource.label.toLowerCase()} is already chosen.`);
+    const maybeRecorded = Option.fromNullOr(await ctx.db.query("organizationRequiredResources")
+      .withIndex("by_organization_and_name", (q) => q.eq("organizationId", organization._id).eq("name", resource.name)).unique());
+    if (Option.isSome(maybeRecorded)) {
+      const maybeRow = Option.fromNullOr(await ctx.db.get(maybeRecorded.value.codeRepositoryId));
+      const isSame = Option.exists(maybeRow, (row) => row.repositoryId === repository.immutableId && row.repositoryOwnerId === repository.ownerImmutableId);
+      return isSame ? answer : refused(`${organization.name}'s ${resource.label.toLowerCase()} is already chosen.`);
     }
-    const server = organization.convexServer;
-    if (server === undefined) return refused(`${organization.name} has no Convex server yet.`);
-    if (server.hosting !== "managed" || input.verifiedServer.hosting !== "managed" || server.url !== input.verifiedServer.url || server.team !== input.verifiedServer.team) {
-      return refused("The organization server changed while verifying its repository.");
-    }
+    const maybeServer = Option.fromUndefinedOr(organization.convexServer);
+    if (Option.isNone(maybeServer)) return refused(`${organization.name} has no Convex server yet.`);
+    const server = maybeServer.value;
+    if (input.verifiedServer.hosting !== "managed" || !isTargetOf(maybeServer, input.verifiedServer)) return refused("The organization server changed while verifying its repository.");
+    const belongsElsewhere = refused(`${repository.owner}/${repository.name} belongs to another organization.`);
     const sameIds = await ctx.db.query("codeRepositories").withIndex("by_github_ids", (q) => q.eq("repositoryId", repository.immutableId)).collect();
-    if (sameIds.some(({ organizationId }) => organizationId !== organization._id)) return refused(`${repository.owner}/${repository.name} belongs to another organization.`);
+    if (sameIds.some(({ organizationId }) => organizationId !== organization._id)) return belongsElsewhere;
     // Every repository of a GitHub account bound to an organization joins it on its first run, row or not yet.
-    const ownerBound = await ctx.db.query("organizations").withIndex("by_github_owner_id", (q) => q.eq("githubOwner.id", repository.ownerImmutableId)).unique();
-    if (ownerBound !== null && ownerBound._id !== organization._id) return refused(`${repository.owner}/${repository.name} belongs to another organization.`);
-    const existing = sameIds.find(({ repositoryOwnerId }) => repositoryOwnerId === repository.ownerImmutableId);
-    if (resource.deploysServer && server.codeRepositoryId !== undefined && server.codeRepositoryId !== existing?._id) {
-      return refused(`${organization.name}'s Convex server is already deployed by another repository.`);
-    }
-    const codeRepositoryId = existing?._id ?? await ctx.db.insert("codeRepositories", {
+    if (Option.exists(await organizationOfGithubOwner(ctx.db, repository.ownerImmutableId), ({ _id }) => _id !== organization._id)) return belongsElsewhere;
+    const maybeExisting = Arr.findFirst(sameIds, ({ repositoryOwnerId }) => repositoryOwnerId === repository.ownerImmutableId);
+    const isDeployedByAnother = Option.exists(Option.fromUndefinedOr(server.codeRepositoryId), (bound) => !Option.exists(maybeExisting, ({ _id }) => _id === bound));
+    if (resource.deploysServer && isDeployedByAnother) return refused(`${organization.name}'s Convex server is already deployed by another repository.`);
+    const codeRepositoryId = Option.isSome(maybeExisting) ? maybeExisting.value._id : await ctx.db.insert("codeRepositories", {
       organizationId: organization._id, repositoryId: repository.immutableId, repositoryOwnerId: repository.ownerImmutableId, owner: repository.owner, name: repository.name,
     });
     await ctx.db.insert("organizationRequiredResources", {
@@ -625,45 +650,71 @@ export const recordRequiredResource = internalMutation({
   },
 });
 
+type Workflow = Extract<PublishedWorkflowMetadata, { status: "ready" }>["workflows"][number];
+type WorkflowResource = Workflow["resources"][number];
+type ResourceConnection = Awaited<ReturnType<typeof readWorkflowResourceConnections>>[number];
+
+/** The fields of the catalog clients read as null for none. */
+const encodeVersion = Schema.encodeSync(Schema.Struct({ version: Schema.OptionFromNullOr(Schema.String) }));
+const encodeBinding = Schema.encodeSync(Schema.Struct({
+  binding: Schema.OptionFromNullOr(Schema.Struct({ connectionId: Schema.String, resourceId: Schema.String, resourceName: Schema.String })),
+}));
+
+/** A resource a workflow declares, whether a connection here can hold it, and the instance the organization bound to it. */
+function catalogResourceOf(resource: WorkflowResource, connections: ReadonlyArray<ResourceConnection>, maybeBound: Option.Option<WorkflowResourceBinding>) {
+  const matching = connections.filter(({ types }) => types.some(({ provider, type }) => provider === resource.provider && type === resource.type));
+  const maybeBinding = Option.flatMap(maybeBound, ({ connection: connectionId, instance }) =>
+    Option.map(Arr.findFirst(matching, ({ connection }) => connection === connectionId), ({ resources }) => ({
+      connectionId,
+      resourceId: instance,
+      resourceName: Option.match(Arr.findFirst(resources, ({ type, id }) => type === resource.type && id === instance), { onNone: () => instance, onSome: ({ name }) => name }),
+    })));
+  return { ...resource, connectorPresent: matching.length > 0, ...encodeBinding({ binding: maybeBinding }) };
+}
+
+/** What a package published, once Jive has read it. */
+const publishedBy = (row: Doc<"publicPackageNames">): Option.Option<PublishedWorkflowMetadata> =>
+  Option.map(Option.fromUndefinedOr(row.workflowMetadata), ({ value }) => value);
+const workflowsPublishedBy = (row: Doc<"publicPackageNames">): ReadonlyArray<Workflow> =>
+  Option.match(publishedBy(row), { onNone: () => [], onSome: (metadata) => (metadata.status === "ready" ? metadata.workflows : []) });
+
+/** The resource bindings last read from the organization's current server. */
+const bindingsIn = (maybeSnapshot: Option.Option<Doc<"organizationSnapshots">>, organization: Doc<"organizations">): ReadonlyArray<WorkflowResourceBinding> =>
+  pipe(
+    Option.flatMapNullishOr(maybeSnapshot, (snapshot) => snapshot.workflows),
+    Option.filter(({ target }) => isTargetOf(Option.fromUndefinedOr(organization.convexServer), target)),
+    Option.flatMap(({ value }) => (value.status === "read" ? Option.fromUndefinedOr(value.resourceBindings) : Option.none())),
+    Option.getOrElse(() => []),
+  );
+
 /** Public workflow packages, annotated only with the signed-in member's organization data. */
 export const workflowCatalog = query({
   args: namedOrganization,
   returns: workflowCatalogAnswer,
   handler: async (ctx, named): Promise<Infer<typeof workflowCatalogAnswer>> => {
-    const { organization, role } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, named.sessionToken), name: named.name });
-    const [packages, snapshot] = await Promise.all([
-      ctx.db.query("publicPackageNames").withIndex("by_kind_and_name", q => q.eq("kind", "workflow")).collect(),
-      ctx.db.query("organizationSnapshots").withIndex("by_organization", q => q.eq("organizationId", organization._id)).unique(),
+    const { organization, role } = await readingMember(ctx.db, named);
+    const [packages, maybeSnapshot] = await Promise.all([
+      ctx.db.query("publicPackageNames").withIndex("by_kind_and_name", (q) => q.eq("kind", "workflow")).collect(),
+      snapshotOf(ctx.db, organization._id),
     ]);
-    const current = snapshot?.workflows;
-    const bindings = current && sameSnapshotTarget(organization.convexServer, current.target) && current.value.status === "read"
-      ? current.value.resourceBindings ?? [] : [];
-    const declared = packages.flatMap(({ workflowMetadata }) =>
-      workflowMetadata?.value.status === "ready" ? workflowMetadata.value.workflows : []);
-    const counts = new Map<string, number>();
-    for (const { name } of declared) counts.set(name, (counts.get(name) ?? 0) + 1);
+    const bindings = bindingsIn(maybeSnapshot, organization);
+    const declared = packages.flatMap(workflowsPublishedBy);
+    // A name two packages publish says nothing of which one was bound.
+    const isPublishedOnce = (name: string) => declared.filter((workflow) => workflow.name === name).length === 1;
     const connections = declared.some(({ resources }) => resources.length > 0) ? await readWorkflowResourceConnections(ctx, organization) : [];
+    const boundTo = (workflow: Workflow, resource: WorkflowResource) => !isPublishedOnce(workflow.name) ? Option.none() : Arr.findFirst(bindings, (binding) =>
+      binding.workflow === workflow.name && binding.resource === resource.name && binding.provider === resource.provider && binding.type === resource.type);
     return {
       canManage: role === "owner",
-      packages: packages.map(({ name, workflowMetadata }) => {
-        const metadata = workflowMetadata?.value;
+      packages: packages.map((row) => {
+        const maybeMetadata = publishedBy(row);
         return {
-          name, npmUrl: "https://www.npmjs.com/package/" + encodeURIComponent(name),
-          status: metadata?.status ?? "pending", version: metadata?.version ?? null,
-          workflows: metadata?.status !== "ready" ? [] : metadata.workflows.map((workflow) => ({
+          name: row.name, npmUrl: "https://www.npmjs.com/package/" + encodeURIComponent(row.name),
+          status: Option.match(maybeMetadata, { onNone: () => "pending" as const, onSome: ({ status }) => status }),
+          ...encodeVersion({ version: Option.flatMapNullishOr(maybeMetadata, (metadata) => metadata.version) }),
+          workflows: workflowsPublishedBy(row).map((workflow) => ({
             name: workflow.name,
-            resources: workflow.resources.map((resource) => {
-              const matching = connections.filter(({ types }) => types.some(({ provider, type }) => provider === resource.provider && type === resource.type));
-              const bound = counts.get(workflow.name) === 1 ? bindings.find((binding) =>
-                binding.workflow === workflow.name && binding.resource === resource.name &&
-                binding.provider === resource.provider && binding.type === resource.type) : undefined;
-              const connection = matching.find(({ connection }) => connection === bound?.connection);
-              const instance = connection?.resources.find(({ type, id }) => type === resource.type && id === bound?.instance);
-              return {
-                ...resource, connectorPresent: matching.length > 0,
-                binding: connection && bound ? { connectionId: connection.connection, resourceId: bound.instance, resourceName: instance?.name ?? bound.instance } : null,
-              };
-            }),
+            resources: workflow.resources.map((resource) => catalogResourceOf(resource, connections, boundTo(workflow, resource))),
           })),
         };
       }),
@@ -671,23 +722,28 @@ export const workflowCatalog = query({
   },
 });
 
-const memberServerAnswer = v.object({ role: v.union(v.literal("owner"), v.literal("member")), convexServer: v.optional(convexServer) });
+const memberServerAnswer = v.object({ role, convexServer: v.optional(convexServer) });
 
 /** The organization's server and the caller's role, for a member; anyone else is refused. */
 export const memberServer = internalQuery({
   args: namedOrganization,
   returns: memberServerAnswer,
   handler: async (ctx, named) => {
-    const { organization, role } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, named.sessionToken), name: named.name });
-    return { role, ...(organization.convexServer === undefined ? {} : { convexServer: organization.convexServer }) };
+    const { organization, role } = await readingMember(ctx.db, named);
+    return { role, ...Struct.pick(organization, ["convexServer"]) };
   },
 });
 
-/** The address Jive's team token may be sent to: a managed server recorded in Jive's own team. */
-function readableServer(server: ConvexServer | undefined): Option.Option<{ readonly url: string; readonly token: string }> {
-  return Option.flatMap(usageReader(), ({ team, token }) =>
-    server?.hosting === "managed" && server.team === team ? Option.some({ url: server.url, token }) : Option.none());
+/** `memberServer`, asked before an action reads the server and again after. */
+async function askMemberServer(ctx: Pick<ActionCtx, "runQuery">, named: { sessionToken: string; name: string }) {
+  const answer: Infer<typeof memberServerAnswer> = await ctx.runQuery(internal.organizations.memberServer, named);
+  return { role: answer.role, maybeServer: Option.fromUndefinedOr(answer.convexServer) };
 }
+
+/** The address Jive's team token may be sent to: a managed server recorded in Jive's own team. */
+const readableServer = (maybeServer: Option.Option<ConvexServer>): Option.Option<{ readonly url: string; readonly team: number; readonly token: string }> =>
+  Option.flatMap(usageReader(), ({ team, token }) =>
+    Option.map(Option.filter(managedServerOf(maybeServer), (server) => server.team === team), ({ url }) => ({ url, team, token })));
 
 /**
  * The workflows installed on the organization's server (`model/organizationWorkflows.ts`), for its members. Membership
@@ -698,14 +754,13 @@ export const workflows = action({
   args: namedOrganization,
   returns: organizationWorkflows,
   handler: async (ctx, named): Promise<Infer<typeof organizationWorkflows>> => {
-    const before: Infer<typeof memberServerAnswer> = await ctx.runQuery(internal.organizations.memberServer, named);
-    if (before.convexServer === undefined) return { status: "read", workflows: [] };
-    const maybeServer = readableServer(before.convexServer);
-    if (Option.isNone(maybeServer)) return { status: "unreadable" };
-    const read = await readWorkflows(maybeServer.value);
-    const after: Infer<typeof memberServerAnswer> = await ctx.runQuery(internal.organizations.memberServer, named);
-    return before.convexServer.hosting === "managed" && sameSnapshotTarget(after.convexServer, before.convexServer)
-      ? read : { status: "unreadable" };
+    const before = await askMemberServer(ctx, named);
+    if (Option.isNone(before.maybeServer)) return { status: "read", workflows: [] };
+    const maybeReadable = readableServer(before.maybeServer);
+    if (Option.isNone(maybeReadable)) return { status: "unreadable" };
+    const read = await readWorkflows(maybeReadable.value);
+    const after = await askMemberServer(ctx, named);
+    return isTargetOf(after.maybeServer, maybeReadable.value) ? read : { status: "unreadable" };
   },
 });
 
@@ -714,6 +769,16 @@ const billingAnswer = v.union(
   v.object({ hosting: v.literal("selfHosted") }),
   v.object({ hosting: v.literal("managed"), usage: v.union(measuredBilling, v.object({ status: v.literal("unavailable") }), v.object({ status: v.literal("ownersOnly") })) }),
 );
+type BillingAnswer = Infer<typeof billingAnswer>;
+const UNAVAILABLE_USAGE = { hosting: "managed", usage: { status: "unavailable" } } as const;
+const OWNERS_ONLY = { hosting: "managed", usage: { status: "ownersOnly" } } as const;
+
+/** What is said of billing before any usage is read: how the server is hosted, and that only owners see a managed one's use. */
+function billingWithoutUsage(maybeServer: Option.Option<ConvexServer>, role: "owner" | "member"): Option.Option<BillingAnswer> {
+  if (Option.isNone(maybeServer)) return Option.some({ hosting: "none" });
+  if (maybeServer.value.hosting !== "managed") return Option.some({ hosting: "selfHosted" });
+  return role === "owner" ? Option.none() : Option.some(OWNERS_ONLY);
+}
 
 /**
  * How the organization's server is hosted, for its members, and for an owner, what a managed one used this month and its
@@ -722,18 +787,18 @@ const billingAnswer = v.union(
 export const billing = action({
   args: namedOrganization,
   returns: billingAnswer,
-  handler: async (ctx, named): Promise<Infer<typeof billingAnswer>> => {
-    const before: Infer<typeof memberServerAnswer> = await ctx.runQuery(internal.organizations.memberServer, named);
-    if (before.convexServer?.hosting !== "managed") return { hosting: before.convexServer?.hosting ?? "none" };
-    if (before.role !== "owner") return { hosting: "managed", usage: { status: "ownersOnly" } };
-    const maybeServer = readableServer(before.convexServer);
-    if (Option.isNone(maybeServer)) return { hosting: "managed", usage: { status: "unavailable" } };
-    const { url, token } = maybeServer.value;
-    const read = await readCurrentMonthUsage({ deploymentUrl: url, token }).then(Option.some, () => Option.none());
-    const after: Infer<typeof memberServerAnswer> = await ctx.runQuery(internal.organizations.memberServer, named);
-    if (after.role !== "owner") return { hosting: "managed", usage: { status: "ownersOnly" } };
-    if (Option.isNone(read) || after.convexServer?.url !== url) return { hosting: "managed", usage: { status: "unavailable" } };
-    return { hosting: "managed", usage: billingOf({ usage: read.value, now: Date.now() }) };
+  handler: async (ctx, named): Promise<BillingAnswer> => {
+    const before = await askMemberServer(ctx, named);
+    const maybeAnswer = billingWithoutUsage(before.maybeServer, before.role);
+    if (Option.isSome(maybeAnswer)) return maybeAnswer.value;
+    const maybeReadable = readableServer(before.maybeServer);
+    if (Option.isNone(maybeReadable)) return UNAVAILABLE_USAGE;
+    const { url, token } = maybeReadable.value;
+    const read = await readCurrentMonthUsage({ deploymentUrl: url, token }).then(Result.succeed, Result.fail);
+    const after = await askMemberServer(ctx, named);
+    if (after.role !== "owner") return OWNERS_ONLY;
+    if (Result.isFailure(read) || !Option.exists(after.maybeServer, (server) => server.url === url)) return UNAVAILABLE_USAGE;
+    return { hosting: "managed", usage: billingOf({ usage: read.success, now: Date.now() }) };
   },
 });
 
@@ -742,11 +807,12 @@ export const workflowsSnapshot = query({
   args: namedOrganization,
   returns: v.union(v.null(), organizationWorkflows),
   handler: async (ctx, named) => {
-    const { organization } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, named.sessionToken), name: named.name });
-    if (!organization.convexServer) return { status: "read" as const, workflows: [] };
-    if (Option.isNone(readableServer(organization.convexServer))) return { status: "unreadable" as const };
-    const row = await ctx.db.query("organizationSnapshots").withIndex("by_organization", q => q.eq("organizationId", organization._id)).unique();
-    return row?.workflows && sameSnapshotTarget(organization.convexServer, row.workflows.target) ? row.workflows.value : null;
+    const { organization } = await readingMember(ctx.db, named);
+    const maybeServer = Option.fromUndefinedOr(organization.convexServer);
+    if (Option.isNone(maybeServer)) return { status: "read" as const, workflows: [] };
+    if (Option.isNone(readableServer(maybeServer))) return { status: "unreadable" as const };
+    const maybeRead = Option.flatMapNullishOr(await snapshotOf(ctx.db, organization._id), (snapshot) => snapshot.workflows);
+    return Option.match(Option.filter(maybeRead, ({ target }) => isTargetOf(maybeServer, target)), { onNone: () => {}, onSome: ({ value }) => value });
   },
 });
 
@@ -754,16 +820,17 @@ export const workflowsSnapshot = query({
 export const billingSnapshot = query({
   args: namedOrganization,
   returns: v.union(v.null(), billingAnswer),
-  handler: async (ctx, named): Promise<Infer<typeof billingAnswer> | null> => {
-    const { organization, role } = await memberOf(ctx.db, { session: await resolveSession(ctx.db, named.sessionToken), name: named.name });
-    const server = organization.convexServer;
-    if (server?.hosting !== "managed") return { hosting: server?.hosting ?? "none" };
-    if (role !== "owner") return { hosting: "managed" as const, usage: { status: "ownersOnly" as const } };
-    if (Option.isNone(readableServer(server))) return { hosting: "managed" as const, usage: { status: "unavailable" as const } };
-    const row = await ctx.db.query("organizationSnapshots").withIndex("by_organization", q => q.eq("organizationId", organization._id)).unique();
-    if (!row?.billing || !sameSnapshotTarget(server, row.billing.target)) return null;
-    const usage = row.billing.month === utcMonth(Date.now()) ? row.billing.value : { status: "unavailable" as const };
-    return { hosting: "managed" as const, usage };
+  handler: async (ctx, named) => {
+    const { organization, role } = await readingMember(ctx.db, named);
+    const maybeServer = Option.fromUndefinedOr(organization.convexServer);
+    const maybeAnswer = billingWithoutUsage(maybeServer, role);
+    if (Option.isSome(maybeAnswer)) return maybeAnswer.value;
+    if (Option.isNone(readableServer(maybeServer))) return UNAVAILABLE_USAGE;
+    const maybeRead = Option.flatMapNullishOr(await snapshotOf(ctx.db, organization._id), (snapshot) => snapshot.billing);
+    return Option.match(Option.filter(maybeRead, ({ target }) => isTargetOf(maybeServer, target)), {
+      onNone: () => {},
+      onSome: ({ month, value }) => (month === utcMonth(Date.now()) ? { hosting: "managed" as const, usage: value } : UNAVAILABLE_USAGE),
+    });
   },
 });
 
@@ -773,6 +840,5 @@ export const initializeMemberships = internalMutation({
   returns: v.null(),
   handler: async (ctx) => {
     for (const organization of await ctx.db.query("organizations").collect()) await initializeOwnerMembership(ctx.db, organization);
-    return null;
   },
 });

@@ -1,12 +1,22 @@
 import { v } from "convex/values";
+import { Option } from "effect";
 import { internal } from "./_generated/api";
-import { internalMutation } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
+import { internalMutation, type DatabaseWriter } from "./_generated/server";
 import { usernameFor } from "./model/naming";
+import { organizationNamed } from "./model/organizationMembership";
 import { isUsernameTaken } from "./model/usernames";
 import { maySeedAdopt } from "./model/organizationOwner";
-import { resourceKindNamed } from "./model/beforeOption";
+import { organizationOfGithubOwner, repositoryWithIds } from "./model/pipelineSessions";
+import { installedImplementation, provisionableKind } from "./model/resourceKinds";
 
-const createdByAPerson = (name: string) => `the organization ${name} was created by a person, so no registration adopts it`;
+/** The organization of that name, made when there is none. Never takes over one a person made. */
+async function registeredOrganization(db: DatabaseWriter, name: string): Promise<Id<"organizations">> {
+  const maybeExisting = await organizationNamed(db, name);
+  if (Option.isNone(maybeExisting)) return await db.insert("organizations", { name, seeded: true });
+  if (!maySeedAdopt(maybeExisting.value)) throw new Error(`the organization ${name} was created by a person, so no registration adopts it`);
+  return maybeExisting.value._id;
+}
 
 /**
  * Scaffolding until `organizations.create` and `codeRepositories.provision` exist (design doc §3, §12 step 3):
@@ -22,21 +32,13 @@ export const organizationWithRepository = internalMutation({
   },
   returns: v.object({ organizationId: v.id("organizations"), codeRepositoryId: v.id("codeRepositories") }),
   handler: async (ctx, { organizationName, repository }) => {
-    const existingOrganization = await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", organizationName)).unique();
-    if (existingOrganization !== null && !maySeedAdopt(existingOrganization)) throw new Error(createdByAPerson(organizationName));
-    const organizationId = existingOrganization?._id ?? await ctx.db.insert("organizations", { name: organizationName, seeded: true });
-    const existingRepository = await ctx.db
-      .query("codeRepositories")
-      .withIndex("by_github_ids", (q) => q.eq("repositoryId", repository.repositoryId).eq("repositoryOwnerId", repository.repositoryOwnerId))
-      .unique();
-    if (existingRepository !== null) {
-      if (existingRepository.organizationId !== organizationId) {
-        throw new Error(`${repository.owner}/${repository.name} is already registered to another organization`);
-      }
-      return { organizationId, codeRepositoryId: existingRepository._id };
+    const organizationId = await registeredOrganization(ctx.db, organizationName);
+    const maybeRepository = await repositoryWithIds(ctx.db, repository);
+    if (Option.isNone(maybeRepository)) return { organizationId, codeRepositoryId: await ctx.db.insert("codeRepositories", { organizationId, ...repository }) };
+    if (maybeRepository.value.organizationId !== organizationId) {
+      throw new Error(`${repository.owner}/${repository.name} is already registered to another organization`);
     }
-    const codeRepositoryId = await ctx.db.insert("codeRepositories", { organizationId, ...repository });
-    return { organizationId, codeRepositoryId };
+    return { organizationId, codeRepositoryId: maybeRepository.value._id };
   },
 });
 
@@ -48,13 +50,13 @@ export const organizationWithRepository = internalMutation({
 export const organization = internalMutation({
   args: { organizationName: v.string(), githubOwner: v.optional(v.object({ id: v.string(), login: v.string() })) },
   returns: v.id("organizations"),
-  handler: async (ctx, { organizationName, githubOwner }) => {
-    const existing = await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", organizationName)).unique();
-    if (existing !== null && !maySeedAdopt(existing)) throw new Error(createdByAPerson(organizationName));
-    const organizationId = existing?._id ?? await ctx.db.insert("organizations", { name: organizationName, seeded: true });
-    if (githubOwner !== undefined) {
-      const bound = await ctx.db.query("organizations").withIndex("by_github_owner_id", (q) => q.eq("githubOwner.id", githubOwner.id)).unique();
-      if (bound !== null && bound._id !== organizationId) throw new Error(`the GitHub account ${githubOwner.login} is already bound to the organization ${bound.name}`);
+  handler: async (ctx, { organizationName, ...binding }) => {
+    const organizationId = await registeredOrganization(ctx.db, organizationName);
+    const maybeOwner = Option.fromUndefinedOr(binding.githubOwner);
+    if (Option.isSome(maybeOwner)) {
+      const githubOwner = maybeOwner.value;
+      const maybeOther = Option.filter(await organizationOfGithubOwner(ctx.db, githubOwner.id), ({ _id }) => _id !== organizationId);
+      if (Option.isSome(maybeOther)) throw new Error(`the GitHub account ${githubOwner.login} is already bound to the organization ${maybeOther.value.name}`);
       await ctx.db.patch(organizationId, { githubOwner });
     }
     return organizationId;
@@ -72,10 +74,11 @@ export const accountWithPasskey = internalMutation({
   args: { webAuthnUserId: v.string(), credentialId: v.string(), publicKey: v.string(), passkeyCreatedAt: v.number() },
   returns: v.object({ username: v.string(), created: v.boolean() }),
   handler: async (ctx, { webAuthnUserId, credentialId, publicKey, passkeyCreatedAt }) => {
-    const existing = await ctx.db.query("passkeys").withIndex("by_credential_id", (q) => q.eq("credentialId", credentialId)).unique();
-    if (existing !== null) {
-      const account = await ctx.db.get(existing.accountId);
-      return { username: account?.username ?? "", created: false };
+    const maybeExisting = Option.fromNullOr(await ctx.db.query("passkeys").withIndex("by_credential_id", (q) => q.eq("credentialId", credentialId)).unique());
+    if (Option.isSome(maybeExisting)) {
+      const maybeAccount = Option.fromNullOr(await ctx.db.get(maybeExisting.value.accountId));
+      // The answer has no way to say the passkey's account is gone but an empty name.
+      return { username: Option.match(maybeAccount, { onNone: () => "", onSome: ({ username }) => username }), created: false };
     }
     const username = usernameFor(webAuthnUserId);
     if (await isUsernameTaken(ctx.db, username)) {
@@ -98,19 +101,16 @@ export const resourceImplementation = internalMutation({
   args: { organizationName: v.string(), kind: v.string(), implementation: v.string() },
   returns: v.null(),
   handler: async (ctx, { organizationName, kind, implementation }) => {
-    const resourceKind = resourceKindNamed(kind);
-    if (resourceKind === undefined) throw new Error(`"${kind}" is not a resource kind this server knows`);
-    if (!resourceKind.implementations.some(({ packageName }) => packageName === implementation)) {
+    const resourceKind = Option.getOrThrowWith(provisionableKind(kind), () => new Error(`"${kind}" is not a resource kind this server knows`));
+    if (Option.isNone(installedImplementation(resourceKind, implementation))) {
       throw new Error(`${implementation} is not an installed implementation of ${kind}`);
     }
-    const organization = await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", organizationName)).unique();
-    if (organization === null) throw new Error(`no organization is named ${organizationName}`);
-    const existing = await ctx.db
+    const organization = Option.getOrThrowWith(await organizationNamed(ctx.db, organizationName), () => new Error(`no organization is named ${organizationName}`));
+    const maybeExisting = Option.fromNullOr(await ctx.db
       .query("resourceImplementations")
       .withIndex("by_organization_and_kind", (q) => q.eq("organizationId", organization._id).eq("kind", kind))
-      .unique();
-    if (existing !== null) await ctx.db.patch(existing._id, { implementation });
+      .unique());
+    if (Option.isSome(maybeExisting)) await ctx.db.patch(maybeExisting.value._id, { implementation });
     else await ctx.db.insert("resourceImplementations", { organizationId: organization._id, kind, implementation });
-    return null;
   },
 });

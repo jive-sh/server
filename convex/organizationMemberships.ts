@@ -1,9 +1,11 @@
 import { ConvexError, v } from "convex/values";
+import { Array as Arr, Option } from "effect";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, mutation, query, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
-import { type Membership } from "./model/memberOrganization";
-import { usernameOf } from "./model/usernames";
-import { accountShownAs, memberOf, membershipOf, resolveAndExtendSession, resolveSession } from "./model/beforeOption";
+import { memberOf, type Membership } from "./model/memberOrganization";
+import { membershipIn } from "./model/organizationMembership";
+import { extendedSession, liveSession } from "./model/sessions";
+import { accountShowing, usernameOf } from "./model/usernames";
 
 /**
  * An organization's users: the accounts with a membership in it, each an owner or a member. Every call acts for the
@@ -20,7 +22,7 @@ const LAST_OWNER = "An organization keeps at least one owner.";
 
 /** The caller, as an owner, and the membership of the user they name. Extends the session: it is a use. */
 async function ownerChanging(db: DatabaseWriter, input: { readonly sessionToken: string; readonly name: string }): Promise<Membership> {
-  const caller = await memberOf(db, { session: await resolveAndExtendSession(db, input.sessionToken), name: input.name });
+  const caller = await memberOf(db, { maybeSession: await extendedSession(db, input.sessionToken), name: input.name });
   if (caller.role !== "owner") throw new ConvexError(NOT_AN_OWNER);
   return caller;
 }
@@ -31,18 +33,17 @@ const membershipsOf = (db: DatabaseReader, organizationId: Id<"organizations">) 
   db.query("organizationMemberships").withIndex("by_organization_and_account", (q) => q.eq("organizationId", organizationId)).collect();
 
 /** The membership of the user named, in the caller's organization. Owner rows are read here, so two owners can't both leave. */
-async function userNamed(db: DatabaseReader, input: { readonly organization: Doc<"organizations">; readonly typed: string }) {
+async function userNamed(db: DatabaseReader, input: { readonly organization: Doc<"organizations">; readonly typed: string }): Promise<Doc<"organizationMemberships">> {
   const username = typedUsername(input.typed);
-  const account = await accountShownAs(db, username);
-  const membership = account === null ? null : await membershipOf(db, input.organization._id, account._id);
-  if (membership === null) throw new ConvexError(`${username} is not a user of this organization.`);
-  return membership;
+  const notAUser = () => new ConvexError(`${username} is not a user of this organization.`);
+  const account = Option.getOrThrowWith(await accountShowing(db, username), notAUser);
+  return Option.getOrThrowWith(await membershipIn(db, input.organization._id, account._id), notAUser);
 }
 
 /** Refuses when `without` is the only owner the organization has. */
 async function keepsAnOwner(db: DatabaseReader, without: Doc<"organizationMemberships">): Promise<void> {
   const owners = (await membershipsOf(db, without.organizationId)).filter((membership) => membership.role === "owner");
-  if (owners.length === 1 && owners[0]!._id === without._id) throw new ConvexError(LAST_OWNER);
+  if (owners.length === 1 && owners.some(({ _id }) => _id === without._id)) throw new ConvexError(LAST_OWNER);
 }
 
 /** The organization's users as the caller sees them, owners first: each one's current username and role, and which is the caller. */
@@ -50,13 +51,12 @@ export const list = query({
   args: { sessionToken: v.string(), name: v.string() },
   returns: v.object({ role, users: v.array(v.object({ username: v.string(), role, you: v.boolean() })) }),
   handler: async (ctx, { sessionToken, name }) => {
-    const caller = await memberOf(ctx.db, { session: await resolveSession(ctx.db, sessionToken), name });
-    const users = await Promise.all((await membershipsOf(ctx.db, caller.organization._id)).map(async (membership) => {
-      const account = await ctx.db.get(membership.accountId);
-      return account === null ? [] : [{ username: usernameOf(account), role: membership.role, you: account._id === caller.account._id }];
-    }));
+    const caller = await memberOf(ctx.db, { maybeSession: await liveSession(ctx.db, sessionToken), name });
+    const users = await Promise.all((await membershipsOf(ctx.db, caller.organization._id)).map(async (membership) =>
+      Option.map(Option.fromNullOr(await ctx.db.get(membership.accountId)), (account) =>
+        ({ username: usernameOf(account), role: membership.role, you: account._id === caller.account._id }))));
     const byRole = (one: Role) => (one === "owner" ? 0 : 1);
-    return { role: caller.role, users: users.flat().sort((a, b) => byRole(a.role) - byRole(b.role) || a.username.localeCompare(b.username)) };
+    return { role: caller.role, users: Arr.getSomes(users).sort((a, b) => byRole(a.role) - byRole(b.role) || a.username.localeCompare(b.username)) };
   },
 });
 
@@ -67,11 +67,9 @@ export const add = mutation({
   handler: async (ctx, { sessionToken, name, username: typed, role }) => {
     const { organization } = await ownerChanging(ctx.db, { sessionToken, name });
     const username = typedUsername(typed);
-    const account = await accountShownAs(ctx.db, username);
-    if (account === null) throw new ConvexError(`No account has the username ${username}.`);
-    if (await membershipOf(ctx.db, organization._id, account._id) !== null) throw new ConvexError(`${username} is already a user of this organization.`);
+    const account = Option.getOrThrowWith(await accountShowing(ctx.db, username), () => new ConvexError(`No account has the username ${username}.`));
+    if (Option.isSome(await membershipIn(ctx.db, organization._id, account._id))) throw new ConvexError(`${username} is already a user of this organization.`);
     await ctx.db.insert("organizationMemberships", { organizationId: organization._id, accountId: account._id, role });
-    return null;
   },
 });
 
@@ -84,7 +82,6 @@ export const setRole = mutation({
     const membership = await userNamed(ctx.db, { organization, typed: username });
     if (role !== "owner") await keepsAnOwner(ctx.db, membership);
     await ctx.db.patch(membership._id, { role });
-    return null;
   },
 });
 
@@ -97,22 +94,22 @@ export const remove = mutation({
     const membership = await userNamed(ctx.db, { organization, typed: username });
     await keepsAnOwner(ctx.db, membership);
     await ctx.db.delete(membership._id);
-    return null;
   },
 });
 
-/** Administrative membership changes, internal only: no account can grant itself access. */
+/** Administrative membership changes, internal only: no account can grant itself access. A null role takes the membership away. */
 export const set = internalMutation({
   args: { organizationId: v.id("organizations"), accountId: v.id("accounts"), role: v.union(v.literal("owner"), v.literal("member"), v.null()) },
   returns: v.null(),
-  handler: async (ctx, { organizationId, accountId, role }) => {
-    if (await ctx.db.get(organizationId) === null || await ctx.db.get(accountId) === null) throw new Error("Organization or account unavailable.");
-    const existing = await ctx.db.query("organizationMemberships").withIndex("by_organization_and_account", (q) => q.eq("organizationId", organizationId).eq("accountId", accountId)).unique();
-    if (role === null) {
-      if (existing !== null) await ctx.db.delete(existing._id);
-    } else if (existing === null) await ctx.db.insert("organizationMemberships", { organizationId, accountId, role });
-    else await ctx.db.patch(existing._id, { role });
+  handler: async (ctx, { organizationId, accountId, ...asked }) => {
+    const [maybeOrganization, maybeAccount] = [Option.fromNullOr(await ctx.db.get(organizationId)), Option.fromNullOr(await ctx.db.get(accountId))];
+    if (Option.isNone(maybeOrganization) || Option.isNone(maybeAccount)) throw new Error("Organization or account unavailable.");
+    const maybeRole = Option.fromNullOr(asked.role);
+    const maybeExisting = await membershipIn(ctx.db, organizationId, accountId);
+    if (Option.isNone(maybeRole)) {
+      if (Option.isSome(maybeExisting)) await ctx.db.delete(maybeExisting.value._id);
+    } else if (Option.isNone(maybeExisting)) await ctx.db.insert("organizationMemberships", { organizationId, accountId, role: maybeRole.value });
+    else await ctx.db.patch(maybeExisting.value._id, { role: maybeRole.value });
     await ctx.db.patch(organizationId, { membershipsInitialized: true });
-    return null;
   },
 });
