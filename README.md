@@ -67,6 +67,8 @@ its account and passkey.
 | `keychain:removePasskeyChallenge`, `keychain:removePasskey` | actions | Remove a passkey, once another of the account's answered an assertion for it |
 | `accounts:me` | query | The session's account and passkeys, and when the session ends (`sessionExpiresAt`), or null |
 | `sessions:renew` | mutation | Extend a live account session to 24 hours from foreground use. Returns `{ username, sessionExpiresAt }` or null for a signed-out session |
+| `sessions:reportPasskeyProvider` | mutation | Record whether the native app holding this session has Jive enabled as an OS passkey provider on its device, extending the live session's expiry |
+| `sessions:passkeyProviders` | query | Live sessions of the caller's account that currently report `passkeyProviderEnabled === true`, with device labels when linked |
 | `accounts:setUsername` | mutation | Set what the account is shown as: 3 to 32 letters, digits and inner hyphens, unique ignoring case. A name an account had stays its own |
 | `accounts:gitIdentity` | query | Read the signed-in account's Git commit identity, returning gitUsername and gitEmail as strings or null |
 | `accounts:setGitIdentity` | mutation | Update either Git commit identity field. Omit a field to keep it, or set it to null or a blank string to clear it. Returns both fields |
@@ -164,7 +166,10 @@ token can't move to another row or rename one. What a device was never told of i
 before 0.26.0, or from a client that doesn't check in, is a row with its dates and no name, and leaves the list when its
 session ends. A machine's claimed request needs no check-in: its key names the row.
 
-`linkedDevices:list` gives each device's name, kind, trust, last use, place, session admin status, and the start of its current session. A device is **active now** when it is signed in and was used within 15 minutes (a check-in, or any call that moves its session's end).
+`linkedDevices:list` gives each device's name, kind, trust, last use, place, session admin status, the start of its current session, and (when a live session on the device has reported it) its OS passkey provider readiness (`passkeyProviderEnabled`, `passkeyProviderUpdatedAt`). A device is **active now** when it is signed in and was used within 15 minutes (a check-in, or any call that moves its session's end).
+
+**OS passkey provider readiness lives on `sessions`.** Each signed-in native Jive app session reports whether Jive is enabled as an OS passkey provider on its device via `sessions:reportPasskeyProvider` (patching only its own session row with `passkeyProviderEnabled` and `passkeyProviderUpdatedAt` and extending session expiry). Web sessions on `jive.sh` (desktop or mobile) read readiness reactively through `sessions:passkeyProviders` or `linkedDevices:list` to detect whether the account has at least one ready device for same-device or WebAuthn QR cross-device passkey setup without localhost probes or Universal Link hacks. Keeping readiness on live session rows also ensures a signed-out or expired native session immediately stops reporting as ready.
+
 `linkedDevices:history` gives its newest entries, at most 50 of each outcome: each passkey sign-in, phone link and program's request, with when,
 where, the program chain, whether it was approved, refused or expired, and by which device. History is kept 90 days
 (`convex/crons.ts` deletes older entries daily), and limited per outcome (100 sign-ins and 100 approvals, 50 each of the rest),

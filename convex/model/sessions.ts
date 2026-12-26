@@ -72,3 +72,21 @@ export async function extendLiveSession(db: DatabaseWriter, session: Doc<"sessio
   await db.patch(session._id, { expiresAt });
   return { ...session, expiresAt };
 }
+
+/** Most recent OS passkey provider report among live sessions; undefined when none has reported. */
+export function latestPasskeyProviderReport(
+  sessions: ReadonlyArray<Pick<Doc<"sessions">, "createdAt" | "passkeyProviderEnabled" | "passkeyProviderUpdatedAt">>,
+): { readonly enabled: boolean; readonly updatedAt?: number } | undefined {
+  let latest: { readonly enabled: boolean; readonly updatedAt?: number; readonly at: number } | undefined;
+  for (const entry of sessions) {
+    if (entry.passkeyProviderEnabled === undefined) continue;
+    const at = entry.passkeyProviderUpdatedAt ?? entry.createdAt;
+    if (latest === undefined || at > latest.at || (at === latest.at && entry.passkeyProviderEnabled && !latest.enabled)) {
+      latest = { enabled: entry.passkeyProviderEnabled, updatedAt: entry.passkeyProviderUpdatedAt, at };
+    }
+  }
+  return latest === undefined ? undefined : {
+    enabled: latest.enabled,
+    ...(latest.updatedAt === undefined ? {} : { updatedAt: latest.updatedAt }),
+  };
+}
