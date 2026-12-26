@@ -6,8 +6,16 @@ import { query } from "./_generated/server";
 export const active = query({
   args: { organizationId: v.string() },
   handler: async (ctx, { organizationId }) =>
-    Option.match(Option.fromNullOr(await ctx.db.query("workerSigningKeys").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).unique()), {
-      onNone: () => {},
-      onSome: Struct.pick(["organization", "keyId", "keyVersion", "sealed", "publicKey"]),
-    }),
+    Option.match(
+      Option.fromNullOr(
+        await ctx.db
+          .query("workerSigningKeys")
+          .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
+          .unique(),
+      ),
+      {
+        onNone: () => {},
+        onSome: Struct.pick(["organization", "keyId", "keyVersion", "sealed", "publicKey"]),
+      },
+    ),
 });

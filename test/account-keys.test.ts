@@ -53,20 +53,27 @@ test("an account keeps the first SSH key stored for it, whether made here or cop
   expect(await copy(key)).toBe("alreadyPresent");
   expect(await refusal(copy(other))).toBe("This account already has a different SSH key in accountKeys.");
   expect(await present(t.run((ctx) => ctx.runQuery(components.accountKeys.ssh.publicKey, { accountId: "one" })))).toEqual({ publicKey: key.publicKey });
-  const created = await Promise.all([t.action(components.accountKeys.ssh.createKey, { accountId: "two" }), t.action(components.accountKeys.ssh.createKey, { accountId: "two" })]);
+  const created = await Promise.all([
+    t.action(components.accountKeys.ssh.createKey, { accountId: "two" }),
+    t.action(components.accountKeys.ssh.createKey, { accountId: "two" }),
+  ]);
   expect(new Set(created.map(({ publicKey }) => publicKey)).size).toBe(1);
 });
 
 test("an account without an SSH key signs nothing", async () => {
   const data = new TextEncoder().encode("data").buffer;
-  expect(await refusal(setUp().action(components.accountKeys.ssh.sign, { accountId: "none", data }))).toBe("This account has no SSH key yet. Create one first.");
+  expect(await refusal(setUp().action(components.accountKeys.ssh.sign, { accountId: "none", data }))).toBe(
+    "This account has no SSH key yet. Create one first.",
+  );
 });
 
 test("a passkey that didn't verify the person makes no account and opens no session", async () => {
   const t = setUp();
   const unverified = await createSoftwarePasskey("jive.sh", { verifiesPerson: false });
   const { options } = await t.action(api.auth.registrationOptions, {});
-  expect(await refusal(t.action(api.auth.register, { challenge: challengeIn(options), response: await unverified.register(options) }))).toContain("could not be verified");
+  expect(await refusal(t.action(api.auth.register, { challenge: challengeIn(options), response: await unverified.register(options) }))).toContain(
+    "could not be verified",
+  );
   expect(await t.run(({ db }) => db.query("accounts").collect())).toEqual([]);
 
   await t.run(async ({ db }) => {
@@ -74,7 +81,9 @@ test("a passkey that didn't verify the person makes no account and opens no sess
     await db.insert("passkeys", { accountId, credentialId: unverified.credentialId, publicKey: unverified.publicKey, createdAt: 1 });
   });
   const signIn = await t.action(api.auth.signInOptions, {});
-  expect(await refusal(t.action(api.auth.signIn, { challenge: challengeIn(signIn.options), response: await unverified.signIn(signIn.options) }))).toContain("could not be verified");
+  expect(await refusal(t.action(api.auth.signIn, { challenge: challengeIn(signIn.options), response: await unverified.signIn(signIn.options) }))).toContain(
+    "could not be verified",
+  );
   expect(await t.run(({ db }) => db.query("sessions").collect())).toEqual([]);
 });
 
@@ -97,7 +106,8 @@ test("only a response from an Android app has the website asked which apps it al
   const relyingParty = { id: "jive.sh", origin: "https://jive.sh" };
   const originsFor = (clientData: string) => Effect.runPromise(allowedOrigins({ relyingParty, response: { response: { clientDataJSON: btoa(clientData) } } }));
   try {
-    for (const clientData of [JSON.stringify({ origin: "https://jive.sh" }), "not json", JSON.stringify({ origin: 1 })]) expect(await originsFor(clientData)).toEqual(["https://jive.sh"]);
+    for (const clientData of [JSON.stringify({ origin: "https://jive.sh" }), "not json", JSON.stringify({ origin: 1 })])
+      expect(await originsFor(clientData)).toEqual(["https://jive.sh"]);
     expect(asked).toEqual([]);
     expect(await originsFor(JSON.stringify({ origin: "android:apk-key-hash:x" }))).toEqual(["https://jive.sh"]);
     expect(asked).toEqual(["https://jive.sh/.well-known/assetlinks.json"]);

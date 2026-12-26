@@ -56,14 +56,21 @@ test("a session on another account's admin device, and one on no device, may not
 
 test("a pipeline signs in only with GitHub's token, and only a deploy job's", async () => {
   const { t } = await twoAccounts();
-  expect(await t.action(api.pipelineSessions.signIn, {})).toEqual({ status: "refused", reason: "the call carries no GitHub Actions ID token for https://api.jive.sh" });
-  expect(await t.withIdentity({ issuer: "https://token.actions.githubusercontent.com" }).action(api.pipelineSessions.signIn, {})).toMatchObject({ status: "refused" });
+  expect(await t.action(api.pipelineSessions.signIn, {})).toEqual({
+    status: "refused",
+    reason: "the call carries no GitHub Actions ID token for https://api.jive.sh",
+  });
+  expect(await t.withIdentity({ issuer: "https://token.actions.githubusercontent.com" }).action(api.pipelineSessions.signIn, {})).toMatchObject({
+    status: "refused",
+  });
   expect(await t.run(({ db }) => db.query("pipelineSessions").collect())).toEqual([]);
 });
 
 test("signing a device out deletes its approval registration, so its push token is free again", async () => {
   const { t, now, signIn, owner, admin } = await twoAccounts();
-  await t.run(({ db }) => db.insert("approvalDevices", { accountId: owner, deviceId: admin, expoPushToken: "ExponentPushToken[one]", label: "Phone", createdAt: now }));
+  await t.run(({ db }) =>
+    db.insert("approvalDevices", { accountId: owner, deviceId: admin, expoPushToken: "ExponentPushToken[one]", label: "Phone", createdAt: now }),
+  );
   await t.mutation(api.linkedDevices.signOut, { sessionToken: await signIn(owner, { deviceId: admin }), deviceId: admin });
   expect(await t.run(({ db }) => db.query("approvalDevices").collect())).toEqual([]);
 });
@@ -71,11 +78,16 @@ test("signing a device out deletes its approval registration, so its push token 
 test("a member who owns no organization is no owner, whatever organization they belong to", async () => {
   const { t, signIn, owner, other } = await twoAccounts();
   await t.run(async ({ db }) => {
-    const organizationId = await db.insert("organizations", { name: "acme", seeded: true, convexServer: { hosting: "managed", url: "https://acme.convex.cloud", team: 1 } });
+    const organizationId = await db.insert("organizations", {
+      name: "acme",
+      seeded: true,
+      convexServer: { hosting: "managed", url: "https://acme.convex.cloud", team: 1 },
+    });
     await db.insert("organizationMemberships", { organizationId, accountId: owner, role: "owner" });
     await db.insert("organizationMemberships", { organizationId, accountId: other, role: "member" });
   });
-  const serversOf = async (accountId: Id<"accounts">) => await t.query(internal.organizations.ownedManagedServers, { sessionToken: await signIn(accountId, {}), team: 1 });
+  const serversOf = async (accountId: Id<"accounts">) =>
+    await t.query(internal.organizations.ownedManagedServers, { sessionToken: await signIn(accountId, {}), team: 1 });
   expect(await serversOf(owner)).toEqual({ status: "owner", managed: [{ name: "acme", url: "https://acme.convex.cloud" }] });
   expect(await serversOf(other)).toEqual({ status: "ownsNone" });
 });
@@ -94,9 +106,16 @@ test("a repository chosen as required manages no environment for an organization
   const { t } = await twoAccounts();
   const ids = await t.run(async ({ db }) => {
     const organizationId = await db.insert("organizations", { name: "acme", seeded: true, githubOwner: { id: "1", login: "acme" } });
-    const codeRepositoryId = await db.insert("codeRepositories", { organizationId, repositoryId: "10", repositoryOwnerId: "2", owner: "someone", name: "infra" });
+    const codeRepositoryId = await db.insert("codeRepositories", {
+      organizationId,
+      repositoryId: "10",
+      repositoryOwnerId: "2",
+      owner: "someone",
+      name: "infra",
+    });
     await db.patch(organizationId, { convexServer: { hosting: "managed", url: "https://acme.convex.cloud", team: 1, codeRepositoryId } });
-    for (const name of SERVER_DEPLOYING_RESOURCES) await db.insert("organizationRequiredResources", { organizationId, name, provider: "git-host", type: "repository", codeRepositoryId });
+    for (const name of SERVER_DEPLOYING_RESOURCES)
+      await db.insert("organizationRequiredResources", { organizationId, name, provider: "git-host", type: "repository", codeRepositoryId });
     return { organizationId, codeRepositoryId };
   });
   expect(await t.query(internal.organizations.deployTarget, ids)).toMatchObject({ status: "allowed", mayManageEnvironment: false });
@@ -107,13 +126,25 @@ test("a repository chosen as required manages no environment for an organization
 /** Both steps refuse such an event, so each is asked alone: together, one could lose its check unnoticed. */
 test("the claims and the permission each refuse a run a CI job may not come from", () => {
   const claims = {
-    issuer: "https://token.actions.githubusercontent.com", subject: "build", repository_id: "a", repository_owner_id: "owner", repository: "acme/site",
-    workflow_ref: "acme/site/.github/workflows/pipeline.yml@refs/heads/main", job_workflow_ref: SHARED_PIPELINE_WORKFLOW_REF,
-    ref: "refs/heads/main", runner_environment: "github-hosted", ref_protected: "true",
+    issuer: "https://token.actions.githubusercontent.com",
+    subject: "build",
+    repository_id: "a",
+    repository_owner_id: "owner",
+    repository: "acme/site",
+    workflow_ref: "acme/site/.github/workflows/pipeline.yml@refs/heads/main",
+    job_workflow_ref: SHARED_PIPELINE_WORKFLOW_REF,
+    ref: "refs/heads/main",
+    runner_environment: "github-hosted",
+    ref_protected: "true",
   };
   // The type names no such event, so the job is read from JSON, as a claim is.
-  const jobFrom = (eventName: string) => JSON.parse(JSON.stringify({ ref: claims.ref, refProtected: true, eventName, jobWorkflowRef: SHARED_PIPELINE_WORKFLOW_REF }));
-  for (const { event, allowed } of [{ event: "push", allowed: true }, { event: "schedule", allowed: false }, { event: "pull_request_target", allowed: false }]) {
+  const jobFrom = (eventName: string) =>
+    JSON.parse(JSON.stringify({ ref: claims.ref, refProtected: true, eventName, jobWorkflowRef: SHARED_PIPELINE_WORKFLOW_REF }));
+  for (const { event, allowed } of [
+    { event: "push", allowed: true },
+    { event: "schedule", allowed: false },
+    { event: "pull_request_target", allowed: false },
+  ]) {
     expect(Result.isSuccess(Effect.runSync(Effect.result(authorizePipelineCiIdentity({ ...claims, event_name: event })))), event).toBe(allowed);
     expect(Result.isSuccess(Effect.runSync(Effect.result(authorizeSharedPipelineCiJob(jobFrom(event))))), event).toBe(allowed);
   }

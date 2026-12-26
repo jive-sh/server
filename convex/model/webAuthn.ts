@@ -1,9 +1,4 @@
-import {
-  generateAuthenticationOptions,
-  generateRegistrationOptions,
-  verifyAuthenticationResponse,
-  verifyRegistrationResponse,
-} from "@simplewebauthn/server";
+import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse } from "@simplewebauthn/server";
 import { Data, Effect, Option, Schema, SchemaIssue, pipe } from "effect";
 import { optionalField } from "./optionalField";
 import { fromBase64Url, toBase64Url } from "./tokens";
@@ -72,7 +67,10 @@ const AuthenticationResponse = Schema.Struct({
 });
 
 const formatIssue = SchemaIssue.makeFormatterDefault();
-const decodeResponse = <A>(schema: Schema.Codec<A, unknown>, input: { readonly response: unknown; readonly ceremony: string }): Effect.Effect<A, CeremonyFailed> =>
+const decodeResponse = <A>(
+  schema: Schema.Codec<A, unknown>,
+  input: { readonly response: unknown; readonly ceremony: string },
+): Effect.Effect<A, CeremonyFailed> =>
   Effect.mapError(Schema.decodeUnknownEffect(schema)(input.response), ({ issue }) => failed(input.ceremony, formatIssue(issue)));
 
 /** Options as JSON: the library sets fields it leaves empty (`extensions`), which Convex's return validation refuses. */
@@ -91,16 +89,18 @@ export function registrationOptions(input: {
   readonly excludeCredentialIds: ReadonlyArray<string>;
 }): Effect.Effect<unknown> {
   return Effect.map(
-    Effect.promise(() => generateRegistrationOptions({
-      rpID: input.relyingParty.id,
-      rpName: "Jive",
-      userName: input.username,
-      userID: new TextEncoder().encode(input.webAuthnUserId),
-      challenge: fromBase64Url(input.challenge),
-      attestationType: "none",
-      authenticatorSelection: { residentKey: "required", userVerification: "required" },
-      excludeCredentials: input.excludeCredentialIds.map((id) => ({ id })),
-    })),
+    Effect.promise(() =>
+      generateRegistrationOptions({
+        rpID: input.relyingParty.id,
+        rpName: "Jive",
+        userName: input.username,
+        userID: new TextEncoder().encode(input.webAuthnUserId),
+        challenge: fromBase64Url(input.challenge),
+        attestationType: "none",
+        authenticatorSelection: { residentKey: "required", userVerification: "required" },
+        excludeCredentials: input.excludeCredentialIds.map((id) => ({ id })),
+      }),
+    ),
     asJson,
   );
 }
@@ -115,13 +115,14 @@ export function verifyRegistration(input: {
   return Effect.gen(function* () {
     const response = yield* decodeResponse(RegistrationResponse, { response: input.response, ceremony: "registration" });
     const verification = yield* Effect.tryPromise({
-      try: () => verifyRegistrationResponse({
-        response: { ...response, clientExtensionResults: {} },
-        expectedChallenge: input.challenge,
-        expectedOrigin: [...input.expectedOrigins],
-        expectedRPID: input.relyingParty.id,
-        requireUserVerification: true,
-      }),
+      try: () =>
+        verifyRegistrationResponse({
+          response: { ...response, clientExtensionResults: {} },
+          expectedChallenge: input.challenge,
+          expectedOrigin: [...input.expectedOrigins],
+          expectedRPID: input.relyingParty.id,
+          requireUserVerification: true,
+        }),
       catch: (cause) => failed("registration", reasonOf(cause)),
     });
     if (!verification.verified) return yield* new CeremonyFailed({ message: "The passkey could not be verified" });
@@ -140,12 +141,14 @@ export function authenticationOptions(input: {
   readonly allowCredentialIds: ReadonlyArray<string>;
 }): Effect.Effect<unknown> {
   return Effect.map(
-    Effect.promise(() => generateAuthenticationOptions({
-      rpID: input.relyingParty.id,
-      challenge: fromBase64Url(input.challenge),
-      allowCredentials: input.allowCredentialIds.map((id) => ({ id })),
-      userVerification: "required",
-    })),
+    Effect.promise(() =>
+      generateAuthenticationOptions({
+        rpID: input.relyingParty.id,
+        challenge: fromBase64Url(input.challenge),
+        allowCredentials: input.allowCredentialIds.map((id) => ({ id })),
+        userVerification: "required",
+      }),
+    ),
     asJson,
   );
 }
@@ -162,17 +165,21 @@ export function verifyAuthentication(input: {
   readonly passkey: { readonly credentialId: string; readonly publicKey: string };
 }): Effect.Effect<void, CeremonyFailed> {
   return Effect.gen(function* () {
-    const { response: { userHandle, ...answer }, ...named } = yield* decodeResponse(AuthenticationResponse, { response: input.response, ceremony: "sign-in" });
+    const {
+      response: { userHandle, ...answer },
+      ...named
+    } = yield* decodeResponse(AuthenticationResponse, { response: input.response, ceremony: "sign-in" });
     const verification = yield* Effect.tryPromise({
-      try: () => verifyAuthenticationResponse({
-        response: { ...named, response: { ...answer, ...optionalField("userHandle", userHandle) }, clientExtensionResults: {} },
-        expectedChallenge: input.challenge,
-        expectedOrigin: [...input.expectedOrigins],
-        expectedRPID: input.relyingParty.id,
-        requireUserVerification: true,
-        // Always zero: no counter is kept (see `passkeys` in the schema).
-        credential: { id: input.passkey.credentialId, publicKey: fromBase64Url(input.passkey.publicKey), counter: 0 },
-      }),
+      try: () =>
+        verifyAuthenticationResponse({
+          response: { ...named, response: { ...answer, ...optionalField("userHandle", userHandle) }, clientExtensionResults: {} },
+          expectedChallenge: input.challenge,
+          expectedOrigin: [...input.expectedOrigins],
+          expectedRPID: input.relyingParty.id,
+          requireUserVerification: true,
+          // Always zero: no counter is kept (see `passkeys` in the schema).
+          credential: { id: input.passkey.credentialId, publicKey: fromBase64Url(input.passkey.publicKey), counter: 0 },
+        }),
       catch: (cause) => failed("sign-in", reasonOf(cause)),
     });
     if (!verification.verified) return yield* new CeremonyFailed({ message: "The passkey could not be verified" });

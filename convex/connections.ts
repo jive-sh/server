@@ -29,7 +29,10 @@ export const openNpmConnectionRequest = internalAction({
   args: { organizationName: v.string() },
   returns: v.object({ requestId: v.string(), deploymentUrl: v.string() }),
   handler: async (ctx, { organizationName }) => {
-    const deploymentUrl = Option.getOrThrowWith(Option.fromUndefinedOr(process.env["CONVEX_CLOUD_URL"]), () => new Error("CONVEX_CLOUD_URL is not set on this deployment"));
+    const deploymentUrl = Option.getOrThrowWith(
+      Option.fromUndefinedOr(process.env["CONVEX_CLOUD_URL"]),
+      () => new Error("CONVEX_CLOUD_URL is not set on this deployment"),
+    );
     const requestId = mintSecret("");
     await ctx.runMutation(internal.connections.storeNpmConnectionRequest, { organizationName, requestHash: await sha256Hex(requestId) });
     return { requestId, deploymentUrl };
@@ -40,7 +43,10 @@ export const storeNpmConnectionRequest = internalMutation({
   args: { organizationName: v.string(), requestHash: v.string() },
   returns: v.null(),
   handler: async (ctx, { organizationName, requestHash }) => {
-    const organization = Option.getOrThrowWith(await organizationNamed(ctx.db, organizationName), () => new Error(`no organization is named ${organizationName}`));
+    const organization = Option.getOrThrowWith(
+      await organizationNamed(ctx.db, organizationName),
+      () => new Error(`no organization is named ${organizationName}`),
+    );
     await ctx.db.insert("connectionRequests", { organizationId: organization._id, connector: "npm", requestHash, expiresAt: Date.now() + REQUEST_MS });
   },
 });
@@ -50,7 +56,12 @@ export const redeemNpmConnectionRequest = internalMutation({
   args: { requestHash: v.string() },
   returns: v.union(v.null(), v.id("organizations")),
   handler: async (ctx, { requestHash }) => {
-    const maybeRequest = Option.fromNullOr(await ctx.db.query("connectionRequests").withIndex("by_request_hash", (q) => q.eq("requestHash", requestHash)).unique());
+    const maybeRequest = Option.fromNullOr(
+      await ctx.db
+        .query("connectionRequests")
+        .withIndex("by_request_hash", (q) => q.eq("requestHash", requestHash))
+        .unique(),
+    );
     if (Option.isNone(maybeRequest)) return;
     await ctx.db.delete(maybeRequest.value._id);
     if (maybeRequest.value.expiresAt <= Date.now()) return;
@@ -127,7 +138,10 @@ export const connectJira = action({
       organization: maybeOrganization.value,
       reach: ["*"],
       blob,
-      requested: [{ provider: "task-board", resourceType: "board" }, { provider: "task-board", resourceType: "task" }],
+      requested: [
+        { provider: "task-board", resourceType: "board" },
+        { provider: "task-board", resourceType: "task" },
+      ],
     });
     if (answer.status === "refused") return answer;
     return { status: "connected" as const, account: answer.account.name, ...Struct.pick(answer, ["previousNotEnded"]) };
@@ -138,7 +152,11 @@ export const connectJira = action({
 export const mayConnect = internalMutation({
   args: { sessionToken: v.string() },
   returns: v.union(
-    v.object({ status: v.literal("allowed"), owner: v.id("accounts"), uses: v.array(v.object({ organization: v.id("organizations"), reach: v.array(v.string()) })) }),
+    v.object({
+      status: v.literal("allowed"),
+      owner: v.id("accounts"),
+      uses: v.array(v.object({ organization: v.id("organizations"), reach: v.array(v.string()) })),
+    }),
     refusal,
   ),
   handler: async (ctx, { sessionToken }) => {
@@ -160,18 +178,19 @@ export const connectable = query({
     if (Option.isNone(maybeAccount)) return { organizations: [] };
     const { owned, uses } = await githubUsesOfAccount(ctx.db, maybeAccount.value._id);
     const served = new Set(uses.map(({ organization }) => organization));
-    return { organizations: owned.filter(({ _id }) => served.has(_id)).map(({ name }) => name).sort((left, right) => left.localeCompare(right)) };
+    return {
+      organizations: owned
+        .filter(({ _id }) => served.has(_id))
+        .map(({ name }) => name)
+        .sort((left, right) => left.localeCompare(right)),
+    };
   },
 });
 
 /** Disconnects the selected organization's use of the shared GitHub sign-in. */
 export const disconnect = action({
   args: { sessionToken: v.string(), system, organizationName: v.string() },
-  returns: v.union(
-    v.object({ status: v.literal("disconnected"), notEnded: v.optional(v.string()) }),
-    v.object({ status: v.literal("missing") }),
-    refusal,
-  ),
+  returns: v.union(v.object({ status: v.literal("disconnected"), notEnded: v.optional(v.string()) }), v.object({ status: v.literal("missing") }), refusal),
   handler: async (ctx, { sessionToken, organizationName }) => {
     const maybeOrganization = Option.fromNullOr(await ctx.runQuery(internal.connections.ownedOrganization, { sessionToken, organizationName }));
     if (Option.isNone(maybeOrganization)) return { status: "missing" as const };
@@ -191,7 +210,7 @@ export const ownedOrganization = internalQuery({
     const maybeOrganization = await organizationNamed(ctx.db, organizationName);
     if (Option.isNone(maybeOrganization)) return;
     const organizationId = maybeOrganization.value._id;
-    if (!await isOwnerOf(ctx.db, organizationId, maybeAccount.value._id)) return;
+    if (!(await isOwnerOf(ctx.db, organizationId, maybeAccount.value._id))) return;
     return organizationId;
   },
 });

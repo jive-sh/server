@@ -92,9 +92,12 @@ test("phone and browser check-ins renew as well", async () => {
     const { t, session } = await fixture();
     setSystemTime(T0 + 23 * hour);
     for (const kind of ["phone", "browser"] as const) {
-      expect(await t.mutation(internal.linkedDevices.checkIn, {
-        ...args, device: { kind, osName: kind, secretHash: "app-secret" },
-      })).toEqual({ status: "recorded" });
+      expect(
+        await t.mutation(internal.linkedDevices.checkIn, {
+          ...args,
+          device: { kind, osName: kind, secretHash: "app-secret" },
+        }),
+      ).toEqual({ status: "recorded" });
       expect((await present(session())).expiresAt).toBeGreaterThanOrEqual(T0 + 23 * hour + SESSION_MS);
     }
   } finally {

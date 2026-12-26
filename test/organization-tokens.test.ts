@@ -16,7 +16,9 @@ import type { Row } from "./support/calls";
 const SEALING_KEY = new Uint8Array(32).fill(9);
 const variables = ["CONNECTION_KEY"];
 const before = Object.fromEntries(Object.entries(process.env).filter(([name]) => variables.includes(name)));
-beforeEach(() => { process.env["CONNECTION_KEY"] = `1:${btoa(String.fromCharCode(...SEALING_KEY))}`; });
+beforeEach(() => {
+  process.env["CONNECTION_KEY"] = `1:${btoa(String.fromCharCode(...SEALING_KEY))}`;
+});
 afterEach(() => {
   Reflect.deleteProperty(crypto.subtle, "sign");
   for (const name of variables) delete process.env[name];
@@ -53,7 +55,7 @@ async function setUp({ active, workerOrganization }: { readonly active: Active; 
   t.registerComponent("accountKeys", accountKeysSchema, {
     "../convex/components/accountKeys/_generated/api.ts": () => import("../convex/components/accountKeys/_generated/api"),
     "../convex/components/accountKeys/accessTokenSigningKey.ts": async () => ({
-      ...await import("../convex/components/accountKeys/accessTokenSigningKey"),
+      ...(await import("../convex/components/accountKeys/accessTokenSigningKey")),
       active: queryGeneric({
         args: {},
         handler: async (ctx) => {
@@ -64,14 +66,15 @@ async function setUp({ active, workerOrganization }: { readonly active: Active; 
         },
       }),
     }),
-    "../convex/components/accountKeys/workerSigningKeys.ts": () => Promise.resolve({
-      active: queryGeneric({
-        handler: () => {
-          workerKeyReads += 1;
-          return workerKeyReads === 1 ? workerKey : changedKey(workerKey, active);
-        },
+    "../convex/components/accountKeys/workerSigningKeys.ts": () =>
+      Promise.resolve({
+        active: queryGeneric({
+          handler: () => {
+            workerKeyReads += 1;
+            return workerKeyReads === 1 ? workerKey : changedKey(workerKey, active);
+          },
+        }),
       }),
-    }),
   });
   const now = Date.now();
   const tokenHash = await sha256Hex(sessionToken);
@@ -80,12 +83,23 @@ async function setUp({ active, workerOrganization }: { readonly active: Active; 
   const ids = await t.run(async ({ db }) => {
     const account = await db.insert("accounts", { username: "owner", webAuthnUserId: "owner", createdAt: now });
     const other = await db.insert("accounts", { username: "other", webAuthnUserId: "other", createdAt: now });
-    const organization = await db.insert("organizations", { name: "jive-sh", membershipsInitialized: true, convexServer: { hosting: "managed", url: SERVER, team: 1 } });
+    const organization = await db.insert("organizations", {
+      name: "jive-sh",
+      membershipsInitialized: true,
+      convexServer: { hosting: "managed", url: SERVER, team: 1 },
+    });
     const membership = await db.insert("organizationMemberships", { organizationId: organization, accountId: account, role: "owner" });
     await db.insert("organizationMemberships", { organizationId: organization, accountId: other, role: "owner" });
     const computerOf = (accountId: typeof account) => db.insert("linkedDevices", { accountId, kind: "computer", publicKey, trusted: false, firstSeenAt: now });
     const device = await computerOf(account);
-    const session = await db.insert("sessions", { accountId: account, deviceId: device, tokenHash, origin: "browser", createdAt: now, expiresAt: now + 60_000 });
+    const session = await db.insert("sessions", {
+      accountId: account,
+      deviceId: device,
+      tokenHash,
+      origin: "browser",
+      createdAt: now,
+      expiresAt: now + 60_000,
+    });
     return { account, other, organization, membership, session, twin: await computerOf(account), others: await computerOf(other) };
   });
   const setServer = (server: Pick<Row<"organizations">, "convexServer">) => t.run(({ db }) => db.patch(ids.organization, server));

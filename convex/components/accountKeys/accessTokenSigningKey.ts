@@ -10,7 +10,15 @@ import { toBase64Url } from "../../model/tokens";
  * (`organizations:accessToken`). It is never a worker key and never touches `workerSigningKeys`.
  */
 
-const publicKey = v.object({ kty: v.literal("EC"), crv: v.literal("P-256"), x: v.string(), y: v.string(), alg: v.literal("ES256"), use: v.literal("sig"), kid: v.string() });
+const publicKey = v.object({
+  kty: v.literal("EC"),
+  crv: v.literal("P-256"),
+  x: v.string(),
+  y: v.string(),
+  alg: v.literal("ES256"),
+  use: v.literal("sig"),
+  kid: v.string(),
+});
 const signingKey = v.object({ keyId: v.string(), keyVersion: v.number(), sealed: v.string(), publicKey });
 type SigningKey = Infer<typeof signingKey>;
 
@@ -39,12 +47,17 @@ export const ensure = action({
     const { x, y } = coordinatesOf(await crypto.subtle.exportKey("jwk", pair.publicKey));
     const keyId = crypto.randomUUID();
     const privateKey = toBase64Url(new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey)));
-    const { sealed, keyVersion } = await Effect.runPromise(pipe(
-      sealWithDeploymentKey(JSON.stringify({ keyId, privateKey })),
-      Effect.mapError((e) => new Error(`the access token key: ${e.message}`)),
-    ));
+    const { sealed, keyVersion } = await Effect.runPromise(
+      pipe(
+        sealWithDeploymentKey(JSON.stringify({ keyId, privateKey })),
+        Effect.mapError((e) => new Error(`the access token key: ${e.message}`)),
+      ),
+    );
     return await ctx.runMutation(internal.accessTokenSigningKey.store, {
-      keyId, keyVersion, sealed, publicKey: { kty: "EC", crv: "P-256", x, y, alg: "ES256", use: "sig", kid: keyId },
+      keyId,
+      keyVersion,
+      sealed,
+      publicKey: { kty: "EC", crv: "P-256", x, y, alg: "ES256", use: "sig", kid: keyId },
     });
   },
 });

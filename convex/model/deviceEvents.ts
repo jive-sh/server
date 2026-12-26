@@ -39,8 +39,15 @@ const encodeDeviceRange = Schema.encodeSync(Schema.Tuple([Schema.Literal("device
 
 /** The entries of one outcome of a device (or of no known device), the newest first. */
 export const eventsOf = (db: DatabaseReader, { accountId, maybeDeviceId, outcome }: OutcomeOfDevice) =>
-  db.query("deviceEvents").withIndex("by_account_device_and_outcome", (q) =>
-    q.eq("accountId", accountId).eq(...encodeDeviceRange(["deviceId", maybeDeviceId])).eq("outcome", outcome)).order("desc");
+  db
+    .query("deviceEvents")
+    .withIndex("by_account_device_and_outcome", (q) =>
+      q
+        .eq("accountId", accountId)
+        .eq(...encodeDeviceRange(["deviceId", maybeDeviceId]))
+        .eq("outcome", outcome),
+    )
+    .order("desc");
 
 /** Deletes the oldest entries of the same device and outcome beyond the limit. */
 async function trimEvents(db: DatabaseWriter, of: OutcomeOfDevice): Promise<void> {
@@ -50,19 +57,31 @@ async function trimEvents(db: DatabaseWriter, of: OutcomeOfDevice): Promise<void
 }
 
 /** Limits every outcome of a device that entries were moved to. */
-export async function trimEveryOutcome(db: DatabaseWriter, device: { readonly accountId: Id<"accounts">; readonly deviceId: Id<"linkedDevices"> }): Promise<void> {
+export async function trimEveryOutcome(
+  db: DatabaseWriter,
+  device: { readonly accountId: Id<"accounts">; readonly deviceId: Id<"linkedDevices"> },
+): Promise<void> {
   for (const outcome of Struct.keys(MAX_EVENTS)) await trimEvents(db, { accountId: device.accountId, maybeDeviceId: Option.some(device.deviceId), outcome });
 }
 
 /** The entry of a request in one account's history; a request another account approved has one in each. */
-export async function entryOfRequest(db: DatabaseReader, input: { readonly requestId: Id<"signInRequests">; readonly accountId: Id<"accounts"> }): Promise<Option.Option<DeviceEvent>> {
-  const events = await db.query("deviceEvents").withIndex("by_request", (q) => q.eq("requestId", input.requestId)).collect();
+export async function entryOfRequest(
+  db: DatabaseReader,
+  input: { readonly requestId: Id<"signInRequests">; readonly accountId: Id<"accounts"> },
+): Promise<Option.Option<DeviceEvent>> {
+  const events = await db
+    .query("deviceEvents")
+    .withIndex("by_request", (q) => q.eq("requestId", input.requestId))
+    .collect();
   return Arr.findFirst(events, (event) => event.accountId === input.accountId);
 }
 
 /** A request that ended without being approved or refused expired, in every account's history it is in. */
 export async function expireRequestEvents(db: DatabaseWriter, requestId: Id<"signInRequests">): Promise<void> {
-  for (const event of await db.query("deviceEvents").withIndex("by_request", (q) => q.eq("requestId", requestId)).collect()) {
+  for (const event of await db
+    .query("deviceEvents")
+    .withIndex("by_request", (q) => q.eq("requestId", requestId))
+    .collect()) {
     if (event.outcome === "pending") await changeEvent(db, { ...event, outcome: "expired" });
   }
 }

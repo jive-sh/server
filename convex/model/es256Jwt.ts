@@ -1,7 +1,7 @@
-import { fromBase64Url, toBase64Url } from './tokens';
+import { fromBase64Url, toBase64Url } from "./tokens";
 
 /** The `iss` of every token this server signs: worker tokens and organization access tokens. */
-export const JIVE_TOKEN_ISSUER = 'https://api.jive.sh';
+export const JIVE_TOKEN_ISSUER = "https://api.jive.sh";
 
 const encode = (value: unknown) => toBase64Url(new TextEncoder().encode(JSON.stringify(value)));
 
@@ -12,8 +12,8 @@ export async function signEs256Jwt(input: {
   readonly typ: string;
   readonly claims: Readonly<Record<string, unknown>>;
 }): Promise<string> {
-  const unsigned = encode({ alg: 'ES256', typ: input.typ, kid: input.keyId }) + '.' + encode(input.claims);
-  const key = await crypto.subtle.importKey('pkcs8', fromBase64Url(input.privateKey), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
-  const signature = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(unsigned));
-  return unsigned + '.' + toBase64Url(new Uint8Array(signature));
+  const unsigned = encode({ alg: "ES256", typ: input.typ, kid: input.keyId }) + "." + encode(input.claims);
+  const key = await crypto.subtle.importKey("pkcs8", fromBase64Url(input.privateKey), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+  const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(unsigned));
+  return unsigned + "." + toBase64Url(new Uint8Array(signature));
 }

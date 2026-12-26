@@ -15,7 +15,10 @@ export interface Membership {
 const notAMember = () => new ConvexError(NOT_A_MEMBER);
 
 /** The caller's membership, or a refusal that doesn't say whether the organization exists. */
-export async function memberOf(db: DatabaseReader, input: { readonly maybeSession: Option.Option<Doc<"sessions">>; readonly name: string }): Promise<Membership> {
+export async function memberOf(
+  db: DatabaseReader,
+  input: { readonly maybeSession: Option.Option<Doc<"sessions">>; readonly name: string },
+): Promise<Membership> {
   const account = Option.getOrThrowWith(await accountOf(db, input.maybeSession), notSignedIn);
   const organization = Option.getOrThrowWith(await organizationNamed(db, input.name), notAMember);
   const { role } = Option.getOrThrowWith(await membershipIn(db, organization._id, account._id), notAMember);

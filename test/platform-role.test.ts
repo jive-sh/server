@@ -25,12 +25,16 @@ const MANAGED_NEEDS_BILLING = "Managed organizations need billing details, which
 async function accounts(names: ReadonlyArray<string>) {
   const t = convexTest(schema, modules);
   const now = Date.now();
-  const created = await t.run(async (ctx) => Promise.all(names.map(async (username) => {
-    const accountId = await ctx.db.insert("accounts", { username, webAuthnUserId: `${username}-handle`, createdAt: now });
-    const sessionToken = `${username}-session`;
-    await ctx.db.insert("sessions", { accountId, tokenHash: await sha256Hex(sessionToken), origin: "browser", createdAt: now, expiresAt: now + 60_000 });
-    return { username, accountId, sessionToken };
-  })));
+  const created = await t.run(async (ctx) =>
+    Promise.all(
+      names.map(async (username) => {
+        const accountId = await ctx.db.insert("accounts", { username, webAuthnUserId: `${username}-handle`, createdAt: now });
+        const sessionToken = `${username}-session`;
+        await ctx.db.insert("sessions", { accountId, tokenHash: await sha256Hex(sessionToken), origin: "browser", createdAt: now, expiresAt: now + 60_000 });
+        return { username, accountId, sessionToken };
+      }),
+    ),
+  );
   return { t, first: firstOf(created), second: nthOf(created, 1) };
 }
 
@@ -45,7 +49,12 @@ const mayCreateManaged = async (t: Fixture["t"], account: Account) => {
 };
 
 const insertSelfHosted = (t: Fixture["t"], account: Account, name: string) =>
-  t.mutation(internal.organizations.insert, { name, convexServer: { hosting: "selfHosted", url: `https://${name}.example` }, createdByAccountId: account.accountId, sessionToken: account.sessionToken });
+  t.mutation(internal.organizations.insert, {
+    name,
+    convexServer: { hosting: "selfHosted", url: `https://${name}.example` },
+    createdByAccountId: account.accountId,
+    sessionToken: account.sessionToken,
+  });
 
 test("any signed-in account creates a self-hosted organization it owns; only an admin may start a managed one", async () => {
   const { t, first: admin, second: other } = await accounts(["admin", "other"]);
@@ -53,24 +62,65 @@ test("any signed-in account creates a self-hosted organization it owns; only an 
 
   const organizationId = await insertSelfHosted(t, Option.getOrThrow(Option.fromNullishOr(other)), "others-self-hosted");
   const row = await present(t.run((ctx) => ctx.db.get(organizationId)));
-  expect(row).toMatchObject({ createdByAccountId: Option.getOrThrow(Option.fromNullishOr(other)).accountId, ownerAccountId: Option.getOrThrow(Option.fromNullishOr(other)).accountId, convexServer: { hosting: "selfHosted" } });
-  expect((await t.query(api.organizations.list, { sessionToken: Option.getOrThrow(Option.fromNullishOr(other)).sessionToken })).map(({ name }) => name)).toEqual(["others-self-hosted"]);
+  expect(row).toMatchObject({
+    createdByAccountId: Option.getOrThrow(Option.fromNullishOr(other)).accountId,
+    ownerAccountId: Option.getOrThrow(Option.fromNullishOr(other)).accountId,
+    convexServer: { hosting: "selfHosted" },
+  });
+  expect(
+    (await t.query(api.organizations.list, { sessionToken: Option.getOrThrow(Option.fromNullishOr(other)).sessionToken })).map(({ name }) => name),
+  ).toEqual(["others-self-hosted"]);
 
   // Managed: refused before any reservation or external call, with the billing message, at every step that could create one.
-  await expect(t.action(api.organizations.create, { sessionToken: Option.getOrThrow(Option.fromNullishOr(other)).sessionToken, name: "others-managed", convexServer: { hosting: "managed" } })).rejects.toThrow(MANAGED_NEEDS_BILLING);
-  await expect(t.mutation(internal.organizationCreations.reserve, { sessionToken: Option.getOrThrow(Option.fromNullishOr(other)).sessionToken, name: "others-managed" })).rejects.toThrow(MANAGED_NEEDS_BILLING);
-  await expect(t.mutation(internal.organizations.insert, { name: "others-managed", convexServer: { hosting: "managed", url: "https://others.convex.cloud", team: 1 }, createdByAccountId: Option.getOrThrow(Option.fromNullishOr(other)).accountId, sessionToken: Option.getOrThrow(Option.fromNullishOr(other)).sessionToken })).rejects.toThrow(MANAGED_NEEDS_BILLING);
+  await expect(
+    t.action(api.organizations.create, {
+      sessionToken: Option.getOrThrow(Option.fromNullishOr(other)).sessionToken,
+      name: "others-managed",
+      convexServer: { hosting: "managed" },
+    }),
+  ).rejects.toThrow(MANAGED_NEEDS_BILLING);
+  await expect(
+    t.mutation(internal.organizationCreations.reserve, { sessionToken: Option.getOrThrow(Option.fromNullishOr(other)).sessionToken, name: "others-managed" }),
+  ).rejects.toThrow(MANAGED_NEEDS_BILLING);
+  await expect(
+    t.mutation(internal.organizations.insert, {
+      name: "others-managed",
+      convexServer: { hosting: "managed", url: "https://others.convex.cloud", team: 1 },
+      createdByAccountId: Option.getOrThrow(Option.fromNullishOr(other)).accountId,
+      sessionToken: Option.getOrThrow(Option.fromNullishOr(other)).sessionToken,
+    }),
+  ).rejects.toThrow(MANAGED_NEEDS_BILLING);
   expect(await t.run((ctx) => ctx.db.query("organizationCreations").collect())).toEqual([]);
   expect(await mayCreateManaged(t, Option.getOrThrow(Option.fromNullishOr(other)))).toBe(false);
 
   expect(await mayCreateManaged(t, Option.getOrThrow(Option.fromNullishOr(admin)))).toBe(true);
-  expect((await t.mutation(internal.organizationCreations.reserve, { sessionToken: Option.getOrThrow(Option.fromNullishOr(admin)).sessionToken, name: "admins-managed" })).status).toBe("pending");
+  expect(
+    (
+      await t.mutation(internal.organizationCreations.reserve, {
+        sessionToken: Option.getOrThrow(Option.fromNullishOr(admin)).sessionToken,
+        name: "admins-managed",
+      })
+    ).status,
+  ).toBe("pending");
 });
 
 test("a self-hosted organization is created for no one without a live session, nor for another account than the session's", async () => {
   const { t, first, second } = await accounts(["first", "second"]);
-  await expect(t.action(api.organizations.create, { sessionToken: "made-up", name: "nobodys", convexServer: { hosting: "selfHosted", url: "https://x.example", adminKey: "k" } })).rejects.toThrow("no live session");
-  await expect(t.mutation(internal.organizations.insert, { name: "seconds", convexServer: { hosting: "selfHosted", url: "https://x.example" }, createdByAccountId: Option.getOrThrow(Option.fromNullishOr(second)).accountId, sessionToken: Option.getOrThrow(Option.fromNullishOr(first)).sessionToken })).rejects.toThrow();
+  await expect(
+    t.action(api.organizations.create, {
+      sessionToken: "made-up",
+      name: "nobodys",
+      convexServer: { hosting: "selfHosted", url: "https://x.example", adminKey: "k" },
+    }),
+  ).rejects.toThrow("no live session");
+  await expect(
+    t.mutation(internal.organizations.insert, {
+      name: "seconds",
+      convexServer: { hosting: "selfHosted", url: "https://x.example" },
+      createdByAccountId: Option.getOrThrow(Option.fromNullishOr(second)).accountId,
+      sessionToken: Option.getOrThrow(Option.fromNullishOr(first)).sessionToken,
+    }),
+  ).rejects.toThrow();
   expect(await t.run((ctx) => ctx.db.query("organizations").collect())).toEqual([]);
 });
 
@@ -80,7 +130,9 @@ test("changing the chosen username grants no managed creation, and an account gi
 
   // The other account renames itself, more than once: still no role.
   for (const username of ["renamed-once", "renamed-twice"]) {
-    expect(await t.mutation(api.accounts.setUsername, { sessionToken: Option.getOrThrow(Option.fromNullishOr(other)).sessionToken, username })).toEqual({ username });
+    expect(await t.mutation(api.accounts.setUsername, { sessionToken: Option.getOrThrow(Option.fromNullishOr(other)).sessionToken, username })).toEqual({
+      username,
+    });
     expect(await mayCreateManaged(t, Option.getOrThrow(Option.fromNullishOr(other)))).toBe(false);
   }
 
@@ -89,11 +141,19 @@ test("changing the chosen username grants no managed creation, and an account gi
     const account = await present(ctx.db.get(Option.getOrThrow(Option.fromNullishOr(admin)).accountId));
     const accountId = await ctx.db.insert("accounts", { username: account.username, webAuthnUserId: "same-name-handle", createdAt: Date.now() });
     const sessionToken = "same-name-session";
-    await ctx.db.insert("sessions", { accountId, tokenHash: await sha256Hex(sessionToken), origin: "browser", createdAt: Date.now(), expiresAt: Date.now() + 60_000 });
+    await ctx.db.insert("sessions", {
+      accountId,
+      tokenHash: await sha256Hex(sessionToken),
+      origin: "browser",
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    });
     return { username: account.username, accountId, sessionToken };
   });
   expect(await mayCreateManaged(t, sameName)).toBe(false);
-  await expect(t.mutation(internal.organizationCreations.reserve, { sessionToken: sameName.sessionToken, name: "same-name" })).rejects.toThrow(MANAGED_NEEDS_BILLING);
+  await expect(t.mutation(internal.organizationCreations.reserve, { sessionToken: sameName.sessionToken, name: "same-name" })).rejects.toThrow(
+    MANAGED_NEEDS_BILLING,
+  );
 
   // The admin renaming itself keeps the role.
   await t.mutation(api.accounts.setUsername, { sessionToken: Option.getOrThrow(Option.fromNullishOr(admin)).sessionToken, username: "admin-renamed" });
@@ -108,9 +168,39 @@ test("a deploy records the admin as the owner of a registered organization with 
   });
   await t.mutation(internal.organizations.initializeMemberships, {});
   expect(await t.mutation(internal.organizations.recordRegisteredOwner, { organizationName: "jive-sh" })).toBe(true);
-  expect(Option.getOrThrow(Option.fromNullishOr((await present(t.run((ctx) => ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "jive-sh")).unique()))).ownerAccountId))).toBe(Option.getOrThrow(Option.fromNullishOr(admin)).accountId);
+  expect(
+    Option.getOrThrow(
+      Option.fromNullishOr(
+        (
+          await present(
+            t.run((ctx) =>
+              ctx.db
+                .query("organizations")
+                .withIndex("by_name", (q) => q.eq("name", "jive-sh"))
+                .unique(),
+            ),
+          )
+        ).ownerAccountId,
+      ),
+    ),
+  ).toBe(Option.getOrThrow(Option.fromNullishOr(admin)).accountId);
 
   await t.run((ctx) => ctx.db.patch(Option.getOrThrow(Option.fromNullishOr(second)).accountId, { platformRole: "admin" }));
-  await expect(t.mutation(internal.organizations.recordRegisteredOwner, { organizationName: "open-empires" })).rejects.toThrow("2 accounts hold the admin platform role");
-  expect(Option.fromNullishOr((await present(t.run((ctx) => ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "open-empires")).unique()))).ownerAccountId)).toEqual(Option.none());
+  await expect(t.mutation(internal.organizations.recordRegisteredOwner, { organizationName: "open-empires" })).rejects.toThrow(
+    "2 accounts hold the admin platform role",
+  );
+  expect(
+    Option.fromNullishOr(
+      (
+        await present(
+          t.run((ctx) =>
+            ctx.db
+              .query("organizations")
+              .withIndex("by_name", (q) => q.eq("name", "open-empires"))
+              .unique(),
+          ),
+        )
+      ).ownerAccountId,
+    ),
+  ).toEqual(Option.none());
 });

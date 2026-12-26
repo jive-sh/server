@@ -52,8 +52,13 @@ export const afterDeploy = internalAction({
 
     if (invalidProvisioningRows > 0) {
       const details = [...invalidValues].sort(([a], [b]) => (a < b ? -1 : 1)).map(([value, count]) => value + " (count " + count + ")");
-      throw new Error(invalidProvisioningRows + " of " + checkedProvisioningRows +
-        " provisioning rows refer to implementations unavailable for their kind.\n" + details.join("\n"));
+      throw new Error(
+        invalidProvisioningRows +
+          " of " +
+          checkedProvisioningRows +
+          " provisioning rows refer to implementations unavailable for their kind.\n" +
+          details.join("\n"),
+      );
     }
     return { checkedProvisioningRows, invalidProvisioningRows };
   },

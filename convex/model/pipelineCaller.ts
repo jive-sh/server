@@ -106,18 +106,22 @@ const RepositoryClaim = Schema.Tuple([Schema.NonEmptyString, Schema.NonEmptyStri
 const IdentityRecord = Schema.Record(Schema.String, Schema.Unknown);
 
 /** The identity's claims by meaning, read under the names its issuer's connector declares, or why there are none. */
-const claimsOf = (identity: unknown) => Effect.gen(function* () {
-  const fields = yield* pipe(Schema.decodeUnknownEffect(IdentityRecord)(identity), Effect.mapError(() => new PipelineSignInRefused({ reason: "the caller is not a pipeline job Jive can identify" })));
-  const { claims: names } = yield* Option.match(Option.flatMap(Record.get(fields, "issuer"), pipelineIdentityIssuedBy), {
-    onNone: () => Effect.fail(new PipelineSignInRefused({ reason: "the caller's token comes from no git host connector Jive installs" })),
-    onSome: Effect.succeed,
+const claimsOf = (identity: unknown) =>
+  Effect.gen(function* () {
+    const fields = yield* pipe(
+      Schema.decodeUnknownEffect(IdentityRecord)(identity),
+      Effect.mapError(() => new PipelineSignInRefused({ reason: "the caller is not a pipeline job Jive can identify" })),
+    );
+    const { claims: names } = yield* Option.match(Option.flatMap(Record.get(fields, "issuer"), pipelineIdentityIssuedBy), {
+      onNone: () => Effect.fail(new PipelineSignInRefused({ reason: "the caller's token comes from no git host connector Jive installs" })),
+      onSome: Effect.succeed,
+    });
+    const byMeaning = Record.getSomes(Record.map(names, (name) => Record.get(fields, name)));
+    return yield* pipe(
+      Schema.decodeUnknownEffect(PipelineClaims)(byMeaning),
+      Effect.mapError((e) => new PipelineSignInRefused({ reason: `the caller is not a pipeline job Jive can identify: ${formatIssue(e.issue)}` })),
+    );
   });
-  const byMeaning = Record.getSomes(Record.map(names, (name) => Record.get(fields, name)));
-  return yield* pipe(
-    Schema.decodeUnknownEffect(PipelineClaims)(byMeaning),
-    Effect.mapError((e) => new PipelineSignInRefused({ reason: `the caller is not a pipeline job Jive can identify: ${formatIssue(e.issue)}` })),
-  );
-});
 
 const formatIssue = SchemaIssue.makeFormatterDefault();
 

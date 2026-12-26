@@ -18,7 +18,9 @@ async function askConnector(ctx: ActionCtx, connector: Connector, request: Conne
   const answer: ConnectorCredentialResult = Result.isFailure(allowed)
     ? { status: "refused", reason: `Jive refuses ${connector.name}'s credential: ${allowed.failure.reason}` }
     : await connector.issue(ctx, request);
-  console.log(`${connector.name} for the ${session.environment} deploy job of ${session.repository.owner}/${session.repository.name} at ${session.job.ref} running ${session.job.jobWorkflowRef}: ${answer.status}${answer.status === "refused" ? ` (${answer.reason})` : ""}`);
+  console.log(
+    `${connector.name} for the ${session.environment} deploy job of ${session.repository.owner}/${session.repository.name} at ${session.job.ref} running ${session.job.jobWorkflowRef}: ${answer.status}${answer.status === "refused" ? ` (${answer.reason})` : ""}`,
+  );
   return answer;
 }
 
@@ -53,7 +55,11 @@ export const issue = action({
       const answer = Option.isSome(maybeAnswered) ? maybeAnswered.value : await askConnector(ctx, connector, { session, organizationName });
       answered.set(connector, answer);
       if (answer.status === "refused") refused.push({ variable, reason: answer.reason });
-      else issued[variable] = Option.getOrThrowWith(Record.get(answer.variables, variable), () => new Error(`${connector.name} issued no ${variable}, which it says it provides`));
+      else
+        issued[variable] = Option.getOrThrowWith(
+          Record.get(answer.variables, variable),
+          () => new Error(`${connector.name} issued no ${variable}, which it says it provides`),
+        );
     }
     return { issued, refused };
   },

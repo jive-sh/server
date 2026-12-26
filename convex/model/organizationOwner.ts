@@ -35,19 +35,29 @@ export type OwnedRepository =
  * The registered code repository a person names by owner and name, looked for only in the organizations their account
  * owns, so a repository of any other organization is answered as an unregistered one is.
  */
-export async function ownedRepositoryNamed(db: DatabaseReader, input: {
-  readonly accountId: Id<"accounts">;
-  readonly owner: string;
-  readonly name: string;
-}): Promise<OwnedRepository> {
+export async function ownedRepositoryNamed(
+  db: DatabaseReader,
+  input: {
+    readonly accountId: Id<"accounts">;
+    readonly owner: string;
+    readonly name: string;
+  },
+): Promise<OwnedRepository> {
   const owned = await organizationsOwnedBy(db, input.accountId);
   if (owned.length === 0) return { status: "ownsNone" };
-  const found = (await Promise.all(owned.map(async (organization) => {
-    const repositories = await db.query("codeRepositories").withIndex("by_organization", (q) => q.eq("organizationId", organization._id)).collect();
-    return repositories
-      .filter(({ owner, name }) => owner === input.owner && name === input.name)
-      .map((repository) => ({ status: "found" as const, organization, repository }));
-  }))).flat();
+  const found = (
+    await Promise.all(
+      owned.map(async (organization) => {
+        const repositories = await db
+          .query("codeRepositories")
+          .withIndex("by_organization", (q) => q.eq("organizationId", organization._id))
+          .collect();
+        return repositories
+          .filter(({ owner, name }) => owner === input.owner && name === input.name)
+          .map((repository) => ({ status: "found" as const, organization, repository }));
+      }),
+    )
+  ).flat();
   if (found.length > 1) return { status: "ambiguous" };
   return Option.getOrElse(Arr.head(found), () => ({ status: "notOwned" as const }));
 }
@@ -64,5 +74,4 @@ export const namesItsCreator = (organization: Doc<"organizations">): boolean => 
  * would hand both to that organization's deploy job.
  */
 export const maySeedAdopt = (organization: Doc<"organizations">): boolean =>
-  !namesItsCreator(organization)
-  && (Option.contains(Option.fromUndefinedOr(organization.seeded), true) || organization._creationTime < CREATE_EXISTS_SINCE);
+  !namesItsCreator(organization) && (Option.contains(Option.fromUndefinedOr(organization.seeded), true) || organization._creationTime < CREATE_EXISTS_SINCE);

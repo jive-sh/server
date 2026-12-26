@@ -25,7 +25,10 @@ const pageSize = 100;
 
 /** The kind of package a public npm name marks it as; none for a name of no Jive convention. */
 export const kindOfPublicPackage = (name: string): Option.Option<PackageKind> =>
-  Option.map(Arr.findFirst(conventions, ({ prefix }) => name.startsWith(prefix) && name.length > prefix.length), ({ kind }) => kind);
+  Option.map(
+    Arr.findFirst(conventions, ({ prefix }) => name.startsWith(prefix) && name.length > prefix.length),
+    ({ kind }) => kind,
+  );
 
 /** The kind a caller names; none for text that is no kind. */
 export const packageKindNamed = (value: string): Option.Option<PackageKind> => Arr.findFirst(packageKinds, (kind) => kind === value);
@@ -37,7 +40,10 @@ export async function readPackageNames({ db, maybeKind }: { readonly db: Databas
     ? await names.withIndex("by_name").collect()
     : await names.withIndex("by_kind_and_name", (q) => q.eq("kind", maybeKind.value)).collect();
   return entries.map(({ name, kind, firstSeenAt }) => ({
-    name, kind, firstSeenAt, npmUrl: "https://www.npmjs.com/package/" + encodeURIComponent(name),
+    name,
+    kind,
+    firstSeenAt,
+    npmUrl: "https://www.npmjs.com/package/" + encodeURIComponent(name),
   }));
 }
 
@@ -56,7 +62,10 @@ function namesOnPage(page: unknown, { prefix, start }: { readonly prefix: string
   const rows = Schema.decodeUnknownResult(NamePage)(page);
   if (Result.isFailure(rows)) throw new Error("npm name range " + prefix + " was missing its rows");
   const names = rows.success.rows.map((row) => Option.getOrThrowWith(Schema.decodeUnknownOption(NameRow)(row), outOfRange).id);
-  const isOrdered = names.every((name, index) => name.startsWith(prefix) && name >= start && Option.match(Arr.get(names, index - 1), { onNone: () => true, onSome: (previous) => name > previous }));
+  const isOrdered = names.every(
+    (name, index) =>
+      name.startsWith(prefix) && name >= start && Option.match(Arr.get(names, index - 1), { onNone: () => true, onSome: (previous) => name > previous }),
+  );
   if (!isOrdered) throw outOfRange();
   return names;
 }
@@ -69,7 +78,10 @@ async function* namesInRange(prefix: string): AsyncGenerator<string[]> {
   for (;;) {
     const url = new URL(replication);
     url.search = new URLSearchParams({
-      startkey: JSON.stringify(start), endkey: JSON.stringify(end), inclusive_end: "false", limit: String(pageSize),
+      startkey: JSON.stringify(start),
+      endkey: JSON.stringify(end),
+      inclusive_end: "false",
+      limit: String(pageSize),
     }).toString();
     const response = await fetch(url, {
       headers: { "npm-replication-opt-in": "true" },
@@ -96,7 +108,17 @@ export const insertNewNames = internalMutation({
     for (const name of names) {
       const maybeKind = kindOfPublicPackage(name);
       if (Option.isNone(maybeKind)) continue;
-      if (Option.isSome(Option.fromNullOr(await ctx.db.query("publicPackageNames").withIndex("by_name", (q) => q.eq("name", name)).unique()))) continue;
+      if (
+        Option.isSome(
+          Option.fromNullOr(
+            await ctx.db
+              .query("publicPackageNames")
+              .withIndex("by_name", (q) => q.eq("name", name))
+              .unique(),
+          ),
+        )
+      )
+        continue;
       await ctx.db.insert("publicPackageNames", { name, kind: maybeKind.value, firstSeenAt });
       added++;
     }

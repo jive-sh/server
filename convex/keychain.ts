@@ -56,7 +56,10 @@ const sessionPasskeysOf = async (ctx: ActionCtx, sessionToken: string): Promise<
   Option.getOrThrowWith(Option.fromNullOr(await ctx.runMutation(internal.auth.accountOfSession, { sessionToken })), notSignedIn);
 
 /** Assertion options over these passkeys, for one change by this session. */
-async function challengeOver(ctx: ActionCtx, input: { readonly session: SessionPasskeys; readonly change: PasskeyChange; readonly allowCredentialIds: ReadonlyArray<string> }): Promise<{ options: unknown }> {
+async function challengeOver(
+  ctx: ActionCtx,
+  input: { readonly session: SessionPasskeys; readonly change: PasskeyChange; readonly allowCredentialIds: ReadonlyArray<string> },
+): Promise<{ options: unknown }> {
   const party = await relyingParty();
   const { accountId, sessionId } = input.session;
   const challenge = mintSecret("");
@@ -77,29 +80,39 @@ function isIssuedFor(spent: Pick<Doc<"webAuthnChallenges">, "removes" | "deviceI
   const maybeRemoves = change.purpose === "removePasskey" ? Option.some(change.removes) : Option.none();
   const maybeDeviceId = change.purpose === "enableSessionAdmin" || change.purpose === "approveAsSessionAdmin" ? Option.some(change.deviceId) : Option.none();
   const maybeRequestId = change.purpose === "approveAsSessionAdmin" ? Option.some(change.requestId) : Option.none();
-  return isSame(Option.fromUndefinedOr(spent.removes), maybeRemoves)
-    && isSame(Option.fromUndefinedOr(spent.deviceId), maybeDeviceId)
-    && isSame(Option.fromUndefinedOr(spent.requestId), maybeRequestId);
+  return (
+    isSame(Option.fromUndefinedOr(spent.removes), maybeRemoves) &&
+    isSame(Option.fromUndefinedOr(spent.deviceId), maybeDeviceId) &&
+    isSame(Option.fromUndefinedOr(spent.requestId), maybeRequestId)
+  );
 }
 
 /**
  * Spends the challenge and verifies that one of the account's own passkeys answered it, for this session and this
  * change. The mutation that makes the change checks the session and the passkey again, since either can end meanwhile.
  */
-export async function authorize(ctx: ActionCtx, input: {
-  readonly sessionToken: string;
-  readonly change: PasskeyChange<string>;
-  readonly challenge: string;
-  readonly response: unknown;
-}): Promise<SessionPasskeys & { readonly passkeyId: Id<"passkeys"> }> {
+export async function authorize(
+  ctx: ActionCtx,
+  input: {
+    readonly sessionToken: string;
+    readonly change: PasskeyChange<string>;
+    readonly challenge: string;
+    readonly response: unknown;
+  },
+): Promise<SessionPasskeys & { readonly passkeyId: Id<"passkeys"> }> {
   const party = await relyingParty();
   const { change, challenge, response } = input;
   const session = await sessionPasskeysOf(ctx, input.sessionToken);
-  const maybeSpent = Option.fromNullOr(await ctx.runMutation(internal.auth.spendChallenge, { challengeHash: await sha256Hex(challenge), purpose: change.purpose }));
-  const isForThis = Option.exists(maybeSpent, (spent) =>
-    Option.contains(Option.fromUndefinedOr(spent.accountId), session.accountId)
-    && Option.contains(Option.fromUndefinedOr(spent.sessionId), session.sessionId)
-    && isIssuedFor(spent, change));
+  const maybeSpent = Option.fromNullOr(
+    await ctx.runMutation(internal.auth.spendChallenge, { challengeHash: await sha256Hex(challenge), purpose: change.purpose }),
+  );
+  const isForThis = Option.exists(
+    maybeSpent,
+    (spent) =>
+      Option.contains(Option.fromUndefinedOr(spent.accountId), session.accountId) &&
+      Option.contains(Option.fromUndefinedOr(spent.sessionId), session.sessionId) &&
+      isIssuedFor(spent, change),
+  );
   if (!isForThis) throw promptExpired();
   const credentialId = Option.getOrThrowWith(claimedCredentialId(response), notThisAccountsPasskey);
   const passkey = Option.getOrThrowWith(
@@ -118,11 +131,19 @@ export const passkeyOfAccount = internalQuery({
   args: { accountId: v.id("accounts"), credentialId: v.string() },
   returns: v.union(v.null(), v.object({ passkeyId: v.id("passkeys"), credentialId: v.string(), publicKey: v.string() })),
   handler: async (ctx, { accountId, credentialId }) => {
-    const maybePasskey = Option.fromNullOr(await ctx.db.query("passkeys").withIndex("by_credential_id", (q) => q.eq("credentialId", credentialId)).unique());
-    return Option.match(Option.filter(maybePasskey, (passkey) => passkey.accountId === accountId), {
-      onNone: () => {},
-      onSome: (passkey) => ({ passkeyId: passkey._id, credentialId: passkey.credentialId, publicKey: passkey.publicKey }),
-    });
+    const maybePasskey = Option.fromNullOr(
+      await ctx.db
+        .query("passkeys")
+        .withIndex("by_credential_id", (q) => q.eq("credentialId", credentialId))
+        .unique(),
+    );
+    return Option.match(
+      Option.filter(maybePasskey, (passkey) => passkey.accountId === accountId),
+      {
+        onNone: () => {},
+        onSome: (passkey) => ({ passkeyId: passkey._id, credentialId: passkey.credentialId, publicKey: passkey.publicKey }),
+      },
+    );
   },
 });
 
@@ -151,13 +172,15 @@ export const authorizeAddPasskey = action({
       authorizedBy: authorized.passkeyId,
     });
     return {
-      options: await run(registrationOptions({
-        relyingParty: await relyingParty(),
-        challenge: creation,
-        webAuthnUserId: authorized.webAuthnUserId,
-        username: authorized.username,
-        excludeCredentialIds: authorized.credentialIds,
-      })),
+      options: await run(
+        registrationOptions({
+          relyingParty: await relyingParty(),
+          challenge: creation,
+          webAuthnUserId: authorized.webAuthnUserId,
+          username: authorized.username,
+          excludeCredentialIds: authorized.credentialIds,
+        }),
+      ),
     };
   },
 });
@@ -193,7 +216,13 @@ export const storePhoneLink = internalMutation({
     const maybePasskey = Option.fromNullOr(await ctx.db.get(passkeyId));
     if (!Option.exists(maybePasskey, (passkey) => passkey.accountId === session.accountId)) throw notThisAccountsPasskey();
     const expiresAt = Date.now() + SIGN_IN_REQUEST_MS;
-    const id = await ctx.db.insert("signInRequests", { claimSecretHash, expiresAt, approvedAccountId: session.accountId, addsPasskeyAuthorizedBy: passkeyId, openedBySessionId: session._id });
+    const id = await ctx.db.insert("signInRequests", {
+      claimSecretHash,
+      expiresAt,
+      approvedAccountId: session.accountId,
+      addsPasskeyAuthorizedBy: passkeyId,
+      openedBySessionId: session._id,
+    });
     await ctx.db.patch(passkeyId, { lastUsedAt: Date.now() });
     await ctx.scheduler.runAt(expiresAt, internal.signInRequests.deleteRequest, { id });
     return { requestId: id, expiresAt };
@@ -204,11 +233,20 @@ export const storePhoneLink = internalMutation({
  * The live sessions that end with a passkey: each it opened or approved, and each opened before 0.26.0 that it may have
  * been, or with a passkey since removed. The caller's own never does, since another passkey just answered in it.
  */
-async function sessionsEndingWith(db: DatabaseReader, input: { readonly passkey: Doc<"passkeys">; readonly caller: Doc<"sessions"> }): Promise<ReadonlyArray<Doc<"sessions">>> {
+async function sessionsEndingWith(
+  db: DatabaseReader,
+  input: { readonly passkey: Doc<"passkeys">; readonly caller: Doc<"sessions"> },
+): Promise<ReadonlyArray<Doc<"sessions">>> {
   const { passkey, caller } = input;
-  const passkeys = await db.query("passkeys").withIndex("by_account", (q) => q.eq("accountId", passkey.accountId)).collect();
+  const passkeys = await db
+    .query("passkeys")
+    .withIndex("by_account", (q) => q.eq("accountId", passkey.accountId))
+    .collect();
   const staying = new Set(passkeys.filter(({ _id }) => _id !== passkey._id).map(({ _id }) => _id));
-  const unexpired = await db.query("sessions").withIndex("by_account_and_expiry", (q) => q.eq("accountId", passkey.accountId).gt("expiresAt", Date.now())).collect();
+  const unexpired = await db
+    .query("sessions")
+    .withIndex("by_account_and_expiry", (q) => q.eq("accountId", passkey.accountId).gt("expiresAt", Date.now()))
+    .collect();
   const isOfStaying = (session: Doc<"sessions">) => Option.exists(Option.fromUndefinedOr(session.passkeyId), (passkeyId) => staying.has(passkeyId));
   return unexpired.filter((session) => !isRevoked(session) && session._id !== caller._id && !isOfStaying(session));
 }
@@ -216,20 +254,27 @@ async function sessionsEndingWith(db: DatabaseReader, input: { readonly passkey:
 /** The account's passkey `passkeyId` names, refusing another account's as an unknown one. */
 async function ownPasskey(db: DatabaseReader, input: { readonly accountId: Id<"accounts">; readonly passkeyId: string }): Promise<Doc<"passkeys">> {
   const maybePasskey = await documentOf(db, Option.fromNullOr(db.normalizeId("passkeys", input.passkeyId)));
-  return Option.getOrThrowWith(Option.filter(maybePasskey, (passkey) => passkey.accountId === input.accountId), noSuchPasskey);
+  return Option.getOrThrowWith(
+    Option.filter(maybePasskey, (passkey) => passkey.accountId === input.accountId),
+    noSuchPasskey,
+  );
 }
 
 /** `ownPasskey`, refusing the account's last one. */
 async function removablePasskey(db: DatabaseReader, input: { readonly accountId: Id<"accounts">; readonly passkeyId: string }): Promise<Doc<"passkeys">> {
   const passkey = await ownPasskey(db, input);
-  const passkeys = await db.query("passkeys").withIndex("by_account", (q) => q.eq("accountId", input.accountId)).take(2);
+  const passkeys = await db
+    .query("passkeys")
+    .withIndex("by_account", (q) => q.eq("accountId", input.accountId))
+    .take(2);
   if (passkeys.length < 2) throw new ConvexError(LAST_PASSKEY);
   return passkey;
 }
 
 /** The devices of these sessions, each once. */
-const devicesOf = (sessions: ReadonlyArray<Doc<"sessions">>): ReadonlyArray<Id<"linkedDevices">> =>
-  [...new Set(Arr.getSomes(sessions.map((session) => Option.fromUndefinedOr(session.deviceId))))];
+const devicesOf = (sessions: ReadonlyArray<Doc<"sessions">>): ReadonlyArray<Id<"linkedDevices">> => [
+  ...new Set(Arr.getSomes(sessions.map((session) => Option.fromUndefinedOr(session.deviceId)))),
+];
 
 const endingDevice = v.object({ deviceId: v.string(), name: v.optional(v.string()), thisDevice: v.boolean() });
 const removal = v.object({ passkeyId: v.id("passkeys"), credentialId: v.string(), endsSessions: v.array(endingDevice) });
@@ -242,10 +287,12 @@ export const removalOf = internalQuery({
     const caller = Option.getOrThrowWith(await liveSession(ctx.db, sessionToken), notSignedIn);
     const passkey = await removablePasskey(ctx.db, { accountId: caller.accountId, passkeyId });
     const ending = await sessionsEndingWith(ctx.db, { passkey, caller });
-    const endsSessions = await Promise.all(devicesOf(ending).map(async (deviceId) => {
-      const maybeDevice = Option.fromNullOr(await ctx.db.get(deviceId));
-      return { deviceId, ...optionalField("name", Option.flatMap(maybeDevice, shownNameOf)), thisDevice: isOnDevice(caller, deviceId) };
-    }));
+    const endsSessions = await Promise.all(
+      devicesOf(ending).map(async (deviceId) => {
+        const maybeDevice = Option.fromNullOr(await ctx.db.get(deviceId));
+        return { deviceId, ...optionalField("name", Option.flatMap(maybeDevice, shownNameOf)), thisDevice: isOnDevice(caller, deviceId) };
+      }),
+    );
     return { passkeyId: passkey._id, credentialId: passkey.credentialId, endsSessions };
   },
 });
@@ -303,14 +350,29 @@ export const detachPasskey = internalMutation({
       await ctx.db.patch(deviceId, { sessionAdmin: false });
     };
     for (const deviceId of devicesOf(ending)) {
-      if (Option.isSome(Option.fromNullOr(await ctx.db.get(deviceId))) && await isSignedOut(deviceId)) await endApproval(deviceId);
+      if (Option.isSome(Option.fromNullOr(await ctx.db.get(deviceId))) && (await isSignedOut(deviceId))) await endApproval(deviceId);
     }
     // An admin with no remaining live session loses the role if its last session used the removed passkey.
-    const devices = await ctx.db.query("linkedDevices").withIndex("by_account", (q) => q.eq("accountId", caller.accountId)).collect();
+    const devices = await ctx.db
+      .query("linkedDevices")
+      .withIndex("by_account", (q) => q.eq("accountId", caller.accountId))
+      .collect();
     for (const device of devices) {
-      if (!isSessionAdmin(device) || !await isSignedOut(device._id)) continue;
-      const maybeLast = Option.fromNullOr(await ctx.db.query("sessions").withIndex("by_device_and_expiry", (q) => q.eq("deviceId", device._id)).order("desc").first());
-      if (Option.contains(Option.flatMapNullishOr(maybeLast, (last) => last.passkeyId), passkey._id)) await endApproval(device._id);
+      if (!isSessionAdmin(device) || !(await isSignedOut(device._id))) continue;
+      const maybeLast = Option.fromNullOr(
+        await ctx.db
+          .query("sessions")
+          .withIndex("by_device_and_expiry", (q) => q.eq("deviceId", device._id))
+          .order("desc")
+          .first(),
+      );
+      if (
+        Option.contains(
+          Option.flatMapNullishOr(maybeLast, (last) => last.passkeyId),
+          passkey._id,
+        )
+      )
+        await endApproval(device._id);
     }
     await ctx.db.patch(caller._id, { passkeyId: answering._id });
     await ctx.db.patch(answering._id, { lastUsedAt: now });
@@ -324,29 +386,36 @@ export const list = query({
   args: { sessionToken: v.string() },
   returns: v.object({
     sshPublicKey: v.string(),
-    passkeys: v.array(v.object({
-      passkeyId: v.string(),
-      /** Absent until the person names it. */
-      name: v.optional(v.string()),
-      addedAt: v.number(),
-      /** Absent until it is first used since 0.26.0. */
-      lastUsedAt: v.optional(v.number()),
-      /** Whether it opened the caller's session, or approved the request that session was claimed from. */
-      usedByThisDevice: v.boolean(),
-    })),
+    passkeys: v.array(
+      v.object({
+        passkeyId: v.string(),
+        /** Absent until the person names it. */
+        name: v.optional(v.string()),
+        addedAt: v.number(),
+        /** Absent until it is first used since 0.26.0. */
+        lastUsedAt: v.optional(v.number()),
+        /** Whether it opened the caller's session, or approved the request that session was claimed from. */
+        usedByThisDevice: v.boolean(),
+      }),
+    ),
   }),
   handler: async (ctx, { sessionToken }) => {
     const session = Option.getOrThrowWith(await liveSession(ctx.db, sessionToken), notSignedIn);
     const key = await publicKeyOf(ctx, session.accountId);
-    const passkeys = await ctx.db.query("passkeys").withIndex("by_account", (q) => q.eq("accountId", session.accountId)).collect();
+    const passkeys = await ctx.db
+      .query("passkeys")
+      .withIndex("by_account", (q) => q.eq("accountId", session.accountId))
+      .collect();
     return {
       sshPublicKey: key.publicKey,
-      passkeys: passkeys.sort((a, b) => a.createdAt - b.createdAt).map((passkey) => ({
-        passkeyId: passkey._id,
-        ...Struct.pick(passkey, ["name", "lastUsedAt"]),
-        addedAt: passkey.createdAt,
-        usedByThisDevice: Option.contains(Option.fromUndefinedOr(session.passkeyId), passkey._id),
-      })),
+      passkeys: passkeys
+        .sort((a, b) => a.createdAt - b.createdAt)
+        .map((passkey) => ({
+          passkeyId: passkey._id,
+          ...Struct.pick(passkey, ["name", "lastUsedAt"]),
+          addedAt: passkey.createdAt,
+          usedByThisDevice: Option.contains(Option.fromUndefinedOr(session.passkeyId), passkey._id),
+        })),
     };
   },
 });

@@ -24,23 +24,38 @@ export async function registerAccount(client: ConvexHttpClient, passkey: Softwar
 /** The requester shares the link secret only through its own login URL. */
 export function directApproval(request: { requestId: string; loginUrl: string }): DirectApproval {
   const maybeSecret = Option.fromNullOr(new URL(request.loginUrl).searchParams.get("approval"));
-  return { signInRequestId: request.requestId, approvalLinkSecret: Option.getOrThrowWith(maybeSecret, () => new Error("Request URL is missing its approval proof")) };
+  return {
+    signInRequestId: request.requestId,
+    approvalLinkSecret: Option.getOrThrowWith(maybeSecret, () => new Error("Request URL is missing its approval proof")),
+  };
 }
 
 /** `push` names the phone's push token, for a phone that is to get the account's requests. */
-export async function enableSessionAdmin(client: ConvexHttpClient, passkey: SoftwarePasskey, { sessionToken, ...push }: { readonly sessionToken: string } | { readonly sessionToken: string; readonly expoPushToken: string }) {
+export async function enableSessionAdmin(
+  client: ConvexHttpClient,
+  passkey: SoftwarePasskey,
+  { sessionToken, ...push }: { readonly sessionToken: string } | { readonly sessionToken: string; readonly expoPushToken: string },
+) {
   const asked = await client.action(api.linkedDevices.sessionAdminChallenge, { sessionToken });
-  await client.action(api.linkedDevices.turnOnSessionAdmin, { sessionToken, ...push, challenge: challengeIn(asked.options), response: await passkey.signIn(asked.options) });
+  await client.action(api.linkedDevices.turnOnSessionAdmin, {
+    sessionToken,
+    ...push,
+    challenge: challengeIn(asked.options),
+    response: await passkey.signIn(asked.options),
+  });
 }
 
 /** A row's id as `convex run` prints it. */
 const decodeId = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.String));
 
 /** An organization the account with this handle owns, and one code repository of it, imported on the local deployment. */
-export async function organizationOwnedBy(username: string, input: {
-  readonly organizationName: string;
-  readonly repository: { readonly repositoryId: string; readonly repositoryOwnerId: string; readonly owner: string; readonly name: string };
-}): Promise<{ readonly organizationId: string }> {
+export async function organizationOwnedBy(
+  username: string,
+  input: {
+    readonly organizationName: string;
+    readonly repository: { readonly repositoryId: string; readonly repositoryOwnerId: string; readonly owner: string; readonly name: string };
+  },
+): Promise<{ readonly organizationId: string }> {
   await sessionOfAccountNamed(username);
   const directory = resolve(SERVER_DIR, ".test-home", `organization-${crypto.randomUUID()}`);
   mkdirSync(directory, { recursive: true });
@@ -79,12 +94,25 @@ export async function sessionOfAccountNamed(username: string, role: { readonly p
     writeFileSync(file, `${JSON.stringify(row)}\n`);
     await convex(["import", "--table", table, "--append", "--yes", file]);
   };
-  const idsOfHandle = async () => decodeIds(await convex(["run", "--inline-query", `return (await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", "${username}")).collect()).map(({ _id }) => _id)`]));
+  const idsOfHandle = async () =>
+    decodeIds(
+      await convex([
+        "run",
+        "--inline-query",
+        `return (await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", "${username}")).collect()).map(({ _id }) => _id)`,
+      ]),
+    );
   try {
     if ((await idsOfHandle()).length === 0) await importRow("accounts", { username, webAuthnUserId: `${username}-test`, createdAt: Date.now(), ...role });
     const sessionToken = `jive_${username}-${crypto.randomUUID()}`;
     const accountId = firstOf(await idsOfHandle());
-    await importRow("sessions", { accountId, tokenHash: await sha256Hex(sessionToken), origin: "browser", createdAt: Date.now(), expiresAt: Date.now() + 60 * 60 * 1000 });
+    await importRow("sessions", {
+      accountId,
+      tokenHash: await sha256Hex(sessionToken),
+      origin: "browser",
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60 * 60 * 1000,
+    });
     return sessionToken;
   } finally {
     rmSync(directory, { recursive: true, force: true });

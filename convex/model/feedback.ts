@@ -30,7 +30,7 @@ export async function feedbackWrite(db: DatabaseWriter, sessionToken: string): P
 
 export async function moderatesFeedback(db: DatabaseReader, accountId: Id<"accounts">): Promise<boolean> {
   const maybeOrganization = await organizationNamed(db, "jive-sh");
-  return Option.isSome(maybeOrganization) && await isOwnerOf(db, maybeOrganization.value._id, accountId);
+  return Option.isSome(maybeOrganization) && (await isOwnerOf(db, maybeOrganization.value._id, accountId));
 }
 
 /** Whether the account wrote it. A removed item, and one whose author's account was deleted, is nobody's. */
@@ -41,11 +41,15 @@ export function requireAuthor(item: Item, accountId: Id<"accounts">): void {
 }
 
 export async function requireRemover(db: DatabaseReader, item: Item, accountId: Id<"accounts">): Promise<void> {
-  if (!isAuthor(item, accountId) && !await moderatesFeedback(db, accountId)) throw new ConvexError(ONLY_AUTHOR_OR_MODERATOR);
+  if (!isAuthor(item, accountId) && !(await moderatesFeedback(db, accountId))) throw new ConvexError(ONLY_AUTHOR_OR_MODERATOR);
 }
 
 const visibleItem = <Shown extends Item>(maybeItem: Option.Option<Shown>): Shown =>
-  pipe(maybeItem, Option.filter(({ visible }) => visible), Option.getOrThrowWith(() => new ConvexError(MISSING_FEEDBACK)));
+  pipe(
+    maybeItem,
+    Option.filter(({ visible }) => visible),
+    Option.getOrThrowWith(() => new ConvexError(MISSING_FEEDBACK)),
+  );
 
 export const visiblePost = async (db: DatabaseReader, postId: Id<"feedbackPosts">): Promise<Doc<"feedbackPosts">> =>
   visibleItem(Option.fromNullOr(await db.get(postId)));
@@ -68,8 +72,15 @@ export const FEEDBACK_LIMITS = { post: 5, comment: 30 } as const;
 export async function addActivity(db: DatabaseWriter, accountId: Id<"accounts">, kind: "post" | "comment"): Promise<void> {
   const now = Date.now();
   const limit = FEEDBACK_LIMITS[kind];
-  const recent = await db.query("feedbackActivity").withIndex("by_account_and_kind", (q) =>
-    q.eq("accountId", accountId).eq("kind", kind).gt("at", now - FEEDBACK_WINDOW_MS)).take(limit);
+  const recent = await db
+    .query("feedbackActivity")
+    .withIndex("by_account_and_kind", (q) =>
+      q
+        .eq("accountId", accountId)
+        .eq("kind", kind)
+        .gt("at", now - FEEDBACK_WINDOW_MS),
+    )
+    .take(limit);
   if (recent.length >= limit) throw new ConvexError("You have reached the hourly limit for new " + kind + "s.");
   await db.insert("feedbackActivity", { accountId, kind, at: now });
 }
@@ -83,22 +94,26 @@ export function pageOptions(paginationOpts: PaginationOptions): PaginationOption
 }
 
 const voteOf = async (db: DatabaseReader, target: Item["_id"], accountId: Id<"accounts">): Promise<Option.Option<Doc<"feedbackVotes">>> =>
-  Option.fromNullOr(await db.query("feedbackVotes").withIndex("by_target_and_account", (q) => q.eq("target", target).eq("accountId", accountId)).unique());
+  Option.fromNullOr(
+    await db
+      .query("feedbackVotes")
+      .withIndex("by_target_and_account", (q) => q.eq("target", target).eq("accountId", accountId))
+      .unique(),
+  );
 
 type Vote = -1 | 0 | 1;
 const votedOf = (maybeVote: Option.Option<Doc<"feedbackVotes">>): Vote => Option.match(maybeVote, { onNone: () => 0, onSome: ({ vote }) => vote });
 
 /** The fields clients read as null for none. */
-const encodePresentation = Schema.encodeSync(Schema.Struct({
-  editedAt: Schema.OptionFromNullOr(Schema.Number),
-  author: Schema.OptionFromNullOr(Schema.Struct({ username: Schema.String })),
-}));
+const encodePresentation = Schema.encodeSync(
+  Schema.Struct({
+    editedAt: Schema.OptionFromNullOr(Schema.Number),
+    author: Schema.OptionFromNullOr(Schema.Struct({ username: Schema.String })),
+  }),
+);
 
 export async function feedbackPresentation(db: DatabaseReader, item: Item, accountId: Id<"accounts">, moderator: boolean) {
-  const [maybeAuthor, maybeVote] = await Promise.all([
-    documentOf(db, Option.fromUndefinedOr(item.authorId)),
-    voteOf(db, item._id, accountId),
-  ]);
+  const [maybeAuthor, maybeVote] = await Promise.all([documentOf(db, Option.fromUndefinedOr(item.authorId)), voteOf(db, item._id, accountId)]);
   const canEdit = isAuthor(item, accountId);
   return {
     ...encodePresentation({
@@ -146,7 +161,9 @@ export async function requirePublicPackage(packageName: string, maybeRegistry: O
   let response: Response;
   try {
     response = await fetch(new URL(encodeURIComponent(packageName) + "/latest", registry), {
-      headers: { accept: "application/json" }, signal: AbortSignal.timeout(8_000), redirect: "error",
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(8_000),
+      redirect: "error",
     });
   } catch {
     throw new ConvexError(unavailable);

@@ -22,11 +22,13 @@ const deployJobIdentity = {
 };
 
 function refusal(identity: unknown): Promise<string> {
-  return Effect.runPromise(pipe(
-    authorizePipelineCaller(identity),
-    Effect.flip,
-    Effect.map((refused) => refused.reason),
-  ));
+  return Effect.runPromise(
+    pipe(
+      authorizePipelineCaller(identity),
+      Effect.flip,
+      Effect.map((refused) => refused.reason),
+    ),
+  );
 }
 
 describe("authorizePipelineCaller", () => {
@@ -62,8 +64,9 @@ describe("authorizePipelineCaller", () => {
   });
 
   test("refuses a workflow other than pipeline.yml", async () => {
-    expect(await refusal({ ...deployJobIdentity, workflow_ref: "chaine-dance/jive-test-package/.github/workflows/release.yml@refs/heads/main" }))
-      .toContain("only .github/workflows/pipeline.yml may sign in");
+    expect(await refusal({ ...deployJobIdentity, workflow_ref: "chaine-dance/jive-test-package/.github/workflows/release.yml@refs/heads/main" })).toContain(
+      "only .github/workflows/pipeline.yml may sign in",
+    );
   });
 
   test("refuses a self-hosted runner", async () => {

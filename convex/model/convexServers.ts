@@ -59,7 +59,10 @@ export const ORGANIZATION_NAME = /^[a-z0-9](?:[a-z0-9-]{1,62}[a-z0-9])$/;
  * by its deploy from the pipeline's secret). `CONVEX_MANAGEMENT_API_URL` points the calls elsewhere, for tests.
  */
 export function jiveTeamApi(): ManagementApi {
-  const token = Option.getOrThrowWith(convexTeamAccessToken(), () => new Error("this Jive server has no Convex team: its deployment lacks CONVEX_TEAM_ACCESS_TOKEN"));
+  const token = Option.getOrThrowWith(
+    convexTeamAccessToken(),
+    () => new Error("this Jive server has no Convex team: its deployment lacks CONVEX_TEAM_ACCESS_TOKEN"),
+  );
   return { url: Option.getOrElse(Option.fromUndefinedOr(process.env["CONVEX_MANAGEMENT_API_URL"]), () => CONVEX_MANAGEMENT_API_URL), token };
 }
 
@@ -67,16 +70,18 @@ export function jiveTeamApi(): ManagementApi {
 export const JIVE_SERVER_PROJECT = "jive-server";
 
 /** Jive's team, which this deployment names as `CONVEX_TEAM_ID`. A server recorded in any other team is none of Jive's. */
-export const jiveTeam = (): number => Option.getOrThrowWith(convexTeam(), () => new Error("this Jive server has no Convex team: its deployment lacks CONVEX_TEAM_ID"));
+export const jiveTeam = (): number =>
+  Option.getOrThrowWith(convexTeam(), () => new Error("this Jive server has no Convex team: its deployment lacks CONVEX_TEAM_ID"));
 
 /**
  * The deployment a managed server's deploy key may be minted for, or why none may. Reads only, so it is decided before
  * anything is bound or minted: the server is recorded in Jive's team, the project is the organization's own and never
  * this server's, and its production deployment is the one recorded.
  */
-export async function mintableDeployment(input: { readonly organizationName: string; readonly server: ManagedConvexServer }): Promise<
-  { readonly status: "mintable"; readonly deployment: ConvexCloudDeployment } | { readonly status: "refused"; readonly reason: string }
-> {
+export async function mintableDeployment(input: {
+  readonly organizationName: string;
+  readonly server: ManagedConvexServer;
+}): Promise<{ readonly status: "mintable"; readonly deployment: ConvexCloudDeployment } | { readonly status: "refused"; readonly reason: string }> {
   const refused = (reason: string) => ({ status: "refused" as const, reason });
   const team = jiveTeam();
   if (input.server.team !== team) return refused(`the Convex server of ${input.organizationName} is not in Jive's Convex team`);
@@ -99,7 +104,14 @@ export async function mintableDeployment(input: { readonly organizationName: str
 }
 
 /** A deploy key for that deployment, minted for one deploy and expiring after an hour; none is stored. */
-export const mintDeployKey = (input: { readonly deployment: ConvexCloudDeployment; readonly keyName: string; readonly mayManageEnvironment: boolean }): Promise<string> =>
+export const mintDeployKey = (input: {
+  readonly deployment: ConvexCloudDeployment;
+  readonly keyName: string;
+  readonly mayManageEnvironment: boolean;
+}): Promise<string> =>
   createDeployKey(jiveTeamApi(), {
-    deployment: input.deployment, name: input.keyName, now: Date.now(), mayManageEnvironment: input.mayManageEnvironment,
+    deployment: input.deployment,
+    name: input.keyName,
+    now: Date.now(),
+    mayManageEnvironment: input.mayManageEnvironment,
   });

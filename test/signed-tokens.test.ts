@@ -20,10 +20,24 @@ import { componentFunction, type Row } from "./support/calls";
 const workerToken = api.organizations.workerToken;
 const accessToken = api.organizations.accessToken;
 const keyFields = {
-  keyId: v.string(), keyVersion: v.number(), sealed: v.string(),
-  publicKey: v.object({ kty: v.literal("EC"), crv: v.literal("P-256"), x: v.string(), y: v.string(), alg: v.literal("ES256"), use: v.literal("sig"), kid: v.string() }),
+  keyId: v.string(),
+  keyVersion: v.number(),
+  sealed: v.string(),
+  publicKey: v.object({
+    kty: v.literal("EC"),
+    crv: v.literal("P-256"),
+    x: v.string(),
+    y: v.string(),
+    alg: v.literal("ES256"),
+    use: v.literal("sig"),
+    kid: v.string(),
+  }),
 };
-const storeKeys: FunctionReference<"mutation", "internal", { organizationId: string; worker: object; access: object }> = componentFunction("accountKeys", "fixture", "storeKeys");
+const storeKeys: FunctionReference<"mutation", "internal", { organizationId: string; worker: object; access: object }> = componentFunction(
+  "accountKeys",
+  "fixture",
+  "storeKeys",
+);
 const fixtureModule = {
   /** Replaces both of the component's signing keys. */
   storeKeys: mutation({
@@ -86,22 +100,31 @@ async function setUp() {
     const otherId = await db.insert("accounts", { username: "other", webAuthnUserId: "other", createdAt: 1 });
     const deviceId = await db.insert("linkedDevices", { accountId, kind: "computer", nickname: "Desk", publicKey, trusted: false, firstSeenAt: 1 });
     const sessionId = await db.insert("sessions", { accountId, deviceId, tokenHash, origin: "signInRequest", createdAt: 1, expiresAt: NOW + DAY });
-    const organizationId = await db.insert("organizations", { name: "jive-sh", convexServer: { hosting: "managed", team: 1, url: "https://fixture.convex.cloud" } });
+    const organizationId = await db.insert("organizations", {
+      name: "jive-sh",
+      convexServer: { hosting: "managed", team: 1, url: "https://fixture.convex.cloud" },
+    });
     await db.insert("organizationMemberships", { organizationId, accountId, role: "owner" });
     return { accountId, otherId, deviceId, sessionId, organizationId };
   });
   const keys = { worker: await workerSigningFixture("jive-sh", sealing), access: await accessKeyFixture() };
-  const store = (stored: { readonly worker: object; readonly access: object }) => t.run(async (ctx) => {
-    await ctx.runMutation(storeKeys, { organizationId: ids.organizationId, ...stored });
-  });
+  const store = (stored: { readonly worker: object; readonly access: object }) =>
+    t.run(async (ctx) => {
+      await ctx.runMutation(storeKeys, { organizationId: ids.organizationId, ...stored });
+    });
   await store(keys);
-  const signature = async (message: string) => toBase64Url(new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(message))));
+  const signature = async (message: string) =>
+    toBase64Url(new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(message))));
   const workerRequest = {
-    organization: "jive-sh" as const, purpose: "work" as const, signedAt: NOW, sessionToken: "owner-session",
+    organization: "jive-sh" as const,
+    purpose: "work" as const,
+    signedAt: NOW,
+    sessionToken: "owner-session",
     signature: await signature(workerRequestMessage({ organization: "jive-sh", purpose: "work", signedAt: NOW, sessionHash: tokenHash })),
   };
   const grant = () => t.action(workerToken, workerRequest);
-  const access = (asked: { readonly deviceBound: true } | Record<string, never> = {}) => t.action(accessToken, { sessionToken: "owner-session", organization: "jive-sh", ...asked });
+  const access = (asked: { readonly deviceBound: true } | Record<string, never> = {}) =>
+    t.action(accessToken, { sessionToken: "owner-session", organization: "jive-sh", ...asked });
   return { t, ids, keys, store, grant, access, publicKey, signature };
 }
 
@@ -179,15 +202,26 @@ test("a billing status token is checked with the key its header names, and with 
   const iat = NOW / 1000;
   const tokenWith = async (claims: object) => {
     const unsigned = `${encode({ alg: "ES256", typ: BILLING_STATUS_TOKEN_TYPE, kid: "named" })}.${encode({
-      iss: "https://fixture.convex.site", aud: BILLING_STATUS_AUDIENCE, sub: ids.accountId, iat, exp: iat + 120, status: "cardOnFile", changedAt: NOW, ...claims,
+      iss: "https://fixture.convex.site",
+      aud: BILLING_STATUS_AUDIENCE,
+      sub: ids.accountId,
+      iat,
+      exp: iat + 120,
+      status: "cardOnFile",
+      changedAt: NOW,
+      ...claims,
     })}`;
     const signed = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(unsigned));
     return `${unsigned}.${toBase64Url(new Uint8Array(signed))}`;
   };
   const token = await tokenWith({});
   const serve = (kid: string) => {
-    const answer = (input: string | URL | Request) => Promise.resolve(
-      String(input instanceof Request ? input.url : input).endsWith(ORGANIZATION_JWKS_PATH) ? Response.json({ keys: [{ ...published, kid }] }) : new Response("", { status: 404 }));
+    const answer = (input: string | URL | Request) =>
+      Promise.resolve(
+        String(input instanceof Request ? input.url : input).endsWith(ORGANIZATION_JWKS_PATH)
+          ? Response.json({ keys: [{ ...published, kid }] })
+          : new Response("", { status: 404 }),
+      );
     globalThis.fetch = Object.assign(answer, { preconnect: realFetch.preconnect });
   };
   serve("another");

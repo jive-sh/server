@@ -63,9 +63,8 @@ const decodeOrRefuse = <A>(schema: Schema.Codec<A, unknown>, value: unknown): Ef
 
 /** One dot-separated part of the token: JSON, base64url. */
 const decodePart = <A>(schema: Schema.Codec<A, unknown>, part: string): Effect.Effect<A, BillingStatusTokenRefused> =>
-  Effect.flatMap(
-    Effect.try({ try: () => new TextDecoder().decode(fromBase64Url(part)), catch: () => new BillingStatusTokenRefused() }),
-    (json) => decodeOrRefuse(Schema.fromJsonString(schema), json),
+  Effect.flatMap(Effect.try({ try: () => new TextDecoder().decode(fromBase64Url(part)), catch: () => new BillingStatusTokenRefused() }), (json) =>
+    decodeOrRefuse(Schema.fromJsonString(schema), json),
   );
 
 export interface PlausibleBillingStatusToken {
@@ -80,13 +79,18 @@ export interface PlausibleBillingStatusToken {
  * A token shaped as a billing status token from `issuer`, live at `now`, before any key is fetched to check its
  * signature, so a post that couldn't pass costs no fetch. It proves nothing until `verifyBillingStatusToken` has checked it.
  */
-export const readBillingStatusToken = (input: { readonly token: string; readonly issuer: string; readonly now: number }): Effect.Effect<PlausibleBillingStatusToken, BillingStatusTokenRefused> =>
+export const readBillingStatusToken = (input: {
+  readonly token: string;
+  readonly issuer: string;
+  readonly now: number;
+}): Effect.Effect<PlausibleBillingStatusToken, BillingStatusTokenRefused> =>
   Effect.gen(function* () {
     const [headerPart, claimsPart, signature] = yield* decodeOrRefuse(TokenParts, input.token.split("."));
     const { kid } = yield* decodePart(Header, headerPart);
     const { iss, sub, iat, exp, status, changedAt } = yield* decodePart(Claims, claimsPart);
     const nowSeconds = Math.floor(input.now / 1000);
-    if (iss !== input.issuer || exp <= nowSeconds || iat > nowSeconds + 60 || exp - iat > LONGEST_LIFETIME_SECONDS) return yield* new BillingStatusTokenRefused();
+    if (iss !== input.issuer || exp <= nowSeconds || iat > nowSeconds + 60 || exp - iat > LONGEST_LIFETIME_SECONDS)
+      return yield* new BillingStatusTokenRefused();
     return { keyId: kid, signed: `${headerPart}.${claimsPart}`, signature, report: { account: sub, status, changedAt } };
   });
 
@@ -102,7 +106,10 @@ export const publishedKeysOf = (siteUrl: string): Effect.Effect<unknown, Billing
   });
 
 /** The report a billing status token makes, once its signature checks against a key in `jwks`, the billing organization's published key set. */
-export const verifyBillingStatusToken = (input: { readonly token: PlausibleBillingStatusToken; readonly jwks: unknown }): Effect.Effect<BillingStatusReport, BillingStatusTokenRefused> =>
+export const verifyBillingStatusToken = (input: {
+  readonly token: PlausibleBillingStatusToken;
+  readonly jwks: unknown;
+}): Effect.Effect<BillingStatusReport, BillingStatusTokenRefused> =>
   Effect.gen(function* () {
     const { keyId, signed, signature, report } = input.token;
     const { keys } = yield* decodeOrRefuse(Jwks, input.jwks);

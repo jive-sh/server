@@ -30,19 +30,31 @@ async function fixture() {
     const ids: Record<string, Awaited<ReturnType<typeof ctx.db.insert<"accounts">>>> = {};
     for (const username of ["owner", "member", "outsider", "newcomer"]) {
       const accountId = await ctx.db.insert("accounts", { username, webAuthnUserId: username, createdAt: Date.now() });
-      await ctx.db.insert("sessions", { accountId, tokenHash: await sha256Hex(token(username)), origin: "browser", createdAt: Date.now(), expiresAt: Date.now() + 60_000 });
+      await ctx.db.insert("sessions", {
+        accountId,
+        tokenHash: await sha256Hex(token(username)),
+        origin: "browser",
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      });
       ids[username] = accountId;
     }
     const acme = await ctx.db.insert("organizations", { name: "acme", seeded: true, membershipsInitialized: true });
     const other = await ctx.db.insert("organizations", { name: "other", seeded: true, membershipsInitialized: true });
     await ctx.db.insert("organizationMemberships", { organizationId: acme, accountId: Option.getOrThrow(Option.fromNullishOr(ids["owner"])), role: "owner" });
     await ctx.db.insert("organizationMemberships", { organizationId: acme, accountId: Option.getOrThrow(Option.fromNullishOr(ids["member"])), role: "member" });
-    await ctx.db.insert("organizationMemberships", { organizationId: other, accountId: Option.getOrThrow(Option.fromNullishOr(ids["outsider"])), role: "owner" });
+    await ctx.db.insert("organizationMemberships", {
+      organizationId: other,
+      accountId: Option.getOrThrow(Option.fromNullishOr(ids["outsider"])),
+      role: "owner",
+    });
   });
   const as = (username: string) => ({
     list: (name = "acme") => t.query(api.organizationMemberships.list, { sessionToken: token(username), name }),
-    add: (who: string, role: "owner" | "member" = "member", name = "acme") => t.mutation(api.organizationMemberships.add, { sessionToken: token(username), name, username: who, role }),
-    setRole: (who: string, role: "owner" | "member", name = "acme") => t.mutation(api.organizationMemberships.setRole, { sessionToken: token(username), name, username: who, role }),
+    add: (who: string, role: "owner" | "member" = "member", name = "acme") =>
+      t.mutation(api.organizationMemberships.add, { sessionToken: token(username), name, username: who, role }),
+    setRole: (who: string, role: "owner" | "member", name = "acme") =>
+      t.mutation(api.organizationMemberships.setRole, { sessionToken: token(username), name, username: who, role }),
     remove: (who: string, name = "acme") => t.mutation(api.organizationMemberships.remove, { sessionToken: token(username), name, username: who }),
     organizations: async () => (await t.query(api.organizations.list, { sessionToken: token(username) })).map(({ name }) => name),
   });
@@ -50,12 +62,23 @@ async function fixture() {
   return { t, as, rows, token };
 }
 
-
 describe("who reads the list", () => {
   test("a member and an owner read it, owners first, each told their own role and which row is them", async () => {
     const { as } = await fixture();
-    expect(await as("owner").list()).toEqual({ role: "owner", users: [{ username: "owner", role: "owner", you: true }, { username: "member", role: "member", you: false }] });
-    expect(await as("member").list()).toEqual({ role: "member", users: [{ username: "owner", role: "owner", you: false }, { username: "member", role: "member", you: true }] });
+    expect(await as("owner").list()).toEqual({
+      role: "owner",
+      users: [
+        { username: "owner", role: "owner", you: true },
+        { username: "member", role: "member", you: false },
+      ],
+    });
+    expect(await as("member").list()).toEqual({
+      role: "member",
+      users: [
+        { username: "owner", role: "owner", you: false },
+        { username: "member", role: "member", you: true },
+      ],
+    });
   });
 
   test("an account outside it is told the same as about an organization that doesn't exist, by every call, and nothing changes", async () => {
@@ -72,10 +95,13 @@ describe("who reads the list", () => {
 
   test("a dead, unknown or expired session is refused by every call, before anything is read", async () => {
     const { t, as, rows } = await fixture();
-    await t.run(async (ctx) => { for (const session of await ctx.db.query("sessions").collect()) await ctx.db.patch(session._id, { expiresAt: 0 }); });
+    await t.run(async (ctx) => {
+      for (const session of await ctx.db.query("sessions").collect()) await ctx.db.patch(session._id, { expiresAt: 0 });
+    });
     const before = await rows();
     const signedOut = "The session token opens no live session. Sign in again.";
-    for (const call of [as("owner").list(), as("owner").add("newcomer"), as("owner").setRole("member", "owner"), as("owner").remove("member")]) expect(await refusal(call)).toBe(signedOut);
+    for (const call of [as("owner").list(), as("owner").add("newcomer"), as("owner").setRole("member", "owner"), as("owner").remove("member")])
+      expect(await refusal(call)).toBe(signedOut);
     expect(await refusal(t.query(api.organizationMemberships.list, { sessionToken: "jive_made_up", name: "acme" }))).toBe(signedOut);
     expect(await rows()).toBe(before);
   });
@@ -97,7 +123,11 @@ describe("who changes it", () => {
   test("an owner adds an account by the exact username it is shown as: it sees the organization, and no other", async () => {
     const { as } = await fixture();
     await as("owner").add("  NewComer ", "member");
-    expect((await as("owner").list()).users).toEqual([{ username: "owner", role: "owner", you: true }, { username: "member", role: "member", you: false }, { username: "newcomer", role: "member", you: false }]);
+    expect((await as("owner").list()).users).toEqual([
+      { username: "owner", role: "owner", you: true },
+      { username: "member", role: "member", you: false },
+      { username: "newcomer", role: "member", you: false },
+    ]);
     expect(await as("newcomer").organizations()).toEqual(["acme"]);
     expect(await as("owner").organizations()).toEqual(["acme"]);
   });

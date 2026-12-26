@@ -11,7 +11,11 @@ const wordAt = (words: ReadonlyArray<string>, index: number): string => Option.g
  * ids. A byte that isn't there counts as 0.
  */
 function wordTripleOf(bytes: ReadonlyArray<number>): string {
-  const byteAt = (index: number) => pipe(Arr.get(bytes, index), Option.getOrElse(() => 0));
+  const byteAt = (index: number) =>
+    pipe(
+      Arr.get(bytes, index),
+      Option.getOrElse(() => 0),
+    );
   const { predicates, objects } = friendlyWords;
   return [
     wordAt(predicates, (byteAt(0) << 3) | (byteAt(1) >> 5)),
@@ -26,10 +30,12 @@ function wordTripleOf(bytes: ReadonlyArray<number>): string {
  */
 export function usernameFor(webAuthnUserId: string): string {
   const hex = webAuthnUserId.replaceAll("-", "");
-  return wordTripleOf(Array.from({ length: 5 }, (_unused, index) => {
-    const byte = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16);
-    return Number.isNaN(byte) ? 0 : byte;
-  }));
+  return wordTripleOf(
+    Array.from({ length: 5 }, (_unused, index) => {
+      const byte = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16);
+      return Number.isNaN(byte) ? 0 : byte;
+    }),
+  );
 }
 
 /**

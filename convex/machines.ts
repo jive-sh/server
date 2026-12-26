@@ -37,20 +37,25 @@ export const list = query({
   returns: v.array(machineShown),
   handler: async (ctx, { sessionToken }) => {
     const { accountId } = Option.getOrThrowWith(await liveSession(ctx.db, sessionToken), notSignedIn);
-    const devices = await ctx.db.query("linkedDevices").withIndex("by_account", (q) => q.eq("accountId", accountId)).collect();
+    const devices = await ctx.db
+      .query("linkedDevices")
+      .withIndex("by_account", (q) => q.eq("accountId", accountId))
+      .collect();
     const machines = Arr.getSomes(devices.map((device) => Option.map(Option.fromUndefinedOr(device.publicKey), (publicKey) => ({ device, publicKey }))));
-    const shown = await Promise.all(machines.map(async ({ device, publicKey }) => ({
-      machineId: device._id,
-      // These apps' answer has no way to leave out a name or where the key is kept, so one not known is empty.
-      name: Option.getOrElse(shownNameOf(device), () => ""),
-      ...Struct.pick(device, ["osName"]),
-      keyName: await machineKeyNameOf(publicKey),
-      trusted: device.trusted,
-      keyStorage: Option.getOrElse(Option.fromUndefinedOr(device.keyStorage), () => ""),
-      firstSignedInAt: device.firstSeenAt,
-      lastSignedInAt: Option.getOrElse(Option.fromUndefinedOr(device.lastSignedInAt), () => device.firstSeenAt),
-      ...optionalField("location", Option.fromUndefinedOr(device.lastLocation)),
-    })));
+    const shown = await Promise.all(
+      machines.map(async ({ device, publicKey }) => ({
+        machineId: device._id,
+        // These apps' answer has no way to leave out a name or where the key is kept, so one not known is empty.
+        name: Option.getOrElse(shownNameOf(device), () => ""),
+        ...Struct.pick(device, ["osName"]),
+        keyName: await machineKeyNameOf(publicKey),
+        trusted: device.trusted,
+        keyStorage: Option.getOrElse(Option.fromUndefinedOr(device.keyStorage), () => ""),
+        firstSignedInAt: device.firstSeenAt,
+        lastSignedInAt: Option.getOrElse(Option.fromUndefinedOr(device.lastSignedInAt), () => device.firstSeenAt),
+        ...optionalField("location", Option.fromUndefinedOr(device.lastLocation)),
+      })),
+    );
     return shown.sort((a, b) => b.lastSignedInAt - a.lastSignedInAt);
   },
 });

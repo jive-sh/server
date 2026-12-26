@@ -56,8 +56,13 @@ export const managedOrganizationsNeedBilling = async (db: DatabaseReader): Promi
 
 export const managedCreationOf = async (db: DatabaseReader, account: Doc<"accounts">): Promise<ManagedCreation> => {
   if (isPlatformAdmin(account)) return { status: "allowed" };
-  if (!await managedOrganizationsNeedBilling(db)) return { status: "comingSoon" };
-  return { status: Option.match(Option.fromUndefinedOr(account.billing), { onNone: () => "needsBilling" as const, onSome: ({ status }) => CREATION_WITH_STATUS[status] }) };
+  if (!(await managedOrganizationsNeedBilling(db))) return { status: "comingSoon" };
+  return {
+    status: Option.match(Option.fromUndefinedOr(account.billing), {
+      onNone: () => "needsBilling" as const,
+      onSome: ({ status }) => CREATION_WITH_STATUS[status],
+    }),
+  };
 };
 
 /** What an account is told when it may not create a managed organization. */
@@ -73,7 +78,12 @@ const refusalOf = (creation: ManagedCreation): Option.Option<string> =>
 
 /** The one creation of an organization's name that was started; none before any was. */
 export const reservationOf = async (db: DatabaseReader, name: string): Promise<Option.Option<Doc<"organizationCreations">>> =>
-  Option.fromNullOr(await db.query("organizationCreations").withIndex("by_name", (q) => q.eq("name", name)).unique());
+  Option.fromNullOr(
+    await db
+      .query("organizationCreations")
+      .withIndex("by_name", (q) => q.eq("name", name))
+      .unique(),
+  );
 
 /**
  * The refusal for this account's managed creation of `name`; none when it may go on. The gate decides when Jive starts
@@ -81,7 +91,13 @@ export const reservationOf = async (db: DatabaseReader, name: string): Promise<O
  * name has claimed its project, the account finishes that creation whatever its billing status or the setting have become
  * since, so a change mid-creation never leaves a server in Jive's team that no organization owns.
  */
-export const refusalOfManagedCreation = async (db: DatabaseReader, input: { readonly account: Doc<"accounts">; readonly name: string }): Promise<Option.Option<string>> => {
-  const isFinishing = Option.exists(await reservationOf(db, input.name), ({ accountId, projectRequested }) => accountId === input.account._id && projectRequested);
+export const refusalOfManagedCreation = async (
+  db: DatabaseReader,
+  input: { readonly account: Doc<"accounts">; readonly name: string },
+): Promise<Option.Option<string>> => {
+  const isFinishing = Option.exists(
+    await reservationOf(db, input.name),
+    ({ accountId, projectRequested }) => accountId === input.account._id && projectRequested,
+  );
   return isFinishing ? Option.none() : refusalOf(await managedCreationOf(db, input.account));
 };

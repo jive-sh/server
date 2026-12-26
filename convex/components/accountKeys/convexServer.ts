@@ -14,7 +14,12 @@ import { openWithDeploymentKey, sealWithDeploymentKey } from "../../model/sealin
 const credentialFailure = (e: { readonly message: string }) => new Error(`the organization's Convex server key: ${e.message}`);
 
 const credentialRow = async (db: DatabaseReader, organizationId: string) =>
-  Option.fromNullOr(await db.query("convexServerCredentials").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).unique());
+  Option.fromNullOr(
+    await db
+      .query("convexServerCredentials")
+      .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
+      .unique(),
+  );
 
 /** The key, or null when the organization has no Convex server. Unseals under `CONNECTION_KEY`. */
 export const credential = action({

@@ -13,4 +13,7 @@ export const platformRole = v.literal("admin");
 
 /** Every account that holds the `admin` platform role. */
 export const platformAdmins = (db: DatabaseReader): Promise<ReadonlyArray<Doc<"accounts">>> =>
-  db.query("accounts").withIndex("by_platform_role", (q) => q.eq("platformRole", "admin")).collect();
+  db
+    .query("accounts")
+    .withIndex("by_platform_role", (q) => q.eq("platformRole", "admin"))
+    .collect();

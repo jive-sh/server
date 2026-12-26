@@ -17,13 +17,7 @@ import { ensureAccountKey } from "./ssh";
 import { UPDATE_FOR_SESSIONS } from "./model/sessionAdmins";
 import { challengePurpose } from "./schema";
 import { SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
-import {
-  authenticationOptions,
-  claimedCredentialId,
-  registrationOptions as creationOptions,
-  verifyAuthentication,
-  verifyRegistration,
-} from "./model/webAuthn";
+import { authenticationOptions, claimedCredentialId, registrationOptions as creationOptions, verifyAuthentication, verifyRegistration } from "./model/webAuthn";
 
 /**
  * Passkey registration and sign-in for people, relying party `jive.sh`. Each ceremony is two calls: options,
@@ -42,7 +36,8 @@ const sessionOpened = v.object({ sessionToken: v.string(), expiresAt: v.number()
 const promptExpired = () => new ConvexError("This passkey prompt expired. Try again.");
 const notRegistered = () => new ConvexError("That passkey is not registered with Jive.");
 const sessionEnded = () => new ConvexError("Sign in again: this session has expired or was signed out.");
-const addingTakesAPasskey = () => new ConvexError("Adding a passkey takes one this account already has. On a computer that has one, show a new code with Add a phone, and scan it.");
+const addingTakesAPasskey = () =>
+  new ConvexError("Adding a passkey takes one this account already has. On a computer that has one, show a new code with Add a phone, and scan it.");
 
 /** The program's request a ceremony approves as well, when the page it runs on was opened for one. */
 const approvedRequest = v.object({
@@ -60,7 +55,7 @@ export const registrationOptions = action({
     // The user handle is drawn before the account exists, because the authenticator stores it and the handle is
     // derived from it. A derived handle can collide, so a fresh one is drawn while it is taken.
     let webAuthnUserId = crypto.randomUUID();
-    for (let attempt = 0; attempt < 8 && await ctx.runQuery(internal.auth.usernameTaken, { username: usernameFor(webAuthnUserId) }); attempt += 1) {
+    for (let attempt = 0; attempt < 8 && (await ctx.runQuery(internal.auth.usernameTaken, { username: usernameFor(webAuthnUserId) })); attempt += 1) {
       webAuthnUserId = crypto.randomUUID();
     }
     const username = usernameFor(webAuthnUserId);
@@ -81,8 +76,13 @@ export const register = action({
   returns: sessionOpened,
   handler: async (ctx, { challenge, response, ...request }) => {
     const party = await relyingParty();
-    const maybeSpent = Option.fromNullOr(await ctx.runMutation(internal.auth.spendChallenge, { challengeHash: await sha256Hex(challenge), purpose: "registration" }));
-    const registration = Option.getOrThrowWith(Option.flatMapNullishOr(maybeSpent, (spent) => spent.registration), promptExpired);
+    const maybeSpent = Option.fromNullOr(
+      await ctx.runMutation(internal.auth.spendChallenge, { challengeHash: await sha256Hex(challenge), purpose: "registration" }),
+    );
+    const registration = Option.getOrThrowWith(
+      Option.flatMapNullishOr(maybeSpent, (spent) => spent.registration),
+      promptExpired,
+    );
     const expectedOrigins = await run(allowedOrigins({ relyingParty: party, response }));
     const passkey = await run(verifyRegistration({ relyingParty: party, expectedOrigins, challenge, response }));
     const sessionToken = mintSecret(SESSION_TOKEN_PREFIX);
@@ -115,7 +115,10 @@ export const signIn = action({
   returns: sessionOpened,
   handler: async (ctx, { challenge, response, ...request }) => {
     const party = await relyingParty();
-    Option.getOrThrowWith(Option.fromNullOr(await ctx.runMutation(internal.auth.spendChallenge, { challengeHash: await sha256Hex(challenge), purpose: "signIn" })), promptExpired);
+    Option.getOrThrowWith(
+      Option.fromNullOr(await ctx.runMutation(internal.auth.spendChallenge, { challengeHash: await sha256Hex(challenge), purpose: "signIn" })),
+      promptExpired,
+    );
     // The same answer as a bad signature: whether a passkey is registered is not for an anonymous caller to learn.
     const credentialId = Option.getOrThrowWith(claimedCredentialId(response), notRegistered);
     const passkey = Option.getOrThrowWith(Option.fromNullOr(await ctx.runQuery(internal.auth.passkeyByCredentialId, { credentialId })), notRegistered);
@@ -144,7 +147,10 @@ export const addPasskeyOptions = action({
   handler: async (ctx, { sessionToken }) => {
     const party = await relyingParty();
     const account = Option.getOrThrowWith(Option.fromNullOr(await ctx.runMutation(internal.auth.accountOfSession, { sessionToken })), sessionEnded);
-    const { authorizedBy } = Option.getOrThrowWith(Option.fromNullOr(await ctx.runQuery(internal.keychain.phoneLinkAuthorization, { sessionToken })), addingTakesAPasskey);
+    const { authorizedBy } = Option.getOrThrowWith(
+      Option.fromNullOr(await ctx.runQuery(internal.keychain.phoneLinkAuthorization, { sessionToken })),
+      addingTakesAPasskey,
+    );
     const challenge = mintSecret("");
     await ctx.runMutation(internal.auth.storeChallenge, {
       challengeHash: await sha256Hex(challenge),
@@ -155,13 +161,15 @@ export const addPasskeyOptions = action({
       phoneLink: true,
     });
     return {
-      options: await run(creationOptions({
-        relyingParty: party,
-        challenge,
-        webAuthnUserId: account.webAuthnUserId,
-        username: account.username,
-        excludeCredentialIds: account.credentialIds,
-      })),
+      options: await run(
+        creationOptions({
+          relyingParty: party,
+          challenge,
+          webAuthnUserId: account.webAuthnUserId,
+          username: account.username,
+          excludeCredentialIds: account.credentialIds,
+        }),
+      ),
     };
   },
 });
@@ -176,10 +184,17 @@ export const addPasskey = action({
   handler: async (ctx, { sessionToken, challenge, response, ...named }) => {
     const party = await relyingParty();
     const account = Option.getOrThrowWith(Option.fromNullOr(await ctx.runMutation(internal.auth.accountOfSession, { sessionToken })), sessionEnded);
-    const spent = Option.getOrThrowWith(Option.fromNullOr(await ctx.runMutation(internal.auth.spendChallenge, { challengeHash: await sha256Hex(challenge), purpose: "addPasskey" })), promptExpired);
+    const spent = Option.getOrThrowWith(
+      Option.fromNullOr(await ctx.runMutation(internal.auth.spendChallenge, { challengeHash: await sha256Hex(challenge), purpose: "addPasskey" })),
+      promptExpired,
+    );
     const authorizedBy = Option.getOrThrowWith(Option.fromUndefinedOr(spent.authorizedBy), promptExpired);
     // The options were issued to one session; another, of any account, cannot spend them.
-    if (!Option.contains(Option.fromUndefinedOr(spent.accountId), account.accountId) || !Option.contains(Option.fromUndefinedOr(spent.sessionId), account.sessionId)) throw sessionEnded();
+    if (
+      !Option.contains(Option.fromUndefinedOr(spent.accountId), account.accountId) ||
+      !Option.contains(Option.fromUndefinedOr(spent.sessionId), account.sessionId)
+    )
+      throw sessionEnded();
     const expectedOrigins = await run(allowedOrigins({ relyingParty: party, response }));
     const passkey = await run(verifyRegistration({ relyingParty: party, expectedOrigins, challenge, response }));
     const phoneLink = Option.contains(Option.fromUndefinedOr(spent.phoneLink), true);
@@ -190,33 +205,59 @@ export const addPasskey = action({
 /** The session's account, extending the session; null when it is not live. */
 export const accountOfSession = internalMutation({
   args: { sessionToken: v.string() },
-  returns: v.union(v.null(), v.object({
-    accountId: v.id("accounts"),
-    sessionId: v.id("sessions"),
-    username: v.string(),
-    webAuthnUserId: v.string(),
-    credentialIds: v.array(v.string()),
-  })),
+  returns: v.union(
+    v.null(),
+    v.object({
+      accountId: v.id("accounts"),
+      sessionId: v.id("sessions"),
+      username: v.string(),
+      webAuthnUserId: v.string(),
+      credentialIds: v.array(v.string()),
+    }),
+  ),
   handler: async (ctx, { sessionToken }) => {
     const maybeSession = await extendedSession(ctx.db, sessionToken);
     const maybeAccount = await accountOf(ctx.db, maybeSession);
     if (Option.isNone(maybeSession) || Option.isNone(maybeAccount)) return;
     const account = maybeAccount.value;
-    const passkeys = await ctx.db.query("passkeys").withIndex("by_account", (q) => q.eq("accountId", account._id)).collect();
-    return { accountId: account._id, sessionId: maybeSession.value._id, username: usernameOf(account), webAuthnUserId: account.webAuthnUserId, credentialIds: passkeys.map((row) => row.credentialId) };
+    const passkeys = await ctx.db
+      .query("passkeys")
+      .withIndex("by_account", (q) => q.eq("accountId", account._id))
+      .collect();
+    return {
+      accountId: account._id,
+      sessionId: maybeSession.value._id,
+      username: usernameOf(account),
+      webAuthnUserId: account.webAuthnUserId,
+      credentialIds: passkeys.map((row) => row.credentialId),
+    };
   },
 });
 
 /** Whether a passkey with this credential id is registered to any account. */
 const isRegistered = async (db: DatabaseReader, credentialId: string): Promise<boolean> =>
-  Option.isSome(Option.fromNullOr(await db.query("passkeys").withIndex("by_credential_id", (q) => q.eq("credentialId", credentialId)).first()));
+  Option.isSome(
+    Option.fromNullOr(
+      await db
+        .query("passkeys")
+        .withIndex("by_credential_id", (q) => q.eq("credentialId", credentialId))
+        .first(),
+    ),
+  );
 
 /**
  * Adds the passkey, once the session and the passkey that authorized it are checked again in the transaction that adds
  * it. A phone link's session spends its one permission here, so options it asked for twice add one passkey.
  */
 export const attachPasskey = internalMutation({
-  args: { sessionToken: v.string(), authorizedBy: v.id("passkeys"), phoneLink: v.boolean(), credentialId: v.string(), publicKey: v.string(), name: v.optional(v.string()) },
+  args: {
+    sessionToken: v.string(),
+    authorizedBy: v.id("passkeys"),
+    phoneLink: v.boolean(),
+    credentialId: v.string(),
+    publicKey: v.string(),
+    name: v.optional(v.string()),
+  },
   returns: v.null(),
   handler: async (ctx, { sessionToken, authorizedBy, phoneLink, credentialId, publicKey, ...named }) => {
     const session = Option.getOrThrowWith(await liveSession(ctx.db, sessionToken), sessionEnded);
@@ -277,7 +318,12 @@ export const spendChallenge = internalMutation({
   args: { challengeHash: v.string(), purpose: challengePurpose },
   returns: v.union(v.null(), v.object(issuedFor)),
   handler: async (ctx, { challengeHash, purpose }) => {
-    const maybeChallenge = Option.fromNullOr(await ctx.db.query("webAuthnChallenges").withIndex("by_challenge_hash", (q) => q.eq("challengeHash", challengeHash)).unique());
+    const maybeChallenge = Option.fromNullOr(
+      await ctx.db
+        .query("webAuthnChallenges")
+        .withIndex("by_challenge_hash", (q) => q.eq("challengeHash", challengeHash))
+        .unique(),
+    );
     if (Option.isNone(maybeChallenge)) return;
     const challenge = maybeChallenge.value;
     await ctx.db.delete(challenge._id);
@@ -290,10 +336,18 @@ export const passkeyByCredentialId = internalQuery({
   args: { credentialId: v.string() },
   returns: v.union(v.null(), v.object({ passkeyId: v.id("passkeys"), accountId: v.id("accounts"), credentialId: v.string(), publicKey: v.string() })),
   handler: async (ctx, { credentialId }) =>
-    Option.match(Option.fromNullOr(await ctx.db.query("passkeys").withIndex("by_credential_id", (q) => q.eq("credentialId", credentialId)).unique()), {
-      onNone: () => {},
-      onSome: (passkey) => ({ passkeyId: passkey._id, accountId: passkey.accountId, credentialId: passkey.credentialId, publicKey: passkey.publicKey }),
-    }),
+    Option.match(
+      Option.fromNullOr(
+        await ctx.db
+          .query("passkeys")
+          .withIndex("by_credential_id", (q) => q.eq("credentialId", credentialId))
+          .unique(),
+      ),
+      {
+        onNone: () => {},
+        onSome: (passkey) => ({ passkeyId: passkey._id, accountId: passkey.accountId, credentialId: passkey.credentialId, publicKey: passkey.publicKey }),
+      },
+    ),
 });
 
 /** The request the ceremony approves as well, as the mutation that opens the session gets it. */
@@ -304,23 +358,37 @@ interface RequestToApprove {
 }
 
 /** The session a passkey ceremony opens, on a device not yet known: its check-in says which it is (`linkedDevices.ts`). */
-async function insertSession(ctx: MutationCtx, input: {
-  readonly accountId: Id<"accounts">;
-  readonly passkeyId: Id<"passkeys">;
-  readonly tokenHash: string;
-  readonly request: RequestToApprove;
-}): Promise<{ readonly expiresAt: number }> {
+async function insertSession(
+  ctx: MutationCtx,
+  input: {
+    readonly accountId: Id<"accounts">;
+    readonly passkeyId: Id<"passkeys">;
+    readonly tokenHash: string;
+    readonly request: RequestToApprove;
+  },
+): Promise<{ readonly expiresAt: number }> {
   const { accountId, passkeyId, tokenHash, request } = input;
   const now = Date.now();
   await ctx.db.patch(passkeyId, { lastUsedAt: now });
   const deviceId = await insertDevice(ctx.db, { accountId, kind: "unknown", trusted: false, firstSeenAt: now, lastSignedInAt: now });
-  const { sessionId, expiresAt } = await insertAccountSession(ctx.db, { accountId, tokenHash, origin: "browser", deviceId, maybePasskeyId: Option.some(passkeyId), maybeAddsPasskey: Option.none() });
+  const { sessionId, expiresAt } = await insertAccountSession(ctx.db, {
+    accountId,
+    tokenHash,
+    origin: "browser",
+    deviceId,
+    maybePasskeyId: Option.some(passkeyId),
+    maybeAddsPasskey: Option.none(),
+  });
   await recordEvent(ctx.db, { accountId, deviceId, at: now, event: "signIn", outcome: "signedIn", sessionId });
   if (Option.isSome(request.maybeRequestId)) {
     // A page from before approval links names a request with no proof that its link was opened.
     const secret = Option.getOrThrowWith(request.maybeApprovalLinkSecret, () => new ConvexError(UPDATE_FOR_SESSIONS));
     await approveSignInRequest(ctx, {
-      requestId: request.maybeRequestId.value, maybeApprovalLinkHash: Option.some(await sha256Hex(secret)), accountId, passkeyId, sessionId,
+      requestId: request.maybeRequestId.value,
+      maybeApprovalLinkHash: Option.some(await sha256Hex(secret)),
+      accountId,
+      passkeyId,
+      sessionId,
       maybeTrustedMachineName: request.maybeTrustedMachineName,
     });
   }

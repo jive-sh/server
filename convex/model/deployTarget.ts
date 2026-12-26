@@ -37,7 +37,8 @@ export function deployTargetOf(input: {
   if (!maySeedAdopt(organization) && !namesItsCreator(organization)) {
     return refused(`Jive has no record of who made the organization ${organization.name}, so nothing deploys to its Convex server`);
   }
-  if (Option.isNone(input.maybeRepository) || input.maybeRepository.value.organizationId !== organization._id) return refused(`the repository is not registered to the organization ${organization.name}`);
+  if (Option.isNone(input.maybeRepository) || input.maybeRepository.value.organizationId !== organization._id)
+    return refused(`the repository is not registered to the organization ${organization.name}`);
   const repository = input.maybeRepository.value;
   const maybeBound = Option.fromUndefinedOr(convexServer.codeRepositoryId);
   const maybeRegistration = Arr.findFirst(REGISTRATIONS, ({ organizationName }) => organizationName === organization.name);
@@ -50,12 +51,15 @@ export function deployTargetOf(input: {
   }
   const verifiedOwnerMatches = Option.match(Option.fromUndefinedOr(organization.githubOwner), {
     onSome: ({ id }) => id === repository.repositoryOwnerId,
-    onNone: () => Option.match(maybeRegistration, {
-      onSome: ({ repositories }) => repositories.some(({ repositoryId, repositoryOwnerId }) =>
-        repositoryId === repository.repositoryId && repositoryOwnerId === repository.repositoryOwnerId),
-      // A chosen repository verifies its owner only for an organization nothing else binds: a registration's ids or a bound GitHub account decide otherwise.
-      onNone: () => input.chosenAsRequired,
-    }),
+    onNone: () =>
+      Option.match(maybeRegistration, {
+        onSome: ({ repositories }) =>
+          repositories.some(
+            ({ repositoryId, repositoryOwnerId }) => repositoryId === repository.repositoryId && repositoryOwnerId === repository.repositoryOwnerId,
+          ),
+        // A chosen repository verifies its owner only for an organization nothing else binds: a registration's ids or a bound GitHub account decide otherwise.
+        onNone: () => input.chosenAsRequired,
+      }),
   });
   return { status: "allowed", convexServer, mayManageEnvironment: Option.contains(maybeBound, repository._id) && verifiedOwnerMatches };
 }

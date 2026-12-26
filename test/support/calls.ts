@@ -7,17 +7,27 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 /** What a call was refused with, which is what the page or program shows. Fails the test for a call that wasn't refused. */
 export async function refusal(call: Promise<unknown>): Promise<string> {
-  const answer = await call.then((value) => ({ refused: false, cause: value }), (cause: unknown) => ({ refused: true, cause }));
+  const answer = await call.then(
+    (value) => ({ refused: false, cause: value }),
+    (cause: unknown) => ({ refused: true, cause }),
+  );
   if (answer.refused && answer.cause instanceof ConvexError) return String(answer.cause.data);
-  throw new Error(answer.refused ? `the call failed, and wasn't refused: ${String(answer.cause)}` : `the call wasn't refused, and answered ${JSON.stringify(answer.cause)}`);
+  throw new Error(
+    answer.refused ? `the call failed, and wasn't refused: ${String(answer.cause)}` : `the call wasn't refused, and answered ${JSON.stringify(answer.cause)}`,
+  );
 }
 
 /** A module that writes a component's rows, for a test to add to it as `fixture.ts` and call through `insertInto`. */
-export const rowWriter = () => Promise.resolve({
-  insert: mutationGeneric({ args: { table: v.string(), row: v.record(v.string(), v.any()) }, handler: (ctx, { table, row }) => ctx.db.insert(table, fieldsOf(row)) }),
-});
+export const rowWriter = () =>
+  Promise.resolve({
+    insert: mutationGeneric({
+      args: { table: v.string(), row: v.record(v.string(), v.any()) },
+      handler: (ctx, { table, row }) => ctx.db.insert(table, fieldsOf(row)),
+    }),
+  });
 /** `insert` of the `rowWriter` a test added to a component. Answers the new row's id. */
-export const insertInto = (component: string): FunctionReference<"mutation", "internal", { table: string; row: object }, string> => componentFunction(component, "fixture", "insert");
+export const insertInto = (component: string): FunctionReference<"mutation", "internal", { table: string; row: object }, string> =>
+  componentFunction(component, "fixture", "insert");
 
 /** A function a test adds to a component, or one the generated components leave out. */
 export function componentFunction(component: string, module: string, name: string) {
@@ -99,7 +109,9 @@ const real = globalThis.fetch;
 export function answerRequests(answer: (request: Request) => Promise<Response> | Response): () => void {
   const fake = async (...asked: ConstructorParameters<typeof Request>) => await answer(new Request(...asked));
   globalThis.fetch = Object.assign(fake, { preconnect: real.preconnect });
-  return () => { globalThis.fetch = real; };
+  return () => {
+    globalThis.fetch = real;
+  };
 }
 
 /** What a call answered, or none for null. */

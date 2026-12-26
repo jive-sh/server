@@ -10,19 +10,31 @@ export const SERVER_DEPLOYING_RESOURCES = ORGANIZATION_REQUIRED_RESOURCES.filter
 export const requiredResourceWithName = (name: string) => Arr.findFirst(ORGANIZATION_REQUIRED_RESOURCES, (resource) => resource.name === name);
 
 export const verifiedRepository = v.object({
-  id: v.string(), immutableId: v.string(), ownerImmutableId: v.string(), owner: v.string(), name: v.string(),
+  id: v.string(),
+  immutableId: v.string(),
+  ownerImmutableId: v.string(),
+  owner: v.string(),
+  name: v.string(),
 });
 
-const Verification = Schema.fromJsonString(Schema.Struct({ status: Schema.Literal("success"), value: Schema.Union([
+const Verification = Schema.fromJsonString(
   Schema.Struct({
-    status: Schema.Literal("verified"),
-    repository: Schema.Struct({
-      id: Schema.NonEmptyString, immutableId: Schema.NonEmptyString, ownerImmutableId: Schema.NonEmptyString,
-      owner: Schema.NonEmptyString, name: Schema.NonEmptyString,
-    }),
+    status: Schema.Literal("success"),
+    value: Schema.Union([
+      Schema.Struct({
+        status: Schema.Literal("verified"),
+        repository: Schema.Struct({
+          id: Schema.NonEmptyString,
+          immutableId: Schema.NonEmptyString,
+          ownerImmutableId: Schema.NonEmptyString,
+          owner: Schema.NonEmptyString,
+          name: Schema.NonEmptyString,
+        }),
+      }),
+      Schema.Struct({ status: Schema.Literal("refused"), reason: Schema.String }),
+    ]),
   }),
-  Schema.Struct({ status: Schema.Literal("refused"), reason: Schema.String }),
-]) }));
+);
 
 type Choice = { resource: string; connection: string; instance: string };
 export type VerificationResult = Verified | Refusal;

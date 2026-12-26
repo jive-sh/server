@@ -21,14 +21,24 @@ async function twoAccounts() {
     other: await db.insert("accounts", { username: "other", webAuthnUserId: "other", createdAt: 1 }),
   }));
   /** Adds a device and answers its row as stored. */
-  const deviceOf = <Field extends keyof Row<"linkedDevices">>(accountId: Id<"accounts">, fields: Pick<Row<"linkedDevices">, Field>) => t.run(async ({ db }) => {
-    const deviceId = await db.insert("linkedDevices", { accountId, kind: "phone", trusted: false, firstSeenAt: 1, ...fields });
-    return await present(db.get(deviceId));
-  });
-  const sessionOn = <Field extends keyof Row<"sessions">>(device: Doc<"linkedDevices">, fields: Pick<Row<"sessions">, Field>) => t.run(async ({ db }) => {
-    const sessionId = await db.insert("sessions", { accountId: device.accountId, deviceId: device._id, tokenHash: crypto.randomUUID(), origin: "browser", createdAt: 1, expiresAt: LATER, ...fields });
-    return await present(db.get(sessionId));
-  });
+  const deviceOf = <Field extends keyof Row<"linkedDevices">>(accountId: Id<"accounts">, fields: Pick<Row<"linkedDevices">, Field>) =>
+    t.run(async ({ db }) => {
+      const deviceId = await db.insert("linkedDevices", { accountId, kind: "phone", trusted: false, firstSeenAt: 1, ...fields });
+      return await present(db.get(deviceId));
+    });
+  const sessionOn = <Field extends keyof Row<"sessions">>(device: Doc<"linkedDevices">, fields: Pick<Row<"sessions">, Field>) =>
+    t.run(async ({ db }) => {
+      const sessionId = await db.insert("sessions", {
+        accountId: device.accountId,
+        deviceId: device._id,
+        tokenHash: crypto.randomUUID(),
+        origin: "browser",
+        createdAt: 1,
+        expiresAt: LATER,
+        ...fields,
+      });
+      return await present(db.get(sessionId));
+    });
   return { t, deviceOf, sessionOn, ...ids };
 }
 
@@ -84,7 +94,10 @@ test("only a phone registers a push token, and a device it moves away from is no
   const { t, owner, deviceOf, sessionOn } = await twoAccounts();
   const registerOn = (session: Doc<"sessions">) => t.run(({ db }) => registerApproval(db, { session, expoPushToken: TOKEN, label: "Phone" }));
   const computer = await sessionOn(await deviceOf(owner, { kind: "computer", publicKey: "key" }), {});
-  const refused = await registerOn(computer).then(() => "registered", (cause: unknown) => (cause instanceof ConvexError ? cause.data : cause));
+  const refused = await registerOn(computer).then(
+    () => "registered",
+    (cause: unknown) => (cause instanceof ConvexError ? cause.data : cause),
+  );
   expect(refused).toContain("Only the Jive app on a phone");
   const before = await deviceOf(owner, { sessionAdmin: true });
   await t.run(({ db }) => db.insert("approvalDevices", { accountId: owner, deviceId: before._id, expoPushToken: TOKEN, label: "Phone", createdAt: 1 }));
@@ -102,7 +115,8 @@ test("a request is pushed only to the account's own devices that are session adm
     { device: await deviceOf(other, { sessionAdmin: true }), token: "others" },
   ];
   await t.run(async ({ db }) => {
-    for (const { device, token } of devices) await db.insert("approvalDevices", { accountId: owner, deviceId: device._id, expoPushToken: token, label: "Phone", createdAt: 1 });
+    for (const { device, token } of devices)
+      await db.insert("approvalDevices", { accountId: owner, deviceId: device._id, expoPushToken: token, label: "Phone", createdAt: 1 });
   });
   expect((await t.run(({ db }) => approvalRegistrations(db, owner))).map(({ expoPushToken }) => expoPushToken)).toEqual(["admin"]);
 });
@@ -114,7 +128,10 @@ test("a phone's push token stays with a device that is signed in, even one nothi
   const asking = await sessionOn(await deviceOf(owner, { secretHash: "asking" }), {});
   const registerOn = (session: Doc<"sessions">) => t.run(({ db }) => registerApproval(db, { session, expoPushToken: TOKEN, label: "Phone" }));
   await registerOn(holding);
-  const refused = await registerOn(asking).then(() => "registered", (cause: unknown) => (cause instanceof ConvexError ? cause.data : cause));
+  const refused = await registerOn(asking).then(
+    () => "registered",
+    (cause: unknown) => (cause instanceof ConvexError ? cause.data : cause),
+  );
   expect(refused).toContain("under another device");
   await registerOn(holding);
   const rows = await t.run(async ({ db }) => ({ approvals: await db.query("approvalDevices").collect(), devices: await db.query("linkedDevices").collect() }));

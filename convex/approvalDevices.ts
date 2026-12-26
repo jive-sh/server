@@ -32,13 +32,17 @@ const device = v.object({ label: v.string(), createdAt: v.number() });
 export const enable = mutation({
   args: { sessionToken: v.string(), expoPushToken: v.string(), label: v.string() },
   returns: v.null(),
-  handler: () => { throw new ConvexError(UPDATE_FOR_SESSIONS); },
+  handler: () => {
+    throw new ConvexError(UPDATE_FOR_SESSIONS);
+  },
 });
 
 export const disable = mutation({
   args: { sessionToken: v.string(), expoPushToken: v.string() },
   returns: v.null(),
-  handler: () => { throw new ConvexError(UPDATE_FOR_SESSIONS); },
+  handler: () => {
+    throw new ConvexError(UPDATE_FOR_SESSIONS);
+  },
 });
 
 export const list = query({
@@ -77,10 +81,12 @@ export const forgetUnregistered = internalMutation({
 });
 
 const Tickets = Schema.Struct({
-  data: Schema.Array(Schema.Struct({
-    status: Schema.String,
-    details: Schema.OptionFromOptionalKey(Schema.Struct({ error: Schema.OptionFromOptionalKey(Schema.String) })),
-  })),
+  data: Schema.Array(
+    Schema.Struct({
+      status: Schema.String,
+      details: Schema.OptionFromOptionalKey(Schema.Struct({ error: Schema.OptionFromOptionalKey(Schema.String) })),
+    }),
+  ),
 });
 
 /**
@@ -107,17 +113,24 @@ export const pushSignInRequest = internalAction({
     }));
     // Tests point it at a fake push service.
     const url = Option.getOrElse(Option.fromUndefinedOr(process.env["EXPO_PUSH_URL"]), () => "https://exp.host/--/api/v2/push/send");
-    const tickets = await Effect.runPromise(pipe(
-      Effect.gen(function* () {
-        const client = HttpClient.filterStatusOk(yield* HttpClient.HttpClient);
-        const request = yield* HttpClientRequest.bodyJson(HttpClientRequest.post(url), messages);
-        const response = yield* client.execute(HttpClientRequest.setHeader(request, "accept", "application/json"));
-        return yield* HttpClientResponse.schemaBodyJson(Tickets)(response);
-      }),
-      Effect.provide(FetchHttpClient.layer),
-    ));
+    const tickets = await Effect.runPromise(
+      pipe(
+        Effect.gen(function* () {
+          const client = HttpClient.filterStatusOk(yield* HttpClient.HttpClient);
+          const request = yield* HttpClientRequest.bodyJson(HttpClientRequest.post(url), messages);
+          const response = yield* client.execute(HttpClientRequest.setHeader(request, "accept", "application/json"));
+          return yield* HttpClientResponse.schemaBodyJson(Tickets)(response);
+        }),
+        Effect.provide(FetchHttpClient.layer),
+      ),
+    );
     // Expo answers one ticket for each message, in their order.
-    const errorOf = (index: number) => pipe(Arr.get(tickets.data, index), Option.flatMap(({ details }) => details), Option.flatMap(({ error }) => error));
+    const errorOf = (index: number) =>
+      pipe(
+        Arr.get(tickets.data, index),
+        Option.flatMap(({ details }) => details),
+        Option.flatMap(({ error }) => error),
+      );
     const unregistered = targets.filter((_, index) => Option.contains(errorOf(index), "DeviceNotRegistered"));
     if (unregistered.length > 0) await ctx.runMutation(internal.approvalDevices.forgetUnregistered, { expoPushTokens: unregistered });
   },

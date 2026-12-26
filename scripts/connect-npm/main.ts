@@ -48,18 +48,22 @@ function convexRun(args: ReadonlyArray<string>): Effect.Effect<string, ConnectNp
       if (exitCode !== 0) throw new Error(stderr.trim().split("\n").slice(-3).join("\n"));
       return stdout;
     },
-    catch: (cause) => new ConnectNpmFailed({ reason: `convex run ${args.slice(0, 1).join("")} failed: ${cause instanceof Error ? cause.message : String(cause)}` }),
+    catch: (cause) =>
+      new ConnectNpmFailed({ reason: `convex run ${args.slice(0, 1).join("")} failed: ${cause instanceof Error ? cause.message : String(cause)}` }),
   });
 }
 
 const program = Effect.gen(function* () {
   const maybeOrganization = Option.fromUndefinedOr(options.organization);
-  if (Option.isNone(maybeOrganization)) return yield* new ConnectNpmFailed({ reason: "pass --organization <name>, the Jive organization the npm account belongs to" });
+  if (Option.isNone(maybeOrganization))
+    return yield* new ConnectNpmFailed({ reason: "pass --organization <name>, the Jive organization the npm account belongs to" });
   const organization = maybeOrganization.value;
   const maybeDeployment = Option.fromUndefinedOr(options.deployment);
   const deploymentArgs = Option.match(maybeDeployment, { onNone: () => [], onSome: (deployment) => ["--deployment", deployment] });
   const registry = options["npm-registry"].replace(/\/+$/, "");
-  yield* Effect.logInfo(`Connecting an npm account to organization ${organization} on deployment ${Option.getOrElse(maybeDeployment, () => "(this checkout's configured one)")}`);
+  yield* Effect.logInfo(
+    `Connecting an npm account to organization ${organization} on deployment ${Option.getOrElse(maybeDeployment, () => "(this checkout's configured one)")}`,
+  );
 
   const prompts = new HiddenPrompts();
   const token = (yield* prompts.ask("npm access token (hidden): ")).trim();
@@ -82,20 +86,24 @@ const program = Effect.gen(function* () {
 
   const request = yield* pipe(
     convexRun(["connections:openNpmConnectionRequest", JSON.stringify({ organizationName: organization }), ...deploymentArgs]),
-    Effect.flatMap((stdout) => pipe(
-      Schema.decodeUnknownEffect(ConnectionRequest)(stdout),
-      Effect.mapError(() => new ConnectNpmFailed({ reason: `unexpected answer from openNpmConnectionRequest: ${stdout.slice(0, 200)}` })),
-    )),
+    Effect.flatMap((stdout) =>
+      pipe(
+        Schema.decodeUnknownEffect(ConnectionRequest)(stdout),
+        Effect.mapError(() => new ConnectNpmFailed({ reason: `unexpected answer from openNpmConnectionRequest: ${stdout.slice(0, 200)}` })),
+      ),
+    ),
   );
   const answer = yield* pipe(
-    client.execute(pipe(
-      HttpClientRequest.post(`${request.deploymentUrl}/api/action`),
-      HttpClientRequest.bodyJsonUnsafe({
-        path: "connections:completeNpmConnection",
-        args: { requestId: request.requestId, token },
-        format: "json",
-      }),
-    )),
+    client.execute(
+      pipe(
+        HttpClientRequest.post(`${request.deploymentUrl}/api/action`),
+        HttpClientRequest.bodyJsonUnsafe({
+          path: "connections:completeNpmConnection",
+          args: { requestId: request.requestId, token },
+          format: "json",
+        }),
+      ),
+    ),
     Effect.flatMap((response) => response.json),
     Effect.flatMap(Schema.decodeUnknownEffect(ActionAnswer)),
     Effect.mapError((e) => new ConnectNpmFailed({ reason: `could not store the connection at ${request.deploymentUrl}: ${e.message}` })),
@@ -104,15 +112,17 @@ const program = Effect.gen(function* () {
   yield* Effect.logInfo(`Stored npm user ${username}'s connection for organization ${organization}, sealed, at ${request.deploymentUrl}`);
 });
 
-const exitCode = await Effect.runPromise(pipe(
-  program,
-  Effect.match({
-    onFailure: (error) => {
-      process.stderr.write(`connect-npm: ${error.message}\n`);
-      return 1;
-    },
-    onSuccess: () => 0,
-  }),
-  Effect.provide(FetchHttpClient.layer),
-));
+const exitCode = await Effect.runPromise(
+  pipe(
+    program,
+    Effect.match({
+      onFailure: (error) => {
+        process.stderr.write(`connect-npm: ${error.message}\n`);
+        return 1;
+      },
+      onSuccess: () => 0,
+    }),
+    Effect.provide(FetchHttpClient.layer),
+  ),
+);
 process.exit(exitCode);

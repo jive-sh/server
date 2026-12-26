@@ -18,7 +18,9 @@ afterEach(() => {
   restoreVariables();
 });
 
-const answerWith = (answer: (request: Request) => Promise<Response> | Response) => { restoreFetch = answerRequests(answer); };
+const answerWith = (answer: (request: Request) => Promise<Response> | Response) => {
+  restoreFetch = answerRequests(answer);
+};
 
 async function refusal(call: Promise<unknown>): Promise<unknown> {
   const answer = await call.catch((cause: unknown) => cause);
@@ -45,16 +47,25 @@ test("a repository is taken as verified only from the recorded server, in a full
       return Response.json(path.pathname.startsWith("/projects/1/") ? deployment("acme-1", url) : deployment("own-1", "https://own.convex.cloud"));
     });
     const answer = await verifyRequiredRepository({
-      organization: "acme", server: { hosting: "managed", ...server }, ownerToken: "owner", choice: { resource: "infrastructureRepository", connection: "github:1", instance: repository.id },
+      organization: "acme",
+      server: { hosting: "managed", ...server },
+      ownerToken: "owner",
+      choice: { resource: "infrastructureRepository", connection: "github:1", instance: repository.id },
     });
     return { answer, asked };
   };
   const recorded = { team: 7, url };
   expect(await ask(() => Response.json(verified), recorded)).toEqual({ answer: { status: "verified", repository }, asked: 1 });
-  expect(await ask(() => Response.json(verified), { team: 8, url })).toEqual({ answer: { status: "refused", reason: "the Convex server of acme is not in Jive's Convex team" }, asked: 0 });
+  expect(await ask(() => Response.json(verified), { team: 8, url })).toEqual({
+    answer: { status: "refused", reason: "the Convex server of acme is not in Jive's Convex team" },
+    asked: 0,
+  });
   expect(await ask(() => Response.json(verified, { status: 500 }), recorded)).toMatchObject({ answer: { status: "refused" }, asked: 1 });
   const another = { status: "success", value: { status: "verified", repository: { ...repository, id: "acme/other" } } };
-  expect(await ask(() => Response.json(another), recorded)).toEqual({ answer: { status: "refused", reason: "The organization server verified a different repository." }, asked: 1 });
+  expect(await ask(() => Response.json(another), recorded)).toEqual({
+    answer: { status: "refused", reason: "The organization server verified a different repository." },
+    asked: 1,
+  });
 });
 
 test("a workflow list stands when its bindings can't be read, or don't end within twenty pages, and shows none", async () => {
@@ -63,8 +74,10 @@ test("a workflow list stands when its bindings can't be read, or don't end withi
     let pages = 0;
     answerWith(async (request) => {
       const { path } = JSON.parse(await request.text());
-      if (path === "_system/cli/modules:apiSpec") return Response.json({ status: "success", value: [{ identifier: "workflows.js:installedWorkflows" }, { identifier: "workflows.js:bindResource" }] });
-      if (path === "workflows:installedWorkflows") return Response.json({ status: "success", value: [{ name: "review", ...withNulls({ registered: Option.none() }) }] });
+      if (path === "_system/cli/modules:apiSpec")
+        return Response.json({ status: "success", value: [{ identifier: "workflows.js:installedWorkflows" }, { identifier: "workflows.js:bindResource" }] });
+      if (path === "workflows:installedWorkflows")
+        return Response.json({ status: "success", value: [{ name: "review", ...withNulls({ registered: Option.none() }) }] });
       pages += 1;
       return page(pages);
     });
@@ -84,7 +97,9 @@ test("a reading is saved only for the server and the team it was made of", async
   const url = "https://acme.convex.cloud";
   const organizationId = await t.run(({ db }) => db.insert("organizations", { name: "acme", convexServer: { hosting: "managed", url, team: 7 } }));
   const publish = (target: { readonly url: string; readonly team: number }) =>
-    t.mutation(internal.organizationSnapshots.publish, { reading: { kind: "workflows", organizationId, target, sampledAt: 1, value: { status: "read", workflows: [] } } });
+    t.mutation(internal.organizationSnapshots.publish, {
+      reading: { kind: "workflows", organizationId, target, sampledAt: 1, value: { status: "read", workflows: [] } },
+    });
   const saved = () => t.run(({ db }) => db.query("organizationSnapshots").collect());
   await publish({ url, team: 8 });
   await publish({ url: "https://other.convex.cloud", team: 7 });
@@ -133,7 +148,10 @@ test("a post names only a package npm answers as that package, and not a private
   });
   process.env["FEEDBACK_NPM_REGISTRY_URL"] = "https://registry.example/";
   const post = { sessionToken, section: "workflows" as const, title: "Title", body: "Body", packageName: "sample" };
-  for (const manifest of [{ name: "another", version: "1.0.0" }, { name: "sample", version: "1.0.0", private: true }]) {
+  for (const manifest of [
+    { name: "another", version: "1.0.0" },
+    { name: "sample", version: "1.0.0", private: true },
+  ]) {
     answerWith(() => Response.json(manifest));
     expect(await refusal(t.action(api.feedback.createPost, post))).toBe("That public npm package was not found.");
   }

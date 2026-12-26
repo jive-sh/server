@@ -19,16 +19,24 @@ const otherDeviceOf = (approval: Doc<"approvalDevices">, maybeDeviceId: Option.O
  * Whether another device than this one has the registration and is identified or signed in. A push token alone doesn't
  * prove the phone, so whoever learned one can't take the registration of such a device.
  */
-export async function isHeldByAnother(db: DatabaseReader, input: {
-  readonly approval: Doc<"approvalDevices">;
-  readonly maybeDeviceId: Option.Option<Id<"linkedDevices">>;
-}): Promise<boolean> {
+export async function isHeldByAnother(
+  db: DatabaseReader,
+  input: {
+    readonly approval: Doc<"approvalDevices">;
+    readonly maybeDeviceId: Option.Option<Id<"linkedDevices">>;
+  },
+): Promise<boolean> {
   const maybeHolder = await documentOf(db, otherDeviceOf(input.approval, input.maybeDeviceId));
   return Option.isSome(maybeHolder) && (isRecognisable(maybeHolder.value) || (await liveSessionsOf(db, maybeHolder.value._id)).length > 0);
 }
 
 export const registrationWithToken = async (db: DatabaseReader, expoPushToken: string): Promise<Option.Option<Doc<"approvalDevices">>> =>
-  Option.fromNullOr(await db.query("approvalDevices").withIndex("by_expo_push_token", (q) => q.eq("expoPushToken", expoPushToken)).unique());
+  Option.fromNullOr(
+    await db
+      .query("approvalDevices")
+      .withIndex("by_expo_push_token", (q) => q.eq("expoPushToken", expoPushToken))
+      .unique(),
+  );
 
 /**
  * Registers the calling phone's push token after its session admin assertion. A token already registered moves to
@@ -36,11 +44,14 @@ export const registrationWithToken = async (db: DatabaseReader, expoPushToken: s
  * account is refused whatever device it is on (only that account turns it off), and one another device holds
  * (`isHeldByAnother`) is refused until that device's session admin role is off.
  */
-export async function registerApproval(db: DatabaseWriter, input: {
-  readonly session: Doc<"sessions">;
-  readonly expoPushToken: string;
-  readonly label: string;
-}): Promise<void> {
+export async function registerApproval(
+  db: DatabaseWriter,
+  input: {
+    readonly session: Doc<"sessions">;
+    readonly expoPushToken: string;
+    readonly label: string;
+  },
+): Promise<void> {
   const { accountId } = input.session;
   const maybeDeviceId = Option.fromUndefinedOr(input.session.deviceId);
   if (!EXPO_PUSH_TOKEN.test(input.expoPushToken)) throw new ConvexError("That is not an Expo push token.");
@@ -51,7 +62,13 @@ export async function registerApproval(db: DatabaseWriter, input: {
   const label = typedLabel.slice(0, 80) || "Phone";
   const maybeExisting = await registrationWithToken(db, input.expoPushToken);
   if (Option.isNone(maybeExisting)) {
-    await db.insert("approvalDevices", { accountId, expoPushToken: input.expoPushToken, label, createdAt: Date.now(), ...optionalField("deviceId", maybeDeviceId) });
+    await db.insert("approvalDevices", {
+      accountId,
+      expoPushToken: input.expoPushToken,
+      label,
+      createdAt: Date.now(),
+      ...optionalField("deviceId", maybeDeviceId),
+    });
   } else {
     const existing = maybeExisting.value;
     if (existing.accountId !== accountId) throw new ConvexError(ANOTHER_ACCOUNT);
@@ -68,7 +85,10 @@ export async function registerApproval(db: DatabaseWriter, input: {
 
 /** Only the registered clients of devices with the role can receive requests. */
 export async function approvalRegistrations(db: DatabaseReader, accountId: Id<"accounts">): Promise<Doc<"approvalDevices">[]> {
-  const registrations = await db.query("approvalDevices").withIndex("by_account", (q) => q.eq("accountId", accountId)).collect();
+  const registrations = await db
+    .query("approvalDevices")
+    .withIndex("by_account", (q) => q.eq("accountId", accountId))
+    .collect();
   const selected: Doc<"approvalDevices">[] = [];
   for (const registration of registrations) {
     const maybeDevice = await documentOf(db, Option.fromUndefinedOr(registration.deviceId));

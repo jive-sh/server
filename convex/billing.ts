@@ -42,8 +42,14 @@ export const mine = query({
     return {
       required,
       managed: await managedCreationOf(ctx.db, account),
-      ...optionalField("status", Option.map(Option.fromUndefinedOr(account.billing), ({ status }) => status)),
-      ...optionalField("server", Option.map(maybeServer, ({ url }) => url)),
+      ...optionalField(
+        "status",
+        Option.map(Option.fromUndefinedOr(account.billing), ({ status }) => status),
+      ),
+      ...optionalField(
+        "server",
+        Option.map(maybeServer, ({ url }) => url),
+      ),
     };
   },
 });
@@ -102,12 +108,16 @@ export const accessToken = action({
     const authority: Infer<typeof accessTokenAuthorityAnswer> = await ctx.runQuery(internal.billing.accessTokenAuthority, { sessionToken });
     if (!authority.required) throw billingUnavailable();
     const server = Option.getOrThrowWith(Option.fromNullOr(await ctx.runQuery(internal.billing.billingServer, {})), billingUnavailable);
-    const signed = await Effect.runPromise(Effect.result(Effect.gen(function* () {
-      const signingKey = yield* Effect.tryPromise(() => ctx.runAction(components.accountKeys.accessTokenSigningKey.ensure, {}));
-      const sealingKey = yield* deploymentKey();
-      const token = yield* signBillingAccessToken({ ...authority, signingKey, sealingKey, organization: BILLING_ORGANIZATION, now: Date.now() });
-      return { token, signingKey };
-    })));
+    const signed = await Effect.runPromise(
+      Effect.result(
+        Effect.gen(function* () {
+          const signingKey = yield* Effect.tryPromise(() => ctx.runAction(components.accountKeys.accessTokenSigningKey.ensure, {}));
+          const sealingKey = yield* deploymentKey();
+          const token = yield* signBillingAccessToken({ ...authority, signingKey, sealingKey, organization: BILLING_ORGANIZATION, now: Date.now() });
+          return { token, signingKey };
+        }),
+      ),
+    );
     if (Result.isFailure(signed)) throw billingUnavailable();
     const { token, signingKey } = signed.success;
     // Read again after signing, as organizations:accessToken does: a session ended or a key replaced meanwhile refuses.
@@ -130,10 +140,14 @@ export const receiveStatus = internalAction({
     const maybeServer = Option.fromNullOr(await ctx.runQuery(internal.billing.billingServer, {}));
     if (Option.isNone(maybeServer)) return "refused";
     const { siteUrl } = maybeServer.value;
-    const checked = await Effect.runPromise(Effect.result(Effect.gen(function* () {
-      const plausible = yield* readBillingStatusToken({ token, issuer: siteUrl, now: Date.now() });
-      return yield* verifyBillingStatusToken({ token: plausible, jwks: yield* publishedKeysOf(siteUrl) });
-    })));
+    const checked = await Effect.runPromise(
+      Effect.result(
+        Effect.gen(function* () {
+          const plausible = yield* readBillingStatusToken({ token, issuer: siteUrl, now: Date.now() });
+          return yield* verifyBillingStatusToken({ token: plausible, jwks: yield* publishedKeysOf(siteUrl) });
+        }),
+      ),
+    );
     if (Result.isFailure(checked)) return "refused";
     return await ctx.runMutation(internal.billing.recordStatus, checked.success);
   },
@@ -147,8 +161,10 @@ export const recordStatus = internalMutation({
     const maybeAccount = await documentOf(ctx.db, Option.fromNullOr(ctx.db.normalizeId("accounts", account)));
     if (Option.isNone(maybeAccount)) return "refused" as const;
     // Two changes the provider recorded at the same moment can't be ordered, so the first one recorded stands.
-    const isStale = Option.exists(Option.fromUndefinedOr(maybeAccount.value.billing), (recorded) =>
-      recorded.changedAt > changedAt || (recorded.changedAt === changedAt && recorded.status !== status));
+    const isStale = Option.exists(
+      Option.fromUndefinedOr(maybeAccount.value.billing),
+      (recorded) => recorded.changedAt > changedAt || (recorded.changedAt === changedAt && recorded.status !== status),
+    );
     if (isStale) return "stale" as const;
     await ctx.db.patch(maybeAccount.value._id, { billing: { status, changedAt } });
     return "recorded" as const;

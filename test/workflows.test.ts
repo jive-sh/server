@@ -40,7 +40,10 @@ function fakeNpm(names: string[], unpublished: ReadonlyArray<string> = []) {
     expect(end).not.toContain("@");
     starts.push(start);
     // Return short pages and simulate one unpublished cursor to exercise inclusive paging.
-    const ids = names.filter((name) => name >= start && name < end && !(name === start && unpublished.includes(name))).sort().slice(0, 2);
+    const ids = names
+      .filter((name) => name >= start && name < end && !(name === start && unpublished.includes(name)))
+      .sort()
+      .slice(0, 2);
     return Response.json({ rows: ids.map((id) => ({ id })) });
   });
   return { starts, requests: get.mock.calls, restore: answerRequests(get) };
@@ -59,8 +62,16 @@ test("each minute adds new names from every convention and preserves existing na
     "jive-agentic-workflow-zeta": "workflow",
   } as const;
   const names = [
-    ...Object.keys(kinds), "@jive-team/agentic-workflow-hidden", "jive-agentic-workflow-", "jive-resource-provider-",
-    "unrelated-package", "example-tool-x", "jive-chat-x", "jive-abstract", "jive-connector", "jive-resource-provider",
+    ...Object.keys(kinds),
+    "@jive-team/agentic-workflow-hidden",
+    "jive-agentic-workflow-",
+    "jive-resource-provider-",
+    "unrelated-package",
+    "example-tool-x",
+    "jive-chat-x",
+    "jive-abstract",
+    "jive-connector",
+    "jive-resource-provider",
   ];
   const npm = fakeNpm(names, ["jive-agentic-workflow-alpha"]);
   try {
@@ -70,13 +81,14 @@ test("each minute adds new names from every convention and preserves existing na
     expect(await refresh()).toBe(Object.keys(kinds).length);
     const first = await entries();
     expect(first.map(({ name, kind, firstSeenAt }) => ({ name, kind, firstSeenAt }))).toEqual(
-      Object.entries(kinds).sort(([left], [right]) => left.localeCompare(right))
+      Object.entries(kinds)
+        .sort(([left], [right]) => left.localeCompare(right))
         .map(([name, kind]) => ({ name, kind, firstSeenAt: firstMinute })),
     );
     expect(npm.starts).toContain("jive-agentic-workflow-alpha");
-    expect(new Set(npm.starts.filter((start) => start.endsWith("-")))).toEqual(new Set([
-      "jive-abstract-", "jive-agentic-workflow-", "jive-connector-", "jive-resource-provider-",
-    ]));
+    expect(new Set(npm.starts.filter((start) => start.endsWith("-")))).toEqual(
+      new Set(["jive-abstract-", "jive-agentic-workflow-", "jive-connector-", "jive-resource-provider-"]),
+    );
 
     const requests = npm.requests.length;
     const result = (name: string) => ({ name, npmUrl: "https://www.npmjs.com/package/" + name });

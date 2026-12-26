@@ -54,12 +54,22 @@ async function fixture({ provider, npm, legacyNpm } = USUAL) {
   let npmAuthorized = false;
   const computeConsents: Array<{ organization: string; reach: string[]; blob: string; requested: Array<{ provider: string; resourceType: string }> }> = [];
   const cloudflareRequest = () => ({
-    status: "started" as const, requestId: "cloudflare-request", userCode: "DISPLAY-ONLY", verificationUrl: "https://dash.cloudflare.com/",
-    verificationUrlComplete: "https://dash.cloudflare.com/?user_code=DISPLAY-ONLY", expiresAt: Date.now() + 60_000, pollAfterMs: 5000,
+    status: "started" as const,
+    requestId: "cloudflare-request",
+    userCode: "DISPLAY-ONLY",
+    verificationUrl: "https://dash.cloudflare.com/",
+    verificationUrlComplete: "https://dash.cloudflare.com/?user_code=DISPLAY-ONLY",
+    expiresAt: Date.now() + 60_000,
+    pollAfterMs: 5000,
   });
   const npmRequest = () => ({
-    status: "started" as const, requestId: "npm-request", userCode: "", verificationUrl: "https://www.npmjs.com/",
-    verificationUrlComplete: "https://www.npmjs.com/login?next=fixture", expiresAt: Date.now() + 60_000, pollAfterMs: 5000,
+    status: "started" as const,
+    requestId: "npm-request",
+    userCode: "",
+    verificationUrl: "https://www.npmjs.com/",
+    verificationUrlComplete: "https://www.npmjs.com/login?next=fixture",
+    expiresAt: Date.now() + 60_000,
+    pollAfterMs: 5000,
   });
   const register = (mount: string, provider: string, type: string, maybeAccount: Option.Option<string>) => {
     t.registerComponent(mount, fakeComponent, {
@@ -70,16 +80,20 @@ async function fixture({ provider, npm, legacyNpm } = USUAL) {
         connect: actionGeneric({
           args: { ...orgArg, reach: v.array(v.string()), blob: v.string(), requested: v.array(v.object({ provider: v.string(), resourceType: v.string() })) },
           handler: (_ctx, args) => {
-          if (mount !== "computeDigitalOcean") throw new Error("unexpected OAuth exchange");
-          computeConsents.push(args);
-          return { status: "connected", connection: "compute-connection", account: { id: "team", name: "DigitalOcean team" } };
-        } }),
+            if (mount !== "computeDigitalOcean") throw new Error("unexpected OAuth exchange");
+            computeConsents.push(args);
+            return { status: "connected", connection: "compute-connection", account: { id: "team", name: "DigitalOcean team" } };
+          },
+        }),
         forOrganization: queryGeneric({
           args: orgArg,
           handler: (_ctx, { organization }) => {
             requestedOrganizations.add(organization);
-            return Option.toArray(Option.filter(maybeAccount, () => organization === result.organization))
-              .map((account) => ({ connection: mount + "-connection", account: { name: account, id: "one-account" }, ...withNulls({ expiresAt: Option.none() }) }));
+            return Option.toArray(Option.filter(maybeAccount, () => organization === result.organization)).map((account) => ({
+              connection: mount + "-connection",
+              account: { name: account, id: "one-account" },
+              ...withNulls({ expiresAt: Option.none() }),
+            }));
           },
         }),
       }),
@@ -97,14 +111,13 @@ async function fixture({ provider, npm, legacyNpm } = USUAL) {
             return request;
           },
         }),
-        poll: actionGeneric({ args: { ...orgArg, owner: v.string(), requestId: v.string(), uses: v.array(v.object({ organization: v.string(), reach: v.array(v.string()) })) },
+        poll: actionGeneric({
+          args: { ...orgArg, owner: v.string(), requestId: v.string(), uses: v.array(v.object({ organization: v.string(), reach: v.array(v.string()) })) },
           handler: (_ctx, { organization, uses }) => {
             expect(organization).toBe(result.organization);
             expect(uses).toEqual([{ organization, reach: ["*"] }]);
             if (mount === "packageRegistryNpm") {
-              return npmAuthorized
-                ? { status: "connected", account: "npm owner", connectionId: "npm-connection" }
-                : { status: "pending", pollAfterMs: 7000 };
+              return npmAuthorized ? { status: "connected", account: "npm owner", connectionId: "npm-connection" } : { status: "pending", pollAfterMs: 7000 };
             }
             return cloudflareAuthorized
               ? { status: "connected", account: "Cloudflare owner", connectionId: "cloudflare-connection" }
@@ -115,10 +128,13 @@ async function fixture({ provider, npm, legacyNpm } = USUAL) {
       "./resource.ts": async () => ({
         packagesOfCodeRepositories: queryGeneric({
           args: { codeRepositoryIds: v.array(v.string()) },
-          handler: (_ctx, { codeRepositoryIds }) => codeRepositoryIds.length === 0 ? [] : [
-            { packageName: "our-package", codeRepositoryId: firstOf(codeRepositoryIds), lastProvisionedAt: 1 },
-            { packageName: "other-package", codeRepositoryId: "unrequested-repository", lastProvisionedAt: 1 },
-          ],
+          handler: (_ctx, { codeRepositoryIds }) =>
+            codeRepositoryIds.length === 0
+              ? []
+              : [
+                  { packageName: "our-package", codeRepositoryId: firstOf(codeRepositoryIds), lastProvisionedAt: 1 },
+                  { packageName: "other-package", codeRepositoryId: "unrequested-repository", lastProvisionedAt: 1 },
+                ],
         }),
       }),
     });
@@ -142,8 +158,18 @@ async function fixture({ provider, npm, legacyNpm } = USUAL) {
     }),
   });
   const read = (sessionToken: string, name = result.name) => t.query(api.organizations.connectorGroups, { sessionToken, name });
-  return { t, read, requestedOrganizations, authorizeCloudflare: () => { cloudflareAuthorized = true; },
-    authorizeNpm: () => { npmAuthorized = true; }, computeConsents, ...result,
+  return {
+    t,
+    read,
+    requestedOrganizations,
+    authorizeCloudflare: () => {
+      cloudflareAuthorized = true;
+    },
+    authorizeNpm: () => {
+      npmAuthorized = true;
+    },
+    computeConsents,
+    ...result,
   };
 }
 
@@ -155,7 +181,9 @@ test("membership is checked before looking at mounting or connections, and only 
   expect(requestedOrganizations.size).toBe(0);
   expect((await read(owner.sessionToken)).canConnect).toBe(true);
   expect((await read(member.sessionToken)).canConnect).toBe(false);
-  expect((await t.action(api.connections.start, { sessionToken: member.sessionToken, organizationName: name, system: "github", inputs: {} })).status).toBe("refused");
+  expect((await t.action(api.connections.start, { sessionToken: member.sessionToken, organizationName: name, system: "github", inputs: {} })).status).toBe(
+    "refused",
+  );
 });
 
 test("connectors use their declared provider, the real account name and only the member's resources", async () => {
@@ -166,25 +194,37 @@ test("connectors use their declared provider, the real account name and only the
   expect(provider).toMatchObject({ kind: "new-provider", name: "New provider" });
   expect(provider).not.toHaveProperty("packageName");
   const git = Option.getOrThrow(Arr.findFirst(result.categories, ({ kind }) => kind === "new-provider")).connectors;
-  expect(git).toMatchObject([{
-    system: "github", name: "GitHub", connectHosts: expect.arrayContaining(["app"]), resourceTypes: ["repository"],
-    connections: [{ accountName: "real-account", resources: [{ type: "repository", name: "my-owner/my-code" }] }],
-  }]);
+  expect(git).toMatchObject([
+    {
+      system: "github",
+      name: "GitHub",
+      connectHosts: expect.arrayContaining(["app"]),
+      resourceTypes: ["repository"],
+      connections: [{ accountName: "real-account", resources: [{ type: "repository", name: "my-owner/my-code" }] }],
+    },
+  ]);
   expect(requestedOrganizations).toEqual(new Set([organization]));
   const pkg = Option.getOrThrow(Arr.findFirst(result.categories, ({ kind }) => kind === "package-registry")).connectors;
-  expect(pkg).toMatchObject([{
-    system: "npm", connectHosts: [],
-    connections: [withNulls({ accountName: Option.none(), resources: Option.some([{ type: "package", name: "our-package" }]) })],
-  }]);
+  expect(pkg).toMatchObject([
+    {
+      system: "npm",
+      connectHosts: [],
+      connections: [withNulls({ accountName: Option.none(), resources: Option.some([{ type: "package", name: "our-package" }]) })],
+    },
+  ]);
   expect(JSON.stringify(result)).not.toContain("other-code");
   expect(JSON.stringify(result)).not.toContain("other-package");
 });
 
 test("a disconnect without a selected connection preserves the connector's ambiguity refusal", async () => {
   const { t, name, owner } = await fixture();
-  expect(await t.action(api.connections.disconnect, {
-    sessionToken: owner.sessionToken, organizationName: name, system: "github",
-  })).toEqual(ambiguousConnection);
+  expect(
+    await t.action(api.connections.disconnect, {
+      sessionToken: owner.sessionToken,
+      organizationName: name,
+      system: "github",
+    }),
+  ).toEqual(ambiguousConnection);
 });
 
 test("two mounts of the same system and account give one entry and the real name takes precedence", async () => {
@@ -205,7 +245,6 @@ test("Jira stays in the catalog while its server OAuth client is unconfigured", 
   expect((await read(member.sessionToken)).canConnect).toBe(false);
 });
 
-
 test("the installed Cloudflare connector exposes its definition and finishes through the generic device actions", async () => {
   const { t, read, name, owner, member, authorizeCloudflare } = await fixture();
   expect(Option.getOrThrow(Arr.findFirst((await read(owner.sessionToken)).categories, ({ kind }) => kind === "domain-host")).connectors).toMatchObject([
@@ -215,7 +254,10 @@ test("the installed Cloudflare connector exposes its definition and finishes thr
   const start = (sessionToken: string) => t.action(api.connections.start, { ...identity, sessionToken, inputs: {} });
   expect(await start(member.sessionToken)).toMatchObject({ status: "refused" });
   const started = await start(owner.sessionToken);
-  expect(started).toMatchObject({ status: "waiting", step: { kind: "device-code", verificationUrlComplete: "https://dash.cloudflare.com/?user_code=DISPLAY-ONLY" } });
+  expect(started).toMatchObject({
+    status: "waiting",
+    step: { kind: "device-code", verificationUrlComplete: "https://dash.cloudflare.com/?user_code=DISPLAY-ONLY" },
+  });
   if (started.status !== "waiting") throw new Error("the device flow did not start");
   const poll = (sessionToken: string) => t.action(api.connections.poll, { ...identity, sessionToken, requestId: started.requestId });
   expect(await poll(member.sessionToken)).toMatchObject({ status: "refused" });
@@ -230,11 +272,16 @@ test("DigitalOcean declares its region input and exchanges OAuth only for the or
   process.env["CONVEX_SITE_URL"] = "https://jive-test.convex.site";
   try {
     const { t, read, name, owner, member, organization, computeConsents } = await fixture();
-    expect(Option.getOrThrow(Arr.findFirst((await read(owner.sessionToken)).categories, ({ kind }) => kind === "compute")).connectors)
-      .toMatchObject([{ system: "digitalocean", name: "DigitalOcean", connect: {
-        inputs: [{ name: "region", input: { _tag: "Choice", options: expect.arrayContaining(["atl1"]) } }],
-        steps: [{ kind: "oauth-pkce" }, { kind: "done" }],
-      } }]);
+    expect(Option.getOrThrow(Arr.findFirst((await read(owner.sessionToken)).categories, ({ kind }) => kind === "compute")).connectors).toMatchObject([
+      {
+        system: "digitalocean",
+        name: "DigitalOcean",
+        connect: {
+          inputs: [{ name: "region", input: { _tag: "Choice", options: expect.arrayContaining(["atl1"]) } }],
+          steps: [{ kind: "oauth-pkce" }, { kind: "done" }],
+        },
+      },
+    ]);
     const identity = { organizationName: name, system: "digitalocean" };
     const start = (sessionToken: string, region: string) => t.action(api.connections.start, { ...identity, sessionToken, inputs: { region } });
     expect(await start(member.sessionToken, "atl1")).toMatchObject({ status: "refused" });
@@ -250,11 +297,15 @@ test("DigitalOcean declares its region input and exchanges OAuth only for the or
     const consent = firstOf(computeConsents);
     expect(consent).toMatchObject({ organization, reach: ["*"] });
     expect(JSON.parse(consent.blob)).toEqual({
-      code: "provider-code", verifier: expect.any(String), redirectUri: "https://jive-test.convex.site/connectors/oauth/callback",
+      code: "provider-code",
+      verifier: expect.any(String),
+      redirectUri: "https://jive-test.convex.site/connectors/oauth/callback",
       inputs: { region: "atl1" },
     });
-    expect(await t.action(api.connections.poll, { ...identity, sessionToken: owner.sessionToken, requestId: started.requestId }))
-      .toEqual({ status: "completed", step: { kind: "done", connectionId: "computeDigitalOcean:compute-connection" } });
+    expect(await t.action(api.connections.poll, { ...identity, sessionToken: owner.sessionToken, requestId: started.requestId })).toEqual({
+      status: "completed",
+      step: { kind: "done", connectionId: "computeDigitalOcean:compute-connection" },
+    });
   } finally {
     restoreVariables();
   }
@@ -272,44 +323,101 @@ test("the installed DigitalOcean component declares compute workers and filesyst
 
 test("npm opens browser approval for a new connection while preserving the existing npm credential path", async () => {
   const legacy = await fixture();
-  expect(await legacy.t.action(api.connections.start, {
-    sessionToken: legacy.owner.sessionToken, organizationName: legacy.name, system: "npm", inputs: {},
-  })).toEqual({ status: "refused", reason: "This organization already has an npm connection." });
+  expect(
+    await legacy.t.action(api.connections.start, {
+      sessionToken: legacy.owner.sessionToken,
+      organizationName: legacy.name,
+      system: "npm",
+      inputs: {},
+    }),
+  ).toEqual({ status: "refused", reason: "This organization already has an npm connection." });
   const { t, read, owner, member, name, authorizeNpm } = await fixture({ ...USUAL, legacyNpm: false });
-  expect(Option.getOrThrow(Arr.findFirst((await read(owner.sessionToken)).categories, ({ kind }) => kind === "package-registry")).connectors)
-    .toMatchObject([{ system: "npm", connectHosts: ["app"], connect: { inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }] }, connections: [] }]);
+  expect(Option.getOrThrow(Arr.findFirst((await read(owner.sessionToken)).categories, ({ kind }) => kind === "package-registry")).connectors).toMatchObject([
+    { system: "npm", connectHosts: ["app"], connect: { inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }] }, connections: [] },
+  ]);
   const identity = { organizationName: name, system: "npm" };
   expect(await t.action(api.connections.start, { ...identity, sessionToken: member.sessionToken, inputs: {} })).toMatchObject({ status: "refused" });
   expect(await t.action(api.connections.start, { ...identity, sessionToken: owner.sessionToken, inputs: {} })).toMatchObject({
-    status: "waiting", requestId: "npm-request", step: { kind: "device-code", userCode: "", verificationUrlComplete: "https://www.npmjs.com/login?next=fixture" },
+    status: "waiting",
+    requestId: "npm-request",
+    step: { kind: "device-code", userCode: "", verificationUrlComplete: "https://www.npmjs.com/login?next=fixture" },
   });
   authorizeNpm();
-  expect(await t.action(api.connections.poll, { ...identity, sessionToken: owner.sessionToken, requestId: "npm-request" }))
-    .toEqual({ status: "completed", step: { kind: "done", connectionId: "packageRegistryNpm:npm-connection" } });
+  expect(await t.action(api.connections.poll, { ...identity, sessionToken: owner.sessionToken, requestId: "npm-request" })).toEqual({
+    status: "completed",
+    step: { kind: "done", connectionId: "packageRegistryNpm:npm-connection" },
+  });
 });
 
 test("workflow catalog checks membership and annotates only the current managed organization's bindings", async () => {
   const { t, name, organization, requestedOrganizations } = await fixture();
-  const catalog = (sessionToken: string) => t.query(makeFunctionReference<"query", { name: string; sessionToken: string }, Infer<typeof workflowCatalog>>("organizations:workflowCatalog"), { name, sessionToken });
+  const catalog = (sessionToken: string) =>
+    t.query(makeFunctionReference<"query", { name: string; sessionToken: string }, Infer<typeof workflowCatalog>>("organizations:workflowCatalog"), {
+      name,
+      sessionToken,
+    });
   await t.run(async ({ db }) => {
-    const resource = await present(db.query("codeRepositories").withIndex("by_organization", q => q.eq("organizationId", organization)).unique());
+    const resource = await present(
+      db
+        .query("codeRepositories")
+        .withIndex("by_organization", (q) => q.eq("organizationId", organization))
+        .unique(),
+    );
     const target = { team: 17, url: "https://canonical.convex.cloud" };
     await db.patch(organization, { convexServer: { hosting: "managed", ...target } });
-    await db.insert("organizationSnapshots", { organizationId: organization, workflows: {
-      target, sampledAt: 1, value: { status: "read", workflows: [{ name: "review", running: 0, waiting: 0, ends: [] }], resourceBindings: [
-        { workflow: "review", resource: "source", provider: "git-host", type: "repository", connection: "gitHostGithub:gitHostGithub-connection", instance: resource._id },
-        { workflow: "review", resource: "other", provider: "git-host", type: "repository", connection: "gitHostGithub:foreign", instance: "foreign-instance" },
-      ] },
-    } });
+    await db.insert("organizationSnapshots", {
+      organizationId: organization,
+      workflows: {
+        target,
+        sampledAt: 1,
+        value: {
+          status: "read",
+          workflows: [{ name: "review", running: 0, waiting: 0, ends: [] }],
+          resourceBindings: [
+            {
+              workflow: "review",
+              resource: "source",
+              provider: "git-host",
+              type: "repository",
+              connection: "gitHostGithub:gitHostGithub-connection",
+              instance: resource._id,
+            },
+            {
+              workflow: "review",
+              resource: "other",
+              provider: "git-host",
+              type: "repository",
+              connection: "gitHostGithub:foreign",
+              instance: "foreign-instance",
+            },
+          ],
+        },
+      },
+    });
     await db.insert("publicPackageNames", { name: "jive-agentic-workflow-unread", kind: "workflow", firstSeenAt: 1 });
-    await db.insert("publicPackageNames", { name: "jive-agentic-workflow-review", kind: "workflow", firstSeenAt: 1, workflowMetadata: {
-      sampledAt: 1, value: { status: "ready", version: "1.0.0", workflows: [{ name: "review", resources: [
-        { name: "source", provider: "git-host", type: "repository" },
-        { name: "other", provider: "git-host", type: "repository" },
-        { name: "wrongType", provider: "git-host", type: "organization" },
-        { name: "compute", provider: "compute", type: "worker" },
-      ] }] },
-    } });
+    await db.insert("publicPackageNames", {
+      name: "jive-agentic-workflow-review",
+      kind: "workflow",
+      firstSeenAt: 1,
+      workflowMetadata: {
+        sampledAt: 1,
+        value: {
+          status: "ready",
+          version: "1.0.0",
+          workflows: [
+            {
+              name: "review",
+              resources: [
+                { name: "source", provider: "git-host", type: "repository" },
+                { name: "other", provider: "git-host", type: "repository" },
+                { name: "wrongType", provider: "git-host", type: "organization" },
+                { name: "compute", provider: "compute", type: "worker" },
+              ],
+            },
+          ],
+        },
+      },
+    });
   });
   expect(await refusal(catalog("stranger"))).toBe(NOT_A_MEMBER);
   expect(await refusal(catalog("unknown"))).toBe(NOT_SIGNED_IN);
@@ -317,25 +425,41 @@ test("workflow catalog checks membership and annotates only the current managed 
   const member = await catalog("member");
   expect(member.canManage).toBe(false);
   expect(member.packages.map(({ name, status }) => [name, status])).toEqual([
-    ["jive-agentic-workflow-review", "ready"], ["jive-agentic-workflow-unread", "pending"],
+    ["jive-agentic-workflow-review", "ready"],
+    ["jive-agentic-workflow-unread", "pending"],
   ]);
   const resources = firstOf(firstOf(member.packages).workflows).resources;
   expect(resources.map(({ connectorPresent }) => connectorPresent)).toEqual([true, true, false, false]);
-  expect(resources.map((resource) => Option.map(Option.fromNullOr(resource.binding), ({ resourceName }) => resourceName)))
-    .toEqual([Option.some("my-owner/my-code"), Option.none(), Option.none(), Option.none()]);
+  expect(resources.map((resource) => Option.map(Option.fromNullOr(resource.binding), ({ resourceName }) => resourceName))).toEqual([
+    Option.some("my-owner/my-code"),
+    Option.none(),
+    Option.none(),
+    Option.none(),
+  ]);
   expect([...requestedOrganizations]).toEqual([organization]);
   expect((await catalog("owner")).canManage).toBe(true);
-  const duplicate = await t.run(({ db }) => db.insert("publicPackageNames", {
-    name: "jive-agentic-workflow-other-review", kind: "workflow", firstSeenAt: 1, workflowMetadata: {
-      sampledAt: 1, value: { status: "ready", version: "1.0.0", workflows: [{ name: "review", resources: [
-        { name: "source", provider: "git-host", type: "repository" },
-      ] }] },
-    },
-  }));
+  const duplicate = await t.run(({ db }) =>
+    db.insert("publicPackageNames", {
+      name: "jive-agentic-workflow-other-review",
+      kind: "workflow",
+      firstSeenAt: 1,
+      workflowMetadata: {
+        sampledAt: 1,
+        value: {
+          status: "ready",
+          version: "1.0.0",
+          workflows: [{ name: "review", resources: [{ name: "source", provider: "git-host", type: "repository" }] }],
+        },
+      },
+    }),
+  );
   const ambiguous = (await catalog("owner")).packages.flatMap(({ workflows }) =>
-    workflows.flatMap(({ resources }) => resources.filter(({ name }) => name === "source").map((resource) => Option.fromNullOr(resource.binding))));
+    workflows.flatMap(({ resources }) => resources.filter(({ name }) => name === "source").map((resource) => Option.fromNullOr(resource.binding))),
+  );
   expect(ambiguous).toEqual([Option.none(), Option.none()]);
   await t.run(({ db }) => db.delete(duplicate));
   await t.run(({ db }) => db.patch(organization, { convexServer: { hosting: "managed", url: "https://replacement.convex.cloud", team: 17 } }));
-  expect(Option.flatMapNullishOr(Arr.get(firstOf(firstOf((await catalog("owner")).packages).workflows).resources, 0), (found) => found.binding)).toEqual(Option.none());
+  expect(Option.flatMapNullishOr(Arr.get(firstOf(firstOf((await catalog("owner")).packages).workflows).resources, 0), (found) => found.binding)).toEqual(
+    Option.none(),
+  );
 });

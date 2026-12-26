@@ -5,8 +5,21 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import {
-  addActivity, allowsPackage, feedbackPresentation, feedbackSession, feedbackText, feedbackWrite, FEEDBACK_WINDOW_MS,
-  moderatesFeedback, pageOptions, requireAuthor, requirePublicPackage, requireRemover, saveVote, visibleComment, visiblePost,
+  addActivity,
+  allowsPackage,
+  feedbackPresentation,
+  feedbackSession,
+  feedbackText,
+  feedbackWrite,
+  FEEDBACK_WINDOW_MS,
+  moderatesFeedback,
+  pageOptions,
+  requireAuthor,
+  requirePublicPackage,
+  requireRemover,
+  saveVote,
+  visibleComment,
+  visiblePost,
 } from "./model/feedback";
 import { commentLimit, feedbackComment, feedbackPost, feedbackSection, feedbackVote, postLimit, titleLimit } from "./model/feedbackValues";
 import { optionalField } from "./model/optionalField";
@@ -20,7 +33,8 @@ const postChange = { ...post, ...postText, packageName: v.optional(v.union(v.str
 
 const decodePackageField = Schema.decodeUnknownSync(Schema.Struct({ packageName: Schema.OptionFromOptionalKey(Schema.OptionFromNullOr(Schema.String)) }));
 /** What an edit does with the package a post names: none keeps it (the client left the field out), and some replaces it, with none when the client sent null to clear it. */
-const packageChangeOf = (args: Pick<ObjectType<typeof postChange>, "packageName">): Option.Option<Option.Option<string>> => decodePackageField(args).packageName;
+const packageChangeOf = (args: Pick<ObjectType<typeof postChange>, "packageName">): Option.Option<Option.Option<string>> =>
+  decodePackageField(args).packageName;
 
 /** Tests serve a registry of their own; production asks npm's. */
 const packageRegistry = () => Option.fromUndefinedOr(process.env["FEEDBACK_NPM_REGISTRY_URL"]);
@@ -39,14 +53,22 @@ export const listPosts = query({
   handler: async (ctx, { sessionToken, section, paginationOpts }) => {
     const { accountId } = await feedbackSession(ctx.db, sessionToken);
     const moderator = await moderatesFeedback(ctx.db, accountId);
-    const result = await ctx.db.query("feedbackPosts").withIndex("by_section_and_score", (q) =>
-      q.eq("section", section).eq("visible", true)).order("desc").paginate(pageOptions(paginationOpts));
+    const result = await ctx.db
+      .query("feedbackPosts")
+      .withIndex("by_section_and_score", (q) => q.eq("section", section).eq("visible", true))
+      .order("desc")
+      .paginate(pageOptions(paginationOpts));
     return {
       ...result,
-      page: await Promise.all(result.page.map(async (entry) => ({
-        ...await feedbackPresentation(ctx.db, entry, accountId, moderator),
-        postId: entry._id, section: entry.section, title: entry.title, ...encodePackageName({ packageName: Option.fromUndefinedOr(entry.packageName) }),
-      }))),
+      page: await Promise.all(
+        result.page.map(async (entry) => ({
+          ...(await feedbackPresentation(ctx.db, entry, accountId, moderator)),
+          postId: entry._id,
+          section: entry.section,
+          title: entry.title,
+          ...encodePackageName({ packageName: Option.fromUndefinedOr(entry.packageName) }),
+        })),
+      ),
     };
   },
 });
@@ -58,13 +80,20 @@ export const listComments = query({
     const { accountId } = await feedbackSession(ctx.db, sessionToken);
     await visiblePost(ctx.db, postId);
     const moderator = await moderatesFeedback(ctx.db, accountId);
-    const result = await ctx.db.query("feedbackComments").withIndex("by_post_and_time", (q) =>
-      q.eq("postId", postId).eq("visible", true)).order("asc").paginate(pageOptions(paginationOpts));
+    const result = await ctx.db
+      .query("feedbackComments")
+      .withIndex("by_post_and_time", (q) => q.eq("postId", postId).eq("visible", true))
+      .order("asc")
+      .paginate(pageOptions(paginationOpts));
     return {
       ...result,
-      page: await Promise.all(result.page.map(async (entry) => ({
-        ...await feedbackPresentation(ctx.db, entry, accountId, moderator), commentId: entry._id, postId,
-      }))),
+      page: await Promise.all(
+        result.page.map(async (entry) => ({
+          ...(await feedbackPresentation(ctx.db, entry, accountId, moderator)),
+          commentId: entry._id,
+          postId,
+        })),
+      ),
     };
   },
 });
@@ -135,7 +164,13 @@ export const updatePost = internalMutation({
     const maybeChange = packageChangeOf(named);
     allowsPackage(item.section, Option.flatten(maybeChange));
     const maybePackageName = Option.getOrElse(maybeChange, () => Option.fromUndefinedOr(item.packageName));
-    await ctx.db.replace(postId, { ...Struct.omit(item, ["packageName"]), title, body, editedAt: Date.now(), ...optionalField("packageName", maybePackageName) });
+    await ctx.db.replace(postId, {
+      ...Struct.omit(item, ["packageName"]),
+      title,
+      body,
+      editedAt: Date.now(),
+      ...optionalField("packageName", maybePackageName),
+    });
   },
 });
 
@@ -209,8 +244,10 @@ export const pruneActivity = internalMutation({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {
-    const expired = await ctx.db.query("feedbackActivity").withIndex("by_time", (q) =>
-      q.lte("at", Date.now() - FEEDBACK_WINDOW_MS)).take(512);
+    const expired = await ctx.db
+      .query("feedbackActivity")
+      .withIndex("by_time", (q) => q.lte("at", Date.now() - FEEDBACK_WINDOW_MS))
+      .take(512);
     for (const entry of expired) await ctx.db.delete(entry._id);
     if (expired.length === 512) await ctx.scheduler.runAfter(0, internal.feedback.pruneActivity, {});
   },

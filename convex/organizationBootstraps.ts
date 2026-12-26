@@ -23,7 +23,9 @@ export const claim = internalMutation({
   returns: v.union(v.null(), v.object({ name: v.string(), url: v.string(), team: v.number() })),
   handler: async (ctx, { organizationId }) => {
     const maybeRow = Option.fromNullOr(await ctx.db.get(organizationId));
-    const maybeQueued = Option.flatMap(Option.flatMap(maybeRow, bootstrapOf), (bootstrap) => (bootstrap.status === "queued" ? Option.some(bootstrap) : Option.none()));
+    const maybeQueued = Option.flatMap(Option.flatMap(maybeRow, bootstrapOf), (bootstrap) =>
+      bootstrap.status === "queued" ? Option.some(bootstrap) : Option.none(),
+    );
     if (Option.isNone(maybeRow) || Option.isNone(maybeQueued)) return;
     const maybeServer = Option.filter(unboundServerOf(maybeRow.value), ({ url }) => url === maybeQueued.value.url);
     if (Option.isNone(maybeServer)) {
@@ -42,8 +44,10 @@ export const targetMatches = internalQuery({
   args: { ...organization, url: v.string(), team: v.number() },
   returns: v.boolean(),
   handler: async (ctx, { organizationId, url, team }) =>
-    Option.exists(Option.fromNullOr(await ctx.db.get(organizationId)), (row) =>
-      isClaimed(row) && Option.exists(unboundServerOf(row), (server) => server.url === url && server.team === team)),
+    Option.exists(
+      Option.fromNullOr(await ctx.db.get(organizationId)),
+      (row) => isClaimed(row) && Option.exists(unboundServerOf(row), (server) => server.url === url && server.team === team),
+    ),
 });
 
 export const record = internalMutation({
@@ -79,8 +83,13 @@ interface Target {
 }
 
 /** A deploy key for the claimed server, once it is verified and empty, or the outcome that ends the bootstrap. */
-async function deployKeyFor(target: Target): Promise<{ readonly status: "minted"; readonly deployKey: string } | { readonly status: "ended"; readonly outcome: Outcome }> {
-  const refused = (reason: "targetChanged" | "targetNotEmpty" | "targetVerificationFailed") => ({ status: "ended" as const, outcome: { status: "refused" as const, reason } });
+async function deployKeyFor(
+  target: Target,
+): Promise<{ readonly status: "minted"; readonly deployKey: string } | { readonly status: "ended"; readonly outcome: Outcome }> {
+  const refused = (reason: "targetChanged" | "targetNotEmpty" | "targetVerificationFailed") => ({
+    status: "ended" as const,
+    outcome: { status: "refused" as const, reason },
+  });
   try {
     const verified = await mintableDeployment({ organizationName: target.name, server: { hosting: "managed", team: target.team, url: target.url } });
     if (verified.status !== "mintable") return refused("targetChanged");
@@ -89,7 +98,7 @@ async function deployKeyFor(target: Target): Promise<{ readonly status: "minted"
       keyName: `organization-bootstrap-${target.organizationId}`,
       mayManageEnvironment: true,
     });
-    return await targetIsEmpty(target.url, deployKey) ? { status: "minted", deployKey } : refused("targetNotEmpty");
+    return (await targetIsEmpty(target.url, deployKey)) ? { status: "minted", deployKey } : refused("targetNotEmpty");
   } catch {
     return refused("targetVerificationFailed");
   }
@@ -101,9 +110,16 @@ async function bootstrap(ctx: ActionCtx, target: Target): Promise<Outcome> {
   const minted = await deployKeyFor(target);
   if (minted.status === "ended") return minted.outcome;
   const { organizationId, name, url, team } = target;
-  if (!await ctx.runQuery(internal.organizationBootstraps.targetMatches, { organizationId, url, team })) return { status: "refused", reason: "targetChanged" };
+  if (!(await ctx.runQuery(internal.organizationBootstraps.targetMatches, { organizationId, url, team })))
+    return { status: "refused", reason: "targetChanged" };
   try {
-    const result = await invokeOrganizationBootstrap(ctx, { organizationId, organizationName: name, deploymentUrl: url, deployKey: minted.deployKey, compute: maybeCompute.value });
+    const result = await invokeOrganizationBootstrap(ctx, {
+      organizationId,
+      organizationName: name,
+      deploymentUrl: url,
+      deployKey: minted.deployKey,
+      compute: maybeCompute.value,
+    });
     return result.status === "ready" ? { status: "submitted", workerId: result.resource.id } : { status: "refused", reason: "workerRefused" };
   } catch {
     return { status: "unknown", reason: "workerResponseUnknown" };

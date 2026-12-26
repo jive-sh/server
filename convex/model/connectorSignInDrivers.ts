@@ -10,7 +10,12 @@ import type { ConnectDeclaration, SignInResult } from "./connectorSignInContract
 import { optionalField } from "./optionalField";
 
 /** A connector's call as every connector of its kind makes it: one connector's own, without the name of its mount. */
-type CallLike<Call extends FunctionReference<"action" | "query", "internal">> = FunctionReference<Call["_type"], "internal", FunctionArgs<Call>, FunctionReturnType<Call>>;
+type CallLike<Call extends FunctionReference<"action" | "query", "internal">> = FunctionReference<
+  Call["_type"],
+  "internal",
+  FunctionArgs<Call>,
+  FunctionReturnType<Call>
+>;
 type DeviceSignIn = typeof components.gitHostGithub.deviceSignIn;
 
 export type DeviceStart = Extract<FunctionReturnType<DeviceSignIn["start"]>, { status: "started" }>;
@@ -43,7 +48,8 @@ type Mount = keyof typeof connectorIdentity;
 
 export function wireDeclaration(declaration: ConnectorConnectDeclaration): ConnectDeclaration {
   return {
-    inputs: declaration.inputs.map(({ name, input }) => ({ name,
+    inputs: declaration.inputs.map(({ name, input }) => ({
+      name,
       input: input._tag === "Choice" ? { _tag: "Choice", options: [...input.options] } : { _tag: "FreeText" },
     })),
     steps: declaration.steps.map(({ kind }) => ({ kind })),
@@ -78,16 +84,25 @@ const drivers: Readonly<Record<Mount, () => Option.Option<ConnectorDriver>>> = {
     present: components.backendHostConvex.deviceSignIn.present,
   }),
   computeDigitalOcean: always({
-    kind: "oauth-pkce", ...digitalOceanOAuth, parameters: {}, requiresManagedTarget: false,
+    kind: "oauth-pkce",
+    ...digitalOceanOAuth,
+    parameters: {},
+    requiresManagedTarget: false,
     declaration: wireDeclaration(connectorIdentity.computeDigitalOcean.connect),
-    requested: [{ provider: "compute", resourceType: "worker" }, { provider: "compute", resourceType: "filesystem" }],
+    requested: [
+      { provider: "compute", resourceType: "worker" },
+      { provider: "compute", resourceType: "filesystem" },
+    ],
     connect: components.computeDigitalOcean.connection.connect,
   }),
   domainHostCloudflare: always({
     kind: "device-code",
     sharedGitHub: false,
     declaration: wireDeclaration(connectorIdentity.domainHostCloudflare.connect),
-    requested: [{ provider: "domain-host", resourceType: "zone" }, { provider: "domain-host", resourceType: "record" }],
+    requested: [
+      { provider: "domain-host", resourceType: "zone" },
+      { provider: "domain-host", resourceType: "record" },
+    ],
     start: components.domainHostCloudflare.deviceSignIn.start,
     poll: components.domainHostCloudflare.deviceSignIn.poll,
     present: components.domainHostCloudflare.deviceSignIn.present,
@@ -109,29 +124,47 @@ const drivers: Readonly<Record<Mount, () => Option.Option<ConnectorDriver>>> = {
     kind: "device-code",
     sharedGitHub: false,
     declaration: wireDeclaration(connectorIdentity.packageRegistryNpm.connect),
-    requested: [{ provider: "package-registry", resourceType: "organization" }, { provider: "package-registry", resourceType: "package" }],
+    requested: [
+      { provider: "package-registry", resourceType: "organization" },
+      { provider: "package-registry", resourceType: "package" },
+    ],
     start: components.packageRegistryNpm.deviceSignIn.start,
     poll: components.packageRegistryNpm.deviceSignIn.poll,
     present: components.packageRegistryNpm.deviceSignIn.present,
   }),
-  taskBoardJira: () => Option.map(oauthClientId("JIRA"), (clientId) => ({
-    kind: "oauth-pkce", ...jiraOAuth, clientId, requiresManagedTarget: false,
-    declaration: wireDeclaration(connectorIdentity.taskBoardJira.connect),
-    requested: [{ provider: "task-board", resourceType: "board" }, { provider: "task-board", resourceType: "task" }],
-    connect: components.taskBoardJira.connection.connect,
-  })),
+  taskBoardJira: () =>
+    Option.map(oauthClientId("JIRA"), (clientId) => ({
+      kind: "oauth-pkce",
+      ...jiraOAuth,
+      clientId,
+      requiresManagedTarget: false,
+      declaration: wireDeclaration(connectorIdentity.taskBoardJira.connect),
+      requested: [
+        { provider: "task-board", resourceType: "board" },
+        { provider: "task-board", resourceType: "task" },
+      ],
+      connect: components.taskBoardJira.connection.connect,
+    })),
 };
 
 /** The mounted connector of a system, and how it signs in; none for a system not installed here, or that can't sign in yet. */
 export const installedDriver = (system: string): Option.Option<{ readonly mount: Mount; readonly driver: ConnectorDriver }> =>
   Arr.findFirst(Struct.keys(connectorIdentity), (mount) =>
-    connectorIdentity[mount].system === system ? Option.map(drivers[mount](), (driver) => ({ mount, driver })) : Option.none());
+    connectorIdentity[mount].system === system ? Option.map(drivers[mount](), (driver) => ({ mount, driver })) : Option.none(),
+  );
 
 export function showDevice(instructions: DeviceStart, pollAfterMs = instructions.pollAfterMs): SignInResult {
   const { requestId, verificationUrl, userCode, expiresAt } = instructions;
   return {
-    status: "waiting", requestId,
-    step: { kind: "device-code", verificationUrl, userCode, expiresAt, pollAfterMs,
-      ...optionalField("verificationUrlComplete", Option.fromUndefinedOr(instructions.verificationUrlComplete)) },
+    status: "waiting",
+    requestId,
+    step: {
+      kind: "device-code",
+      verificationUrl,
+      userCode,
+      expiresAt,
+      pollAfterMs,
+      ...optionalField("verificationUrlComplete", Option.fromUndefinedOr(instructions.verificationUrlComplete)),
+    },
   };
 }

@@ -22,15 +22,17 @@ function fixture(answer: "accepted" | "refused") {
     "../compute/reports.ts": async () => ({
       report: actionGeneric({
         args: { worker: v.string(), secret: v.string(), exitCode: v.union(v.number(), v.null()), timedOut: v.boolean(), outputBase64: v.string() },
-        handler: async (_ctx, args) => { reported.push(args); return { status: answer }; },
+        handler: async (_ctx, args) => {
+          reported.push(args);
+          return { status: answer };
+        },
       }),
     }),
   });
   return { t, reported };
 }
 
-const post = (t: ReturnType<typeof fixture>["t"], body: string) =>
-  t.fetch(PATH, { method: "POST", headers: { "content-type": "application/json" }, body });
+const post = (t: ReturnType<typeof fixture>["t"], body: string) => t.fetch(PATH, { method: "POST", headers: { "content-type": "application/json" }, body });
 
 test("a droplet's report goes to the compute component as it was sent, and a taken one is answered 204", async () => {
   const { t, reported } = fixture("accepted");

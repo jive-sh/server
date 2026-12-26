@@ -55,11 +55,13 @@ function archiveSources(compressed: Buffer) {
   throw new Error("npm archive has no end marker");
 }
 
-const Manifest = Schema.fromJsonString(Schema.Struct({
-  name: Schema.String,
-  version: Schema.String.check(Schema.isPattern(/^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/), Schema.isMaxLength(128)),
-  dist: Schema.OptionFromOptionalKey(Schema.Unknown),
-}));
+const Manifest = Schema.fromJsonString(
+  Schema.Struct({
+    name: Schema.String,
+    version: Schema.String.check(Schema.isPattern(/^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/), Schema.isMaxLength(128)),
+    dist: Schema.OptionFromOptionalKey(Schema.Unknown),
+  }),
+);
 const Archive = Schema.Struct({ tarball: Schema.String, integrity: Schema.String });
 
 /** The manifest of the package's latest version, its archive's place and hash still unchecked. */

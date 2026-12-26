@@ -18,25 +18,34 @@ import { organizationOfGithubOwner, repositoryWithIds } from "./model/pipelineSe
  * read-only URL lookup only. `deployConnections` stays restricted to `main` deploy jobs with an environment and an
  * explicitly registered repository row.
  */
-async function organizationForJob(ctx: QueryCtx, input: { readonly name: string; readonly mode: "ciUrl" | "deployConnections" }): Promise<Option.Option<Doc<"organizations">>> {
+async function organizationForJob(
+  ctx: QueryCtx,
+  input: { readonly name: string; readonly mode: "ciUrl" | "deployConnections" },
+): Promise<Option.Option<Doc<"organizations">>> {
   const maybeIdentity = Option.fromNullOr(await ctx.auth.getUserIdentity());
   if (Option.isNone(maybeIdentity)) return Option.none();
-  const authorized = await Effect.runPromise(Effect.result(Effect.gen(function* () {
-    if (input.mode === "deployConnections") {
-      const caller = yield* authorizePipelineCaller(maybeIdentity.value);
-      yield* authorizeSharedPipelineDeployJob(caller.job);
-      return caller;
-    }
-    const caller = yield* authorizePipelineCiIdentity(maybeIdentity.value);
-    yield* authorizeSharedPipelineCiJob(caller.job);
-    return caller;
-  })));
+  const authorized = await Effect.runPromise(
+    Effect.result(
+      Effect.gen(function* () {
+        if (input.mode === "deployConnections") {
+          const caller = yield* authorizePipelineCaller(maybeIdentity.value);
+          yield* authorizeSharedPipelineDeployJob(caller.job);
+          return caller;
+        }
+        const caller = yield* authorizePipelineCiIdentity(maybeIdentity.value);
+        yield* authorizeSharedPipelineCiJob(caller.job);
+        return caller;
+      }),
+    ),
+  );
   if (Result.isFailure(authorized)) return Option.none();
   const caller = authorized.success;
   const maybeRepository = await repositoryWithIds(ctx.db, caller);
   const maybeOrganization = Option.isSome(maybeRepository)
     ? await documentOf(ctx.db, Option.some(maybeRepository.value.organizationId))
-    : input.mode === "ciUrl" ? await organizationOfGithubOwner(ctx.db, caller.repositoryOwnerId) : Option.none();
+    : input.mode === "ciUrl"
+      ? await organizationOfGithubOwner(ctx.db, caller.repositoryOwnerId)
+      : Option.none();
   return Option.filter(maybeOrganization, ({ name }) => name === input.name);
 }
 
@@ -49,21 +58,29 @@ export const authenticatedUrl = query({
   returns: v.union(v.null(), v.string()),
   handler: async (ctx, { name }) => {
     const maybeOrganization = await organizationForJob(ctx, { name, mode: "ciUrl" });
-    return Option.match(Option.flatMapNullishOr(maybeOrganization, (organization) => organization.convexServer), { onNone: () => {}, onSome: ({ url }) => url });
+    return Option.match(
+      Option.flatMapNullishOr(maybeOrganization, (organization) => organization.convexServer),
+      { onNone: () => {}, onSome: ({ url }) => url },
+    );
   },
 });
 
 /** The deployment and its workflow connection catalog, read together for the same registered organization. */
 export const authenticatedConnections = query({
   args: { name: v.string() },
-  returns: v.union(v.null(), v.object({
-    url: v.string(),
-    connections: v.array(v.object({
-      connection: v.string(),
-      system: v.string(),
-      types: v.array(v.object({ provider: v.string(), type: v.string() })),
-    })),
-  })),
+  returns: v.union(
+    v.null(),
+    v.object({
+      url: v.string(),
+      connections: v.array(
+        v.object({
+          connection: v.string(),
+          system: v.string(),
+          types: v.array(v.object({ provider: v.string(), type: v.string() })),
+        }),
+      ),
+    }),
+  ),
   handler: async (ctx, { name }) => {
     const maybeOrganization = await organizationForJob(ctx, { name, mode: "deployConnections" });
     const maybeServer = Option.flatMapNullishOr(maybeOrganization, (organization) => organization.convexServer);

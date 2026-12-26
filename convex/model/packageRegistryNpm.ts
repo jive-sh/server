@@ -22,7 +22,14 @@ const formatIssue = SchemaIssue.makeFormatterDefault();
 export const packageRegistryNpm: ResourceImplementation = {
   packageName: "jive-connector-package-registry-npm",
   async ensureInstance(ctx, { instance, caller, organizationName }): Promise<ProvisionResult> {
-    const decoded = await Effect.runPromise(Effect.result(pipe(Schema.decodeUnknownEffect(PackageInstance)(instance), Effect.mapError((e) => formatIssue(e.issue)))));
+    const decoded = await Effect.runPromise(
+      Effect.result(
+        pipe(
+          Schema.decodeUnknownEffect(PackageInstance)(instance),
+          Effect.mapError((e) => formatIssue(e.issue)),
+        ),
+      ),
+    );
     if (Result.isFailure(decoded)) {
       return { status: "refused", reason: `a connector-package-registry instance is { packageName }: ${decoded.failure}` };
     }
@@ -47,14 +54,25 @@ export const packageRegistryNpm: ResourceImplementation = {
     if (session.status !== "connected" || Option.exists(Option.fromNullOr(session.expiresAt), (expiresAt) => expiresAt <= Date.now())) {
       return { status: "refused", reason: "This npm session expired. Reconnect npm in Jive." };
     }
-    await ctx.runMutation(npm.connection.allow, { connection, organization, holder, grants: [{ resourceType: "package", instance: "*", permission: "publish" }] });
+    await ctx.runMutation(npm.connection.allow, {
+      connection,
+      organization,
+      holder,
+      grants: [{ resourceType: "package", instance: "*", permission: "publish" }],
+    });
     const created = await ctx.runAction(npm.packages.create, {
       connection,
       caller: { holder, organization },
       spec: {
         name: packageName,
         access: "public",
-        publishers: [{ repository: { owner: caller.repository.owner, name: caller.repository.name }, workflowFile: caller.workflowFile, environment: caller.maybeEnvironment.value }],
+        publishers: [
+          {
+            repository: { owner: caller.repository.owner, name: caller.repository.name },
+            workflowFile: caller.workflowFile,
+            environment: caller.maybeEnvironment.value,
+          },
+        ],
       },
     });
     if (created.status !== "ready") return created;

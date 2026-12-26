@@ -46,7 +46,8 @@ test("an npm account is connected only through an unexpired request, once, and w
   const complete = (requestId: string, token: string) => t.action(api.connections.completeNpmConnection, { requestId, token });
   await requestWith("ended", 1);
   await requestWith("open", LATER);
-  for (const requestId of ["unknown", "ended"]) await expect(complete(requestId, "npm-token")).rejects.toThrow(/^the connection request is unknown, already used or expired/);
+  for (const requestId of ["unknown", "ended"])
+    await expect(complete(requestId, "npm-token")).rejects.toThrow(/^the connection request is unknown, already used or expired/);
   await expect(complete("open", " ")).rejects.toThrow("the npm token is empty");
   await expect(complete("open", "npm-token")).rejects.toThrow(/^the connection request is unknown, already used or expired/);
 });
@@ -56,7 +57,10 @@ test("GitHub and Jira are connected only by a signed-in owner of an organization
   const connect = (sessionToken: string) => t.action(api.connections.connect, { sessionToken, system: "github", blob: "a token" });
   expect(await connect("no session")).toEqual({ status: "refused", reason: NOT_SIGNED_IN });
   expect(await connect((await sessionOf(owner, { revokedAt: 1 })).sessionToken)).toEqual({ status: "refused", reason: NOT_SIGNED_IN });
-  expect(await connect((await sessionOf(other)).sessionToken)).toMatchObject({ status: "refused", reason: expect.stringContaining("No organization this account owns is bound") });
+  expect(await connect((await sessionOf(other)).sessionToken)).toMatchObject({
+    status: "refused",
+    reason: expect.stringContaining("No organization this account owns is bound"),
+  });
   expect(await connect((await sessionOf(owner)).sessionToken)).toEqual({ status: "refused", reason: "Only a system's one-time code can be connected." });
   const connectJira = async (accountId: typeof owner, organizationName: string) =>
     t.action(api.connections.connectJira, { sessionToken: (await sessionOf(accountId)).sessionToken, organizationName, blob: "a token" });
@@ -70,8 +74,15 @@ test("GitHub and Jira are connected only by a signed-in owner of an organization
 
 /** A sign-in request at a provider as `storeOAuth` takes it. */
 const requestOf = (row: Pick<Doc<"connectorOAuthRequests">, "owner" | "session" | "organization">, requestId: string) => ({
-  ...row, system: "convex", requestId, stateHash: `state of ${requestId}`, expiresAt: LATER, authorization: { sealed: "sealed", keyVersion: 1 },
-  redirectUri: "https://jive.convex.site/connectors/oauth/callback", inputs: {}, verifier: { sealed: "sealed", keyVersion: 1 },
+  ...row,
+  system: "convex",
+  requestId,
+  stateHash: `state of ${requestId}`,
+  expiresAt: LATER,
+  authorization: { sealed: "sealed", keyVersion: 1 },
+  redirectUri: "https://jive.convex.site/connectors/oauth/callback",
+  inputs: {},
+  verifier: { sealed: "sealed", keyVersion: 1 },
 });
 
 test("a provider's sign-in is stored only for an owner who is still signed in, one at a time, and only its session sees it", async () => {
@@ -109,7 +120,8 @@ test("a provider's callback finishes only a request that waits and was claimed, 
     const { verifier, ...row } = requestOf({ owner, session, organization }, requestId);
     return t.run(({ db }) => db.insert("connectorOAuthRequests", { ...row, state: { status: "waiting", verifier }, ...fields }));
   };
-  const stateOf = async (requestId: string) => (await t.run(({ db }) => db.query("connectorOAuthRequests").collect())).filter((row) => row.requestId === requestId).map(({ state }) => state);
+  const stateOf = async (requestId: string) =>
+    (await t.run(({ db }) => db.query("connectorOAuthRequests").collect())).filter((row) => row.requestId === requestId).map(({ state }) => state);
   const ended = await add("ended", { expiresAt: 1 });
   expect(Option.fromNullishOr(await t.mutation(internal.connectorSignIns.claimOAuth, { stateHash: "state of ended" }))).toEqual(Option.none());
   const outcome = { status: "completed" as const, connectionId: "connection" };

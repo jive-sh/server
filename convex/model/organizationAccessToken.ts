@@ -36,19 +36,20 @@ export const signWithAccessTokenKey = (input: {
   readonly sealingKey: ConnectionKey;
   readonly typ: string;
   readonly claims: Readonly<Record<string, unknown>>;
-}) => Effect.gen(function* () {
-  const { signingKey, sealingKey } = input;
-  if (signingKey.keyVersion !== sealingKey.version) return yield* Effect.fail(new Error("The access token key is sealed under another CONNECTION_KEY"));
-  const payload = yield* open(sealingKey, signingKey.sealed);
-  return yield* Effect.tryPromise({
-    try: async () => {
-      const stored = Schema.decodeUnknownSync(SealedKey)(payload);
-      if (stored.keyId !== signingKey.keyId) throw new Error("The access token key does not match its record");
-      return await signEs256Jwt({ privateKey: stored.privateKey, keyId: signingKey.keyId, typ: input.typ, claims: input.claims });
-    },
-    catch: () => new Error("Access token could not be signed"),
+}) =>
+  Effect.gen(function* () {
+    const { signingKey, sealingKey } = input;
+    if (signingKey.keyVersion !== sealingKey.version) return yield* Effect.fail(new Error("The access token key is sealed under another CONNECTION_KEY"));
+    const payload = yield* open(sealingKey, signingKey.sealed);
+    return yield* Effect.tryPromise({
+      try: async () => {
+        const stored = Schema.decodeUnknownSync(SealedKey)(payload);
+        if (stored.keyId !== signingKey.keyId) throw new Error("The access token key does not match its record");
+        return await signEs256Jwt({ privateKey: stored.privateKey, keyId: signingKey.keyId, typ: input.typ, claims: input.claims });
+      },
+      catch: () => new Error("Access token could not be signed"),
+    });
   });
-});
 
 export const signOrganizationAccessToken = (input: {
   readonly signingKey: AccessTokenSigningKey;
@@ -60,19 +61,26 @@ export const signOrganizationAccessToken = (input: {
   readonly sessionExpiresAt: number;
   /** The linked computer a device-bound token is for. */
   readonly maybeDevice: Option.Option<{ readonly id: string; readonly name: string; readonly publicKey: string }>;
-}) => Effect.gen(function* () {
-  const { organization, role, maybeDevice } = input;
-  const iat = Math.floor(input.now / 1000);
-  const lifetime = Option.isSome(maybeDevice) ? DEVICE_ACCESS_TOKEN_SECONDS : ORGANIZATION_ACCESS_TOKEN_SECONDS;
-  const exp = Math.min(iat + lifetime, Math.floor(input.sessionExpiresAt / 1000));
-  if (exp <= iat) return yield* Effect.fail(new Error("Session expired"));
-  const claims = {
-    iss: JIVE_TOKEN_ISSUER, aud: organizationAccessAudience(organization), sub: input.account, iat, exp, organization, role,
-    ...Option.match(maybeDevice, {
-      onNone: () => ({}),
-      onSome: ({ id, name, publicKey }) => ({ device: id, deviceName: name, devicePublicKey: publicKey, deviceExpiresAt: exp * 1000 }),
-    }),
-  };
-  const token = yield* signWithAccessTokenKey({ signingKey: input.signingKey, sealingKey: input.sealingKey, typ: ORGANIZATION_ACCESS_TOKEN_TYPE, claims });
-  return { token, expiresAt: exp * 1000 };
-});
+}) =>
+  Effect.gen(function* () {
+    const { organization, role, maybeDevice } = input;
+    const iat = Math.floor(input.now / 1000);
+    const lifetime = Option.isSome(maybeDevice) ? DEVICE_ACCESS_TOKEN_SECONDS : ORGANIZATION_ACCESS_TOKEN_SECONDS;
+    const exp = Math.min(iat + lifetime, Math.floor(input.sessionExpiresAt / 1000));
+    if (exp <= iat) return yield* Effect.fail(new Error("Session expired"));
+    const claims = {
+      iss: JIVE_TOKEN_ISSUER,
+      aud: organizationAccessAudience(organization),
+      sub: input.account,
+      iat,
+      exp,
+      organization,
+      role,
+      ...Option.match(maybeDevice, {
+        onNone: () => ({}),
+        onSome: ({ id, name, publicKey }) => ({ device: id, deviceName: name, devicePublicKey: publicKey, deviceExpiresAt: exp * 1000 }),
+      }),
+    };
+    const token = yield* signWithAccessTokenKey({ signingKey: input.signingKey, sealingKey: input.sealingKey, typ: ORGANIZATION_ACCESS_TOKEN_TYPE, claims });
+    return { token, expiresAt: exp * 1000 };
+  });

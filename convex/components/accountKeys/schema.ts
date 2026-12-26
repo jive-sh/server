@@ -13,7 +13,15 @@ export default defineSchema({
     keyId: v.string(),
     keyVersion: v.number(),
     sealed: v.string(),
-    publicKey: v.object({ kty: v.literal("EC"), crv: v.literal("P-256"), x: v.string(), y: v.string(), alg: v.literal("ES256"), use: v.literal("sig"), kid: v.string() }),
+    publicKey: v.object({
+      kty: v.literal("EC"),
+      crv: v.literal("P-256"),
+      x: v.string(),
+      y: v.string(),
+      alg: v.literal("ES256"),
+      use: v.literal("sig"),
+      kid: v.string(),
+    }),
   }).index("by_organization", ["organizationId"]),
   /**
    * Jive's one ES256 key for organization access tokens (`accessTokenSigningKey.ts`), apart from every worker key: at
@@ -24,7 +32,15 @@ export default defineSchema({
     keyId: v.string(),
     keyVersion: v.number(),
     sealed: v.string(),
-    publicKey: v.object({ kty: v.literal("EC"), crv: v.literal("P-256"), x: v.string(), y: v.string(), alg: v.literal("ES256"), use: v.literal("sig"), kid: v.string() }),
+    publicKey: v.object({
+      kty: v.literal("EC"),
+      crv: v.literal("P-256"),
+      x: v.string(),
+      y: v.string(),
+      alg: v.literal("ES256"),
+      use: v.literal("sig"),
+      kid: v.string(),
+    }),
     createdAt: v.number(),
   }),
   /**

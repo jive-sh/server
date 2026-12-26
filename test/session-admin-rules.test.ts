@@ -46,16 +46,21 @@ test("a session admin decides only a request that still waits, and a computer ne
     await t.mutation(api.signInRequests.refuse, { sessionToken, requestId });
   };
   for (const refuseDecided of [
-    () => refuse({ expiresAt: 1 }), () => refuse({ refusedAt: 1 }), () => refuse({ claimedAt: 1 }), () => refuse({ approvedAccountId: accountId }),
+    () => refuse({ expiresAt: 1 }),
+    () => refuse({ refusedAt: 1 }),
+    () => refuse({ claimedAt: 1 }),
+    () => refuse({ approvedAccountId: accountId }),
     () => refuse(machineWith("own key")),
-  ]) expect(await refusal(refuseDecided())).toBe(UNUSABLE_SIGN_IN_REQUEST);
+  ])
+    expect(await refusal(refuseDecided())).toBe(UNUSABLE_SIGN_IN_REQUEST);
   await refuse({});
   await refuse(machineWith("another key"));
 });
 
 test("only a device that can be recognised again asks to become a session admin", async () => {
   const { t, deviceWith, sessionOn } = await setUp();
-  const subjectOn = async (deviceId: Awaited<ReturnType<typeof deviceWith>>) => t.query(internal.linkedDevices.sessionAdminSubject, { sessionToken: await sessionOn(deviceId) });
+  const subjectOn = async (deviceId: Awaited<ReturnType<typeof deviceWith>>) =>
+    t.query(internal.linkedDevices.sessionAdminSubject, { sessionToken: await sessionOn(deviceId) });
   expect(await refusal(subjectOn(await deviceWith({ kind: "browser" })))).toBe(NO_LINKED_DEVICE);
   const recognised = await deviceWith({ kind: "browser", secretHash: "secret" });
   expect(await subjectOn(recognised)).toBe(recognised);
@@ -69,8 +74,15 @@ test("a phone that takes over its earlier registration is a session admin only i
     await t.run(({ db }) => db.insert("approvalDevices", { accountId, expoPushToken, label: "Phone", createdAt: 1, deviceId: earlier }));
     const phone = await deviceWith({ kind: "phone", secretHash: name });
     const sessionToken = await sessionOn(phone);
-    expect(await t.mutation(internal.linkedDevices.checkIn, { sessionToken, device: { kind: "phone", secretHash: name, osName: "Phone", expoPushToken } })).toEqual({ status: "recorded" });
-    const rows = await t.run(({ db }) => db.query("approvalDevices").withIndex("by_expo_push_token", (q) => q.eq("expoPushToken", expoPushToken)).collect());
+    expect(
+      await t.mutation(internal.linkedDevices.checkIn, { sessionToken, device: { kind: "phone", secretHash: name, osName: "Phone", expoPushToken } }),
+    ).toEqual({ status: "recorded" });
+    const rows = await t.run(({ db }) =>
+      db
+        .query("approvalDevices")
+        .withIndex("by_expo_push_token", (q) => q.eq("expoPushToken", expoPushToken))
+        .collect(),
+    );
     expect(rows.map((row) => Option.fromUndefinedOr(row.deviceId))).toEqual([Option.some(phone)]);
     return Option.contains(Option.fromUndefinedOr((await present(t.run(({ db }) => db.get(phone)))).sessionAdmin), true);
   };
@@ -82,7 +94,11 @@ const encodePage = Schema.encodeSync(Schema.Struct({ before: Schema.Number, curs
 
 test("the daily cleaning forgets only a device nothing can recognise and nobody named", async () => {
   const { t, deviceWith } = await setUp();
-  const kept = [await deviceWith({ kind: "phone", secretHash: "secret" }), await deviceWith({ kind: "computer", publicKey: "key" }), await deviceWith({ kind: "browser", nickname: "Mine" })];
+  const kept = [
+    await deviceWith({ kind: "phone", secretHash: "secret" }),
+    await deviceWith({ kind: "computer", publicKey: "key" }),
+    await deviceWith({ kind: "browser", nickname: "Mine" }),
+  ];
   await deviceWith({ kind: "browser" });
   await t.mutation(internal.linkedDevices.prune, { page: encodePage({ before: LATER, cursor: Option.none() }) });
   expect((await t.run(({ db }) => db.query("linkedDevices").collect())).map(({ _id }) => _id)).toEqual(kept);

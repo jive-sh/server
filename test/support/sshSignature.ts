@@ -32,15 +32,27 @@ export async function gitSignedData(message: Uint8Array<ArrayBuffer>): Promise<U
 /** The agent's answer wrapped in the armored signature `ssh-keygen -Y sign` writes. */
 function armoredGitSignature(input: { readonly publicKey: string; readonly signature: Uint8Array }): string {
   const armored = concat(
-    text("SSHSIG"), Uint8Array.from([0, 0, 0, 1]), sshString(keyBlobOf(input.publicKey)), sshString(NAMESPACE),
-    sshString(new Uint8Array()), sshString(text("sha512")), sshString(input.signature),
+    text("SSHSIG"),
+    Uint8Array.from([0, 0, 0, 1]),
+    sshString(keyBlobOf(input.publicKey)),
+    sshString(NAMESPACE),
+    sshString(new Uint8Array()),
+    sshString(text("sha512")),
+    sshString(input.signature),
   );
-  const lines = [...Buffer.from(armored).toString("base64").matchAll(/.{1,70}/g)].map(([line]) => line);
+  const lines = [
+    ...Buffer.from(armored)
+      .toString("base64")
+      .matchAll(/.{1,70}/g),
+  ].map(([line]) => line);
   return `-----BEGIN SSH SIGNATURE-----\n${lines.join("\n")}\n-----END SSH SIGNATURE-----\n`;
 }
 
 /** Runs a command in a folder, with `stdin` as its input: nothing unless some is given. */
-export async function runInDirectory({ directory, command }: { readonly directory: string; readonly command: ReadonlyArray<string> }, stdin = new Uint8Array()) {
+export async function runInDirectory(
+  { directory, command }: { readonly directory: string; readonly command: ReadonlyArray<string> },
+  stdin = new Uint8Array(),
+) {
   const child = Bun.spawn([...command], { cwd: directory, stdin, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   return { exitCode, output: `${stdout}${stderr}` };
@@ -58,8 +70,11 @@ export async function verifyGitSignature(input: {
 }) {
   writeFileSync(resolve(input.directory, "commit.sig"), armoredGitSignature(input));
   writeFileSync(resolve(input.directory, "allowed_signers"), `alex@jive.sh ${input.publicKey.split(" ").slice(0, 2).join(" ")}\n`);
-  return await runInDirectory({
-    directory: input.directory,
-    command: ["ssh-keygen", "-Y", "verify", "-f", "allowed_signers", "-I", "alex@jive.sh", "-n", "git", "-s", "commit.sig"],
-  }, new Uint8Array(input.message));
+  return await runInDirectory(
+    {
+      directory: input.directory,
+      command: ["ssh-keygen", "-Y", "verify", "-f", "allowed_signers", "-I", "alex@jive.sh", "-n", "git", "-s", "commit.sig"],
+    },
+    new Uint8Array(input.message),
+  );
 }

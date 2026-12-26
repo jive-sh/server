@@ -46,7 +46,9 @@ export const signIn = action({
     const opened = await ctx.runMutation(internal.pipelineSessions.open, { caller, tokenHash: await sha256Hex(sessionToken) });
     if (opened.status === "unregistered") return { status: "refused", reason: opened.reason } as const;
     const joined = opened.joinedOrganization ? ", which joined its owner's organization" : "";
-    console.log(`signed in the ${caller.environment} deploy job of ${caller.repository.owner}/${caller.repository.name}${joined}, at ${caller.job.ref} running ${caller.job.jobWorkflowRef}`);
+    console.log(
+      `signed in the ${caller.environment} deploy job of ${caller.repository.owner}/${caller.repository.name}${joined}, at ${caller.job.ref} running ${caller.job.jobWorkflowRef}`,
+    );
     return { status: "signedIn", sessionToken, expiresAt: opened.expiresAt } as const;
   },
 });

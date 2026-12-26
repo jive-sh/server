@@ -39,12 +39,16 @@ export function invokeOrganizationBootstrap(ctx: Pick<ActionCtx, "runAction">, i
       pool: compute.pool,
       name: `org-${organizationId}`,
       image: compute.image,
-      command: ["sh", "-ceu", [
-        'cd "$(mktemp -d)"',
-        'printf \'{ "private": true }\\n\' > package.json',
-        'bun add --exact --ignore-scripts "jive-abstract-organization@$JIVE_BOOTSTRAP_ABSTRACT_VERSION"',
-        'exec ./node_modules/.bin/jive-organization bootstrap "$JIVE_BOOTSTRAP_ORGANIZATION_NAME" managed "$CONVEX_URL" ./node_modules/jive-abstract-organization',
-      ].join("\n")],
+      command: [
+        "sh",
+        "-ceu",
+        [
+          'cd "$(mktemp -d)"',
+          "printf '{ \"private\": true }\\n' > package.json",
+          'bun add --exact --ignore-scripts "jive-abstract-organization@$JIVE_BOOTSTRAP_ABSTRACT_VERSION"',
+          'exec ./node_modules/.bin/jive-organization bootstrap "$JIVE_BOOTSTRAP_ORGANIZATION_NAME" managed "$CONVEX_URL" ./node_modules/jive-abstract-organization',
+        ].join("\n"),
+      ],
       environment: {
         JIVE_BOOTSTRAP_ORGANIZATION_ID: organizationId,
         JIVE_BOOTSTRAP_ORGANIZATION_NAME: organizationName,

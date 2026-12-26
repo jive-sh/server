@@ -88,7 +88,9 @@ export class HiddenPrompts {
         return false;
       };
       if (takeLine()) return;
-      this.recheck = () => { takeLine(); };
+      this.recheck = () => {
+        takeLine();
+      };
       stdin.setEncoding("utf8");
       stdin.on("data", onData);
       stdin.resume();

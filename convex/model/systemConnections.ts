@@ -32,21 +32,30 @@ export function githubUses(
 export async function githubUsesOfAccount(db: DatabaseReader, accountId: Id<"accounts">) {
   const owned = await organizationsForMember(db, accountId, true);
   const unbound = owned.filter((organization) => Option.isNone(Option.fromUndefinedOr(organization.githubOwner)));
-  const byRepository = await Promise.all(unbound.map(async ({ _id }) => {
-    const repositories = await db.query("codeRepositories").withIndex("by_organization", (q) => q.eq("organizationId", _id)).collect();
-    return [_id, repositories.map(({ owner }) => owner)] as const;
-  }));
+  const byRepository = await Promise.all(
+    unbound.map(async ({ _id }) => {
+      const repositories = await db
+        .query("codeRepositories")
+        .withIndex("by_organization", (q) => q.eq("organizationId", _id))
+        .collect();
+      return [_id, repositories.map(({ owner }) => owner)] as const;
+    }),
+  );
   return { owned, uses: githubUses(owned, new Map(byRepository)) };
 }
 
 const LONGEST_BLOB = 1024;
 const LONGEST_JIRA_BLOB = 4096;
 
-const OneTimeCode = Schema.fromJsonString(Schema.Struct({ code: Schema.NonEmptyString, codeVerifier: Schema.NonEmptyString, redirectUri: Schema.NonEmptyString }));
-const JiraAuthorization = Schema.fromJsonString(Schema.Struct({
-  code: Schema.String.check(Schema.isPattern(/\S/)),
-  codeVerifier: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9._~-]{43,128}$/)),
-}));
+const OneTimeCode = Schema.fromJsonString(
+  Schema.Struct({ code: Schema.NonEmptyString, codeVerifier: Schema.NonEmptyString, redirectUri: Schema.NonEmptyString }),
+);
+const JiraAuthorization = Schema.fromJsonString(
+  Schema.Struct({
+    code: Schema.String.check(Schema.isPattern(/\S/)),
+    codeVerifier: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9._~-]{43,128}$/)),
+  }),
+);
 
 /** Whether the text is that JSON object, with no field beside its own. */
 const isExactly = <A>(schema: Schema.Codec<A, string>, text: string): boolean =>

@@ -104,7 +104,10 @@ export async function stopDevServers(): Promise<void> {
 /** `convex dev` pushes the Convex project in `directory` and keeps its local backend up for HTTP calls until `stop`. */
 export async function startDevServer(directory: string = SERVER_DIR): Promise<DevServer> {
   const devServer = Bun.spawn(["bunx", "convex", "dev", "--tail-logs", "disable", "--typecheck", "disable"], {
-    cwd: directory, env: LOCAL_ENV, stdout: "ignore", stderr: "pipe",
+    cwd: directory,
+    env: LOCAL_ENV,
+    stdout: "ignore",
+    stderr: "pipe",
   });
   let printed = "";
   const ready = new Promise<void>((resolveReady, reject) => {
@@ -124,7 +127,12 @@ export async function startDevServer(directory: string = SERVER_DIR): Promise<De
     if (!hasExited) devServer.kill("SIGKILL");
   };
   try {
-    await Promise.race([ready, Bun.sleep(TIMEOUT - 30_000).then(() => { throw new Error(`convex dev did not get ready:\n${printed}`); })]);
+    await Promise.race([
+      ready,
+      Bun.sleep(TIMEOUT - 30_000).then(() => {
+        throw new Error(`convex dev did not get ready:\n${printed}`);
+      }),
+    ]);
   } catch (cause) {
     // A backend left running would hold its port and fail every later test file too.
     await stop();

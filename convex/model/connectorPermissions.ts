@@ -37,12 +37,16 @@ const BRANCH_REF = /^refs\/heads\/[^\s]+$/;
  */
 export function authorizeSharedPipelineDeployJob(job: PipelineJob): Effect.Effect<void, ConnectorCredentialRefused> {
   if (job.jobWorkflowRef !== SHARED_PIPELINE_WORKFLOW_REF) {
-    return Effect.fail(new ConnectorCredentialRefused({
-      reason: `only a job of Jive's shared pipeline, ${SHARED_PIPELINE_WORKFLOW_REF}, may hold it; this job runs ${job.jobWorkflowRef}`,
-    }));
+    return Effect.fail(
+      new ConnectorCredentialRefused({
+        reason: `only a job of Jive's shared pipeline, ${SHARED_PIPELINE_WORKFLOW_REF}, may hold it; this job runs ${job.jobWorkflowRef}`,
+      }),
+    );
   }
   if (job.ref !== DEFAULT_BRANCH_REF) {
-    return Effect.fail(new ConnectorCredentialRefused({ reason: `only a job on the default branch, ${DEFAULT_BRANCH_REF}, may hold it; this job runs on ${job.ref}` }));
+    return Effect.fail(
+      new ConnectorCredentialRefused({ reason: `only a job on the default branch, ${DEFAULT_BRANCH_REF}, may hold it; this job runs on ${job.ref}` }),
+    );
   }
   if (job.eventName !== "push" && job.eventName !== "workflow_dispatch") {
     return Effect.fail(new ConnectorCredentialRefused({ reason: `a ${job.eventName} run may not hold it; only push and workflow_dispatch may` }));
@@ -58,25 +62,33 @@ export function authorizeSharedPipelineDeployJob(job: PipelineJob): Effect.Effec
  */
 export function authorizeSharedPipelineCiJob(job: PipelineCiJob): Effect.Effect<void, ConnectorCredentialRefused> {
   if (job.jobWorkflowRef !== SHARED_PIPELINE_WORKFLOW_REF) {
-    return Effect.fail(new ConnectorCredentialRefused({
-      reason: `only a job of Jive's shared pipeline, ${SHARED_PIPELINE_WORKFLOW_REF}, may call; this job runs ${job.jobWorkflowRef}`,
-    }));
+    return Effect.fail(
+      new ConnectorCredentialRefused({
+        reason: `only a job of Jive's shared pipeline, ${SHARED_PIPELINE_WORKFLOW_REF}, may call; this job runs ${job.jobWorkflowRef}`,
+      }),
+    );
   }
   if (job.eventName !== "push" && job.eventName !== "workflow_dispatch" && job.eventName !== "pull_request") {
-    return Effect.fail(new ConnectorCredentialRefused({
-      reason: `a ${job.eventName} run may not call; only push, workflow_dispatch and pull_request may`,
-    }));
+    return Effect.fail(
+      new ConnectorCredentialRefused({
+        reason: `a ${job.eventName} run may not call; only push, workflow_dispatch and pull_request may`,
+      }),
+    );
   }
   if (job.eventName === "pull_request") {
     if (!PULL_REQUEST_MERGE_REF.test(job.ref)) {
-      return Effect.fail(new ConnectorCredentialRefused({
-        reason: `a pull_request job must run on a pull request merge ref; this job runs on ${job.ref}`,
-      }));
+      return Effect.fail(
+        new ConnectorCredentialRefused({
+          reason: `a pull_request job must run on a pull request merge ref; this job runs on ${job.ref}`,
+        }),
+      );
     }
   } else if (!BRANCH_REF.test(job.ref)) {
-    return Effect.fail(new ConnectorCredentialRefused({
-      reason: `a ${job.eventName} job must run on a branch ref; this job runs on ${job.ref}`,
-    }));
+    return Effect.fail(
+      new ConnectorCredentialRefused({
+        reason: `a ${job.eventName} job must run on a branch ref; this job runs on ${job.ref}`,
+      }),
+    );
   }
   return Effect.void;
 }

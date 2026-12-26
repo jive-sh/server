@@ -22,9 +22,13 @@ afterEach(() => {
   Object.assign(process.env, before);
 });
 const answerWith = (answer: (url: URL) => Promise<Response> | Response) => {
-  globalThis.fetch = Object.assign((input: string | URL | Request) => Promise.resolve(answer(new URL(new Request(input).url))), { preconnect: realFetch.preconnect });
+  globalThis.fetch = Object.assign((input: string | URL | Request) => Promise.resolve(answer(new URL(new Request(input).url))), {
+    preconnect: realFetch.preconnect,
+  });
 };
-const actForTeam = () => { Object.assign(process.env, { CONVEX_TEAM_ID: "7", CONVEX_TEAM_ACCESS_TOKEN: "team-token", CONVEX_MANAGEMENT_API_URL: "https://management.example" }); };
+const actForTeam = () => {
+  Object.assign(process.env, { CONVEX_TEAM_ID: "7", CONVEX_TEAM_ACCESS_TOKEN: "team-token", CONVEX_MANAGEMENT_API_URL: "https://management.example" });
+};
 
 const URL_OF_SERVER = "https://acme.convex.cloud";
 const managed = (url = URL_OF_SERVER, team = 7) => ({ hosting: "managed" as const, url, team });
@@ -47,11 +51,13 @@ function setUp() {
       return accountId;
     });
   };
-  const organization = (fields: Row<"organizations">, members: Readonly<Record<string, Id<"accounts">>> = {}) => t.run(async ({ db }) => {
-    const organizationId = await db.insert("organizations", { membershipsInitialized: true, ...fields });
-    for (const [role, accountId] of Object.entries(members)) await db.insert("organizationMemberships", { organizationId, accountId, role: role === "owner" ? "owner" : "member" });
-    return organizationId;
-  });
+  const organization = (fields: Row<"organizations">, members: Readonly<Record<string, Id<"accounts">>> = {}) =>
+    t.run(async ({ db }) => {
+      const organizationId = await db.insert("organizations", { membershipsInitialized: true, ...fields });
+      for (const [role, accountId] of Object.entries(members))
+        await db.insert("organizationMemberships", { organizationId, accountId, role: role === "owner" ? "owner" : "member" });
+      return organizationId;
+    });
   const reservation = (accountId: Id<"accounts">) =>
     t.run(({ db }) => db.insert("organizationCreations", { name: "acme", accountId, projectRequested: false, deploymentRequested: false }));
   return { t, account, organization, reservation };
@@ -98,13 +104,21 @@ test("no organization takes this server's own project, a registered name or a na
   const admin = await account("admin", { platformRole: "admin" });
   const other = await account("other", {});
   actForTeam();
-  answerWith(({ pathname }) => pathname === "/token_details" ? Response.json({ type: "teamToken", teamId: 7 }) : new Response("", { status: 500 }));
-  expect(await refusal(t.action(internal.organizationCreations.managed, { sessionToken: "admin", name: "jive-server" }))).toBe("This is not an organization deployment target.");
-  const create = t.action(api.organizations.create, { sessionToken: "other", name: "jive-sh", convexServer: { hosting: "selfHosted", url: "https://own.example", adminKey: "key" } });
+  answerWith(({ pathname }) => (pathname === "/token_details" ? Response.json({ type: "teamToken", teamId: 7 }) : new Response("", { status: 500 })));
+  expect(await refusal(t.action(internal.organizationCreations.managed, { sessionToken: "admin", name: "jive-server" }))).toBe(
+    "This is not an organization deployment target.",
+  );
+  const create = t.action(api.organizations.create, {
+    sessionToken: "other",
+    name: "jive-sh",
+    convexServer: { hosting: "selfHosted", url: "https://own.example", adminKey: "key" },
+  });
   expect(await refusal(create)).toBe("An organization named jive-sh already exists.");
   await reservation(admin);
   await organization({ name: "acme", createdByAccountId: other, convexServer: managed() }, { owner: admin });
-  expect(await refusal(t.mutation(internal.organizations.insert, { name: "acme", convexServer: managed(), createdByAccountId: admin, sessionToken: "admin" }))).toBe("An organization named acme already exists.");
+  expect(
+    await refusal(t.mutation(internal.organizations.insert, { name: "acme", convexServer: managed(), createdByAccountId: admin, sessionToken: "admin" })),
+  ).toBe("An organization named acme already exists.");
   expect((await t.run(({ db }) => db.query("organizations").collect())).map(({ name }) => name)).toEqual(["acme"]);
 });
 
@@ -138,10 +152,16 @@ test("a reading is saved only for the server it was read from, for this month, a
   const organizationId = await organization({ name: "acme", convexServer: managed() });
   const month = utcMonth(Date.now());
   const publish = (target: { readonly url: string; readonly team: number }, readMonth: number, sampledAt: number) =>
-    t.mutation(internal.organizationSnapshots.publish, { reading: { kind: "billing", organizationId, target, month: readMonth, sampledAt, value: { status: "unavailable" } } });
+    t.mutation(internal.organizationSnapshots.publish, {
+      reading: { kind: "billing", organizationId, target, month: readMonth, sampledAt, value: { status: "unavailable" } },
+    });
   const saved = async () => (await t.run(({ db }) => db.query("organizationSnapshots").collect())).map((row) => Option.fromUndefinedOr(row.billing));
   const target = { url: URL_OF_SERVER, team: 7 };
-  for (const another of [{ ...target, team: 8 }, { ...target, url: "https://other.convex.cloud" }]) await publish(another, month, 5);
+  for (const another of [
+    { ...target, team: 8 },
+    { ...target, url: "https://other.convex.cloud" },
+  ])
+    await publish(another, month, 5);
   await publish(target, utcMonth(month - 1), 5);
   expect(await saved()).toEqual([]);
   await publish(target, month, 5);
@@ -154,8 +174,18 @@ test("a reading is saved only for the server it was read from, for this month, a
 test("a template goes only to the managed server it was queued for, unchanged and over https", async () => {
   const { t, organization } = setUp();
   actForTeam();
-  process.env["ORGANIZATION_BOOTSTRAP_COMPUTE"] = JSON.stringify({ organization: "compute", connection: "connection", holder: "holder", pool: "pool", image: `image@sha256:${"a".repeat(64)}`, abstractVersion: "0.24.0" });
-  const outcomeOf = async <Field extends keyof Row<"organizations">>(name: string, input: { readonly url: string; readonly queuedFor: string; readonly meanwhile: Pick<Row<"organizations">, Field> }): Promise<unknown> => {
+  process.env["ORGANIZATION_BOOTSTRAP_COMPUTE"] = JSON.stringify({
+    organization: "compute",
+    connection: "connection",
+    holder: "holder",
+    pool: "pool",
+    image: `image@sha256:${"a".repeat(64)}`,
+    abstractVersion: "0.24.0",
+  });
+  const outcomeOf = async <Field extends keyof Row<"organizations">>(
+    name: string,
+    input: { readonly url: string; readonly queuedFor: string; readonly meanwhile: Pick<Row<"organizations">, Field> },
+  ): Promise<unknown> => {
     const organizationId = await organization({ name, convexServer: managed(input.url), templateBootstrap: { status: "queued", url: input.queuedFor } });
     const asked: string[] = [];
     answerWith(async (url) => {
@@ -168,14 +198,26 @@ test("a template goes only to the managed server it was queued for, unchanged an
       if (url.pathname.endsWith("/projects/jive-server")) return Response.json({ id: 1, slug: "jive-server" });
       if (url.pathname.endsWith(`/projects/${name}`)) return Response.json({ id: 2, slug: name });
       const own = url.pathname.startsWith("/projects/1/");
-      return Response.json([{ name: own ? "own-1" : "acme-1", deploymentUrl: own ? "https://own.convex.cloud" : input.url, deploymentType: "prod", kind: "cloud" }]);
+      return Response.json([
+        { name: own ? "own-1" : "acme-1", deploymentUrl: own ? "https://own.convex.cloud" : input.url, deploymentType: "prod", kind: "cloud" },
+      ]);
     });
     await t.action(internal.organizationBootstraps.run, { organizationId });
-    const outcomes = (await t.run(({ db }) => db.query("organizations").collect())).filter(({ _id }) => _id === organizationId).flatMap((row) => Option.toArray(Option.fromUndefinedOr(row.templateBootstrap)));
+    const outcomes = (await t.run(({ db }) => db.query("organizations").collect()))
+      .filter(({ _id }) => _id === organizationId)
+      .flatMap((row) => Option.toArray(Option.fromUndefinedOr(row.templateBootstrap)));
     return { outcomes, reached: asked.includes(new URL(input.url).origin) };
   };
   const changed = [{ status: "refused", reason: "targetChanged" }];
-  expect(await outcomeOf("queued-for-another", { url: URL_OF_SERVER, queuedFor: "https://other.convex.cloud", meanwhile: {} })).toEqual({ outcomes: changed, reached: false });
-  expect(await outcomeOf("changed-meanwhile", { url: URL_OF_SERVER, queuedFor: URL_OF_SERVER, meanwhile: { convexServer: managed("https://other.convex.cloud") } })).toEqual({ outcomes: changed, reached: true });
-  expect(await outcomeOf("not-https", { url: "http://acme.example", queuedFor: "http://acme.example", meanwhile: {} })).toEqual({ outcomes: [{ status: "refused", reason: "targetVerificationFailed" }], reached: false });
+  expect(await outcomeOf("queued-for-another", { url: URL_OF_SERVER, queuedFor: "https://other.convex.cloud", meanwhile: {} })).toEqual({
+    outcomes: changed,
+    reached: false,
+  });
+  expect(
+    await outcomeOf("changed-meanwhile", { url: URL_OF_SERVER, queuedFor: URL_OF_SERVER, meanwhile: { convexServer: managed("https://other.convex.cloud") } }),
+  ).toEqual({ outcomes: changed, reached: true });
+  expect(await outcomeOf("not-https", { url: "http://acme.example", queuedFor: "http://acme.example", meanwhile: {} })).toEqual({
+    outcomes: [{ status: "refused", reason: "targetVerificationFailed" }],
+    reached: false,
+  });
 });

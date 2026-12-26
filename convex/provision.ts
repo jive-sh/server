@@ -47,9 +47,7 @@ const personAnswer = v.union(
 );
 
 /** The asker, or why it may not ask. */
-type ResolvedCaller =
-  | { readonly status: "allowed"; readonly caller: ProvisionCaller }
-  | { readonly status: "refused"; readonly reason: string };
+type ResolvedCaller = { readonly status: "allowed"; readonly caller: ProvisionCaller } | { readonly status: "refused"; readonly reason: string };
 
 interface Asked {
   readonly sessionToken: string;
@@ -112,7 +110,9 @@ export async function provisionInstance(ctx: ActionCtx, input: Asked & { readonl
   if (Option.isSome(maybeRevoked)) return refused(maybeRevoked.value);
   const asker = ProvisionActor.$match(actor, { Pipeline: () => "its deploy job", Person: () => "the organization's owner" });
   const environment = Option.getOrElse(caller.maybeEnvironment, () => "no environment");
-  console.log(`provision ${kind} ${JSON.stringify(instance)} for ${caller.repository.owner}/${caller.repository.name} (${environment}), asked by ${asker}: ${result.status}`);
+  console.log(
+    `provision ${kind} ${JSON.stringify(instance)} for ${caller.repository.owner}/${caller.repository.name} (${environment}), asked by ${asker}: ${result.status}`,
+  );
   return result;
 }
 
@@ -125,10 +125,12 @@ export const personCaller = internalMutation({
   returns: personAnswer,
   handler: async (ctx, { sessionToken, ...named }) => {
     const maybeSession = await extendedSession(ctx.db, sessionToken);
-    if (Option.isNone(maybeSession)) return refused("the session token opens no live session; sign in with `jive login`, or a deploy job with `jive login --cicd`");
+    if (Option.isNone(maybeSession))
+      return refused("the session token opens no live session; sign in with `jive login`, or a deploy job with `jive login --cicd`");
     const { accountId } = maybeSession.value;
     const maybePipeline = Option.fromUndefinedOr(named.pipeline);
-    if (Option.isNone(maybePipeline)) return refused("a person names the pipeline they provision for: its repository, and its GitHub Actions environment when the kind needs one");
+    if (Option.isNone(maybePipeline))
+      return refused("a person names the pipeline they provision for: its repository, and its GitHub Actions environment when the kind needs one");
     const pipeline = maybePipeline.value;
     const { owner, name } = pipeline.repository;
     if (Option.exists(Option.fromUndefinedOr(pipeline.environment), (environment) => !ENVIRONMENT_NAME.test(environment))) {
@@ -164,10 +166,12 @@ export const configuredImplementation = internalQuery({
   returns: v.object({ organizationName: v.string(), implementation: v.union(v.null(), v.string()) }),
   handler: async (ctx, { organizationId, kind }) => {
     const maybeOrganization = Option.fromNullOr(await ctx.db.get(organizationId));
-    const maybeConfigured = Option.fromNullOr(await ctx.db
-      .query("resourceImplementations")
-      .withIndex("by_organization_and_kind", (q) => q.eq("organizationId", organizationId).eq("kind", kind))
-      .unique());
+    const maybeConfigured = Option.fromNullOr(
+      await ctx.db
+        .query("resourceImplementations")
+        .withIndex("by_organization_and_kind", (q) => q.eq("organizationId", organizationId).eq("kind", kind))
+        .unique(),
+    );
     return encodeConfigured({
       organizationName: Option.match(maybeOrganization, { onNone: () => organizationId, onSome: ({ name }) => name }),
       implementation: Option.map(maybeConfigured, ({ implementation }) => implementation),

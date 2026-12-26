@@ -14,7 +14,9 @@ import { maybe, type Row } from "./support/calls";
 /** A passkey prompt is good for one change, by the session, device and request it was issued for, once and in time. */
 
 const domainBefore = Object.entries(process.env).filter(([name]) => name === "WEBSITE_DOMAIN");
-beforeEach(() => { process.env["WEBSITE_DOMAIN"] = "jive.sh"; });
+beforeEach(() => {
+  process.env["WEBSITE_DOMAIN"] = "jive.sh";
+});
 afterEach(() => {
   delete process.env["WEBSITE_DOMAIN"];
   Object.assign(process.env, Object.fromEntries(domainBefore));
@@ -34,16 +36,26 @@ async function setUp() {
     "../convex/machines.ts": () => import("../convex/machines"),
     "../convex/appCrashReports.ts": () => import("../convex/appCrashReports"),
   });
-  const passkeys = { mine: await createSoftwarePasskey("jive.sh"), second: await createSoftwarePasskey("jive.sh"), others: await createSoftwarePasskey("jive.sh") };
+  const passkeys = {
+    mine: await createSoftwarePasskey("jive.sh"),
+    second: await createSoftwarePasskey("jive.sh"),
+    others: await createSoftwarePasskey("jive.sh"),
+  };
   const ids = await t.run(async ({ db }) => {
     const owner = await db.insert("accounts", { username: "owner", webAuthnUserId: "owner", createdAt: 1 });
     const other = await db.insert("accounts", { username: "other", webAuthnUserId: "other", createdAt: 1 });
-    const add = (accountId: Id<"accounts">, { credentialId, publicKey }: { readonly credentialId: string; readonly publicKey: string }) => db.insert("passkeys", { accountId, credentialId, publicKey, createdAt: 1 });
-    const deviceOf = (kind: "phone" | "browser", secretHash: string, sessionAdmin: boolean) => db.insert("linkedDevices", { accountId: owner, kind, trusted: false, firstSeenAt: 1, secretHash, sessionAdmin });
+    const add = (accountId: Id<"accounts">, { credentialId, publicKey }: { readonly credentialId: string; readonly publicKey: string }) =>
+      db.insert("passkeys", { accountId, credentialId, publicKey, createdAt: 1 });
+    const deviceOf = (kind: "phone" | "browser", secretHash: string, sessionAdmin: boolean) =>
+      db.insert("linkedDevices", { accountId: owner, kind, trusted: false, firstSeenAt: 1, secretHash, sessionAdmin });
     return {
-      owner, other,
-      mine: await add(owner, passkeys.mine), second: await add(owner, passkeys.second), others: await add(other, passkeys.others),
-      phone: await deviceOf("phone", "phone", true), browser: await deviceOf("browser", await sha256Hex("b".repeat(43)), false),
+      owner,
+      other,
+      mine: await add(owner, passkeys.mine),
+      second: await add(owner, passkeys.second),
+      others: await add(other, passkeys.others),
+      phone: await deviceOf("phone", "phone", true),
+      browser: await deviceOf("browser", await sha256Hex("b".repeat(43)), false),
     };
   });
   const sessionOf = async <Field extends keyof Row<"sessions">>(accountId: Id<"accounts">, fields: Pick<Row<"sessions">, Field>) => {
@@ -72,8 +84,15 @@ test("a prompt answers only for the account and the session it was issued to", a
   const { t, ids, sessionOf, promptFor } = await setUp();
   const { sessionToken, sessionId } = await sessionOf(ids.owner, {});
   const another = await sessionOf(ids.owner, {});
-  for (const issuedTo of [{ accountId: ids.other, sessionId }, { accountId: ids.owner, sessionId: another.sessionId }, { sessionId }, { accountId: ids.owner }]) {
-    expect(await refusal(t.action(api.keychain.openPhoneLink, { sessionToken, ...await promptFor({ purpose: "linkPhone", ...issuedTo }) }))).toBe(PROMPT_EXPIRED);
+  for (const issuedTo of [
+    { accountId: ids.other, sessionId },
+    { accountId: ids.owner, sessionId: another.sessionId },
+    { sessionId },
+    { accountId: ids.owner },
+  ]) {
+    expect(await refusal(t.action(api.keychain.openPhoneLink, { sessionToken, ...(await promptFor({ purpose: "linkPhone", ...issuedTo })) }))).toBe(
+      PROMPT_EXPIRED,
+    );
   }
   const good = await promptFor({ purpose: "linkPhone", accountId: ids.owner, sessionId });
   expect(await t.action(api.keychain.openPhoneLink, { sessionToken, ...good })).toHaveProperty("claimSecret");
@@ -83,7 +102,8 @@ test("a prompt answers only for the device and the request it names, and for non
   const { t, ids, sessionOf, promptFor } = await setUp();
   const { sessionToken, sessionId } = await sessionOf(ids.owner, { deviceId: ids.phone });
   const issued = { accountId: ids.owner, sessionId };
-  const turnOn = async (named: object) => t.action(api.linkedDevices.turnOnSessionAdmin, { sessionToken, ...await promptFor({ purpose: "enableSessionAdmin", ...issued, ...named }) });
+  const turnOn = async (named: object) =>
+    t.action(api.linkedDevices.turnOnSessionAdmin, { sessionToken, ...(await promptFor({ purpose: "enableSessionAdmin", ...issued, ...named })) });
   for (const named of [{ deviceId: ids.browser }, {}]) expect(await refusal(turnOn(named))).toBe(PROMPT_EXPIRED);
   await turnOn({ deviceId: ids.phone });
   const requests = await t.run(async ({ db }) => ({
@@ -91,11 +111,17 @@ test("a prompt answers only for the device and the request it names, and for non
     another: await db.insert("signInRequests", { claimSecretHash: "claim", forAccountId: ids.owner, expiresAt: LATER }),
   }));
   const approve = async (named: object) =>
-    t.action(api.signInRequests.approve, { sessionToken, requestId: requests.asked, ...await promptFor({ purpose: "approveAsSessionAdmin", ...issued, deviceId: ids.phone, ...named }) });
+    t.action(api.signInRequests.approve, {
+      sessionToken,
+      requestId: requests.asked,
+      ...(await promptFor({ purpose: "approveAsSessionAdmin", ...issued, deviceId: ids.phone, ...named })),
+    });
   for (const named of [{ requestId: requests.another }, {}]) expect(await refusal(approve(named))).toBe(PROMPT_EXPIRED);
   await approve({ requestId: requests.asked });
   // A prompt that names a device is for that device's change, so it links no phone.
-  expect(await refusal(t.action(api.keychain.openPhoneLink, { sessionToken, ...await promptFor({ purpose: "linkPhone", ...issued, deviceId: ids.phone }) }))).toBe(PROMPT_EXPIRED);
+  expect(
+    await refusal(t.action(api.keychain.openPhoneLink, { sessionToken, ...(await promptFor({ purpose: "linkPhone", ...issued, deviceId: ids.phone })) })),
+  ).toBe(PROMPT_EXPIRED);
 });
 
 test("a prompt that ended is spent without an answer, and one nobody was asked for makes no account and adds no passkey", async () => {
@@ -107,7 +133,9 @@ test("a prompt that ended is spent without an answer, and one nobody was asked f
   expect(await refusal(t.action(api.auth.register, { challenge: challengeIn(prompt), response: await passkeys.mine.register(prompt) }))).toBe(PROMPT_EXPIRED);
   const { sessionToken, sessionId } = await sessionOf(ids.owner, {});
   const { challenge } = await promptFor({ purpose: "addPasskey", accountId: ids.owner, sessionId });
-  expect(await refusal(t.action(api.auth.addPasskey, { sessionToken, challenge, response: await passkeys.mine.register({ challenge, user: { id: "owner" } }) }))).toBe(PROMPT_EXPIRED);
+  expect(
+    await refusal(t.action(api.auth.addPasskey, { sessionToken, challenge, response: await passkeys.mine.register({ challenge, user: { id: "owner" } }) })),
+  ).toBe(PROMPT_EXPIRED);
 });
 
 test("a passkey is added only to a live session, for a phone link only while its permission is open, and once", async () => {
@@ -116,7 +144,8 @@ test("a passkey is added only to a live session, for a phone link only while its
   const ended = await sessionOf(ids.owner, { revokedAt: 1 });
   const spent = await sessionOf(ids.owner, { addsPasskey: { authorizedBy: ids.mine, until: 1 } });
   const linked = await sessionOf(ids.owner, { addsPasskey: { authorizedBy: ids.mine, until: LATER } });
-  const attach = (sessionToken: string, phoneLink: boolean, credentialId = "new") => t.mutation(internal.auth.attachPasskey, { sessionToken, authorizedBy: ids.mine, phoneLink, credentialId, publicKey: "key" });
+  const attach = (sessionToken: string, phoneLink: boolean, credentialId = "new") =>
+    t.mutation(internal.auth.attachPasskey, { sessionToken, authorizedBy: ids.mine, phoneLink, credentialId, publicKey: "key" });
   expect(await refusal(attach(ended.sessionToken, false))).toBe(SESSION_ENDED);
   for (const { sessionToken } of [live, spent]) expect(await refusal(attach(sessionToken, true))).toContain("Adding a passkey takes one");
   expect(await refusal(attach(live.sessionToken, false, passkeys.others.credentialId))).toBe("That passkey is already registered.");
@@ -127,8 +156,11 @@ test("a passkey is added only to a live session, for a phone link only while its
 test("a registered passkey makes no second account, and a session opens only with a passkey the account still has", async () => {
   const { t, ids, passkeys } = await setUp();
   const account = { webAuthnUserId: "new", username: "new-name", publicKey: "key", tokenHash: "hash" };
-  expect(await refusal(t.mutation(internal.auth.createAccount, { ...account, credentialId: passkeys.mine.credentialId }))).toBe("That passkey is already registered. Sign in instead.");
-  const open = (passkeyId: Id<"passkeys">, more = {}) => t.mutation(internal.auth.openSession, { accountId: ids.owner, passkeyId, tokenHash: crypto.randomUUID(), ...more });
+  expect(await refusal(t.mutation(internal.auth.createAccount, { ...account, credentialId: passkeys.mine.credentialId }))).toBe(
+    "That passkey is already registered. Sign in instead.",
+  );
+  const open = (passkeyId: Id<"passkeys">, more = {}) =>
+    t.mutation(internal.auth.openSession, { accountId: ids.owner, passkeyId, tokenHash: crypto.randomUUID(), ...more });
   expect(await refusal(open(ids.others))).toBe("That passkey is not registered with Jive.");
   await t.run(({ db }) => db.delete(ids.second));
   expect(await refusal(open(ids.second))).toBe("That passkey is not registered with Jive.");
@@ -143,11 +175,21 @@ test("removing a passkey is never answered by that passkey, and ends each sessio
   const removal = { purpose: "removePasskey" as const, accountId: ids.owner, sessionId: caller.sessionId, removes: ids.second };
   const { challenge } = await promptFor(removal);
   // Refused for naming the passkey, before its answer is even checked.
-  expect(await refusal(t.action(api.keychain.removePasskey, { sessionToken: caller.sessionToken, passkeyId: ids.second, challenge, response: { id: passkeys.second.credentialId } })))
-    .toBe("Removing a passkey takes another of this account's passkeys.");
+  expect(
+    await refusal(
+      t.action(api.keychain.removePasskey, {
+        sessionToken: caller.sessionToken,
+        passkeyId: ids.second,
+        challenge,
+        response: { id: passkeys.second.credentialId },
+      }),
+    ),
+  ).toBe("Removing a passkey takes another of this account's passkeys.");
   const older = await sessionOf(ids.owner, {});
   const kept = await sessionOf(ids.owner, { passkeyId: ids.mine });
-  expect(await t.mutation(internal.keychain.detachPasskey, { sessionToken: caller.sessionToken, passkeyId: ids.second, authorizedBy: ids.mine })).toEqual({ sessionsEnded: 1 });
+  expect(await t.mutation(internal.keychain.detachPasskey, { sessionToken: caller.sessionToken, passkeyId: ids.second, authorizedBy: ids.mine })).toEqual({
+    sessionsEnded: 1,
+  });
   const ended = (await t.run(({ db }) => db.query("sessions").collect())).filter((row) => "revokedAt" in row).map(({ _id }) => _id);
   expect(ended).toEqual([older.sessionId]);
   expect(ended).not.toContain(kept.sessionId);

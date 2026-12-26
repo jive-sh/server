@@ -3,7 +3,13 @@ import { Option } from "effect";
 import { productionDeploymentOf } from "../convex/model/convexManagementApi";
 
 test("managed lookup uses the exact recorded URL regardless of deployment order, and refuses ambiguity", async () => {
-  const deployment = (name: string, reference = "production") => ({ name, deploymentUrl: `https://${name}.convex.cloud`, kind: "cloud", deploymentType: "prod", reference });
+  const deployment = (name: string, reference = "production") => ({
+    name,
+    deploymentUrl: `https://${name}.convex.cloud`,
+    kind: "cloud",
+    deploymentType: "prod",
+    reference,
+  });
   const local = { kind: "local", name: "developer", deploymentType: "dev" };
   let listed: Array<object> = [deployment("extra", "latest"), local, deployment("canonical")];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json(listed) });
@@ -21,7 +27,9 @@ test("managed lookup uses the exact recorded URL regardless of deployment order,
     listed.push(deployment("canonical"));
     await expect(productionDeploymentOf(api, recorded)).rejects.toThrow("ambiguous");
     listed = [local, deployment("extra", "latest")];
-    await expect(productionDeploymentOf(api, { ...anyDeployment, maybeReference: Option.some("production") })).rejects.toThrow("unexpected production deployment reference");
+    await expect(productionDeploymentOf(api, { ...anyDeployment, maybeReference: Option.some("production") })).rejects.toThrow(
+      "unexpected production deployment reference",
+    );
   } finally {
     server.stop(true);
   }

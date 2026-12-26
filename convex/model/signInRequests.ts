@@ -31,35 +31,47 @@ export const awaitsApproval = (request: Doc<"signInRequests">): boolean =>
  * Approves a pending request for the account that just proved a passkey, inside the same transaction that opens
  * the person's session, so a failed approval leaves no session behind.
  */
-export async function approveSignInRequest(ctx: MutationCtx, input: {
-  readonly requestId: string;
-  /** Present for direct-link approval. Session-admin approval has already been checked in this transaction. */
-  readonly maybeApprovalLinkHash: Option.Option<string>;
-  readonly accountId: Id<"accounts">;
-  /** The passkey that approves it, and the session its ceremony opened. */
-  readonly passkeyId: Id<"passkeys">;
-  readonly sessionId: Id<"sessions">;
-  /** The name the person gave the machine when ticking "Trust this machine"; none when they left it unticked. */
-  readonly maybeTrustedMachineName: Option.Option<string>;
-}): Promise<void> {
+export async function approveSignInRequest(
+  ctx: MutationCtx,
+  input: {
+    readonly requestId: string;
+    /** Present for direct-link approval. Session-admin approval has already been checked in this transaction. */
+    readonly maybeApprovalLinkHash: Option.Option<string>;
+    readonly accountId: Id<"accounts">;
+    /** The passkey that approves it, and the session its ceremony opened. */
+    readonly passkeyId: Id<"passkeys">;
+    readonly sessionId: Id<"sessions">;
+    /** The name the person gave the machine when ticking "Trust this machine"; none when they left it unticked. */
+    readonly maybeTrustedMachineName: Option.Option<string>;
+  },
+): Promise<void> {
   const request = pipe(
     await signInRequestNamed(ctx.db, input.requestId),
     Option.filter(awaitsApproval),
-    Option.filter((named) => Option.isNone(input.maybeApprovalLinkHash)
-      || Option.contains(Option.fromUndefinedOr(named.approvalLinkHash), input.maybeApprovalLinkHash.value)),
+    Option.filter(
+      (named) =>
+        Option.isNone(input.maybeApprovalLinkHash) || Option.contains(Option.fromUndefinedOr(named.approvalLinkHash), input.maybeApprovalLinkHash.value),
+    ),
     Option.getOrThrowWith(() => new ConvexError(UNUSABLE_SIGN_IN_REQUEST)),
   );
   await ctx.db.replace(request._id, {
-    ...Struct.omit(request, ["approvalLinkHash"]), approvedAccountId: input.accountId, approvedPasskeyId: input.passkeyId, approvedAt: Date.now(),
+    ...Struct.omit(request, ["approvalLinkHash"]),
+    approvedAccountId: input.accountId,
+    approvedPasskeyId: input.passkeyId,
+    approvedAt: Date.now(),
   });
   const maybeMachine = Option.fromUndefinedOr(request.machine);
-  const maybeDeviceId = Option.isNone(maybeMachine) ? Option.none() : Option.some(await recordApprovedMachine(ctx.db, {
-    accountId: input.accountId,
-    machine: maybeMachine.value,
-    maybeIpAddress: Option.fromUndefinedOr(request.ipAddress),
-    maybeLocation: Option.fromUndefinedOr(request.location),
-    maybeTrustedMachineName: input.maybeTrustedMachineName,
-  }));
+  const maybeDeviceId = Option.isNone(maybeMachine)
+    ? Option.none()
+    : Option.some(
+        await recordApprovedMachine(ctx.db, {
+          accountId: input.accountId,
+          machine: maybeMachine.value,
+          maybeIpAddress: Option.fromUndefinedOr(request.ipAddress),
+          maybeLocation: Option.fromUndefinedOr(request.location),
+          maybeTrustedMachineName: input.maybeTrustedMachineName,
+        }),
+      );
   const decision = { outcome: "approved" as const, decidedBySessionId: input.sessionId, ...optionalField("deviceId", maybeDeviceId) };
   const maybeEntry = await entryOfRequest(ctx.db, { requestId: request._id, accountId: input.accountId });
   if (Option.isSome(maybeEntry)) await changeEvent(ctx.db, { ...maybeEntry.value, ...decision });
@@ -69,7 +81,10 @@ export async function approveSignInRequest(ctx: MutationCtx, input: {
       at: request._creationTime,
       event: "request",
       requestId: request._id,
-      ...optionalField("callers", Option.map(Option.fromUndefinedOr(request.callers), (callers) => callers.map(storedCaller))),
+      ...optionalField(
+        "callers",
+        Option.map(Option.fromUndefinedOr(request.callers), (callers) => callers.map(storedCaller)),
+      ),
       ...Struct.pick(request, ["ipAddress", "location"]),
       ...decision,
     });
@@ -82,13 +97,16 @@ export async function approveSignInRequest(ctx: MutationCtx, input: {
  * approval also records the OS name and the rough location of this request, which the account's device list shows
  * (`linkedDevices:list`); a request whose address could not be placed clears the location, so it never shows a stale one.
  */
-async function recordApprovedMachine(db: DatabaseWriter, input: {
-  readonly accountId: Id<"accounts">;
-  readonly machine: { readonly publicKey: string; readonly osName: string; readonly keyStorage: string };
-  readonly maybeIpAddress: Option.Option<string>;
-  readonly maybeLocation: Option.Option<CoarseLocation>;
-  readonly maybeTrustedMachineName: Option.Option<string>;
-}): Promise<Id<"linkedDevices">> {
+async function recordApprovedMachine(
+  db: DatabaseWriter,
+  input: {
+    readonly accountId: Id<"accounts">;
+    readonly machine: { readonly publicKey: string; readonly osName: string; readonly keyStorage: string };
+    readonly maybeIpAddress: Option.Option<string>;
+    readonly maybeLocation: Option.Option<CoarseLocation>;
+    readonly maybeTrustedMachineName: Option.Option<string>;
+  },
+): Promise<Id<"linkedDevices">> {
   const { accountId, machine } = input;
   const now = Date.now();
   const seen = {
@@ -134,20 +152,27 @@ export function signInRequestNotification(input: {
     maybeRequest,
     Option.flatMapNullishOr((request) => request.callers),
     Option.getOrElse(() => []),
-  ).map(executableCaller).filter(({ programs }) => programs.length > 0);
+  )
+    .map(executableCaller)
+    .filter(({ programs }) => programs.length > 0);
   const limit = 320;
   const betweenCallers = " / ";
   const betweenPrograms = " › ";
   const chains = callers.map(({ programs }) => programs.join(betweenPrograms)).join(betweenCallers);
   // If the full line won't fit, share the space between callers and shorten their ancestry first.
-  const askedBy = Array.from(chains).length <= limit ? chains : callers.map(({ programs }) => {
-    const space = Math.floor((limit - (callers.length - 1) * betweenCallers.length) / callers.length);
-    if (programs.length === 1) return notificationValue(Arr.head(programs), space);
-    const names = space - betweenPrograms.length;
-    const direct = notificationValue(Arr.last(programs), names - 1);
-    const parents = notificationValue(Option.some(programs.slice(0, -1).join(betweenPrograms)), names - Array.from(direct).length);
-    return [parents, direct].join(betweenPrograms);
-  }).join(betweenCallers);
+  const askedBy =
+    Array.from(chains).length <= limit
+      ? chains
+      : callers
+          .map(({ programs }) => {
+            const space = Math.floor((limit - (callers.length - 1) * betweenCallers.length) / callers.length);
+            if (programs.length === 1) return notificationValue(Arr.head(programs), space);
+            const names = space - betweenPrograms.length;
+            const direct = notificationValue(Arr.last(programs), names - 1);
+            const parents = notificationValue(Option.some(programs.slice(0, -1).join(betweenPrograms)), names - Array.from(direct).length);
+            return [parents, direct].join(betweenPrograms);
+          })
+          .join(betweenCallers);
   const maybeCity = pipe(
     maybeRequest,
     Option.flatMapNullishOr((request) => request.location),
@@ -172,7 +197,10 @@ type MachineShown = Omit<StoredMachine, "publicKey"> & { readonly name: string; 
  * The machine as the account the request is for knows it: the name it gave the machine and whether it trusts it, or
  * the operating system's name and untrusted when it has never approved a sign-in from that key.
  */
-export async function describeMachine(db: DatabaseReader, input: { readonly maybeAccountId: Option.Option<Id<"accounts">>; readonly machine: StoredMachine }): Promise<MachineShown> {
+export async function describeMachine(
+  db: DatabaseReader,
+  input: { readonly maybeAccountId: Option.Option<Id<"accounts">>; readonly machine: StoredMachine },
+): Promise<MachineShown> {
   const { publicKey, ...machine } = input.machine;
   const maybeKnown = Option.isNone(input.maybeAccountId) ? Option.none() : await computerWithKey(db, { accountId: input.maybeAccountId.value, publicKey });
   return {

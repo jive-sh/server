@@ -17,7 +17,12 @@ import { answerRequests, lastOf, maybe, present, rememberVariables } from "./sup
 const restoreVariables = rememberVariables(["CONNECTION_KEY", "CONVEX_TEAM_ID", "CONVEX_TEAM_ACCESS_TOKEN", "CONVEX_MANAGEMENT_API_URL"]);
 const restores: Array<() => void> = [];
 beforeEach(() => {
-  Object.assign(process.env, { CONNECTION_KEY: `1:${btoa("k".repeat(32))}`, CONVEX_TEAM_ID: "7", CONVEX_TEAM_ACCESS_TOKEN: "team-token", CONVEX_MANAGEMENT_API_URL: "https://management.example" });
+  Object.assign(process.env, {
+    CONNECTION_KEY: `1:${btoa("k".repeat(32))}`,
+    CONVEX_TEAM_ID: "7",
+    CONVEX_TEAM_ACCESS_TOKEN: "team-token",
+    CONVEX_MANAGEMENT_API_URL: "https://management.example",
+  });
 });
 afterEach(() => {
   for (const restore of restores.splice(0).reverse()) restore();
@@ -33,19 +38,21 @@ const decodeKeyRequest = Schema.decodeUnknownSync(Schema.Struct({ allowedActions
 /** Convex's Management API with these deployments in the organization's project. Answers the deploy keys asked for. */
 function fakeConvex(deployments: ReadonlyArray<typeof PRODUCTION>, meanwhile: () => Promise<unknown> = () => Promise.resolve()) {
   const keys: Array<{ readonly allowedActions: ReadonlyArray<string> }> = [];
-  restores.push(answerRequests(async (request) => {
-    const { pathname } = new URL(request.url);
-    if (pathname.endsWith("/create_deploy_key")) {
-      keys.push(decodeKeyRequest(await request.json()));
-      return Response.json({ deployKey: "deploy-key" });
-    }
-    if (pathname.endsWith("/create_project")) return Response.json({ id: 3, slug: "acme-2" });
-    if (pathname.endsWith("/projects/jive-server")) return Response.json({ id: 1, slug: "jive-server" });
-    if (pathname.endsWith("/projects/acme")) return Response.json({ id: 2, slug: "acme" });
-    if (pathname.startsWith("/projects/1/")) return Response.json([{ ...PRODUCTION, name: "own-1", deploymentUrl: "https://own.convex.cloud" }]);
-    await meanwhile();
-    return Response.json(deployments);
-  }));
+  restores.push(
+    answerRequests(async (request) => {
+      const { pathname } = new URL(request.url);
+      if (pathname.endsWith("/create_deploy_key")) {
+        keys.push(decodeKeyRequest(await request.json()));
+        return Response.json({ deployKey: "deploy-key" });
+      }
+      if (pathname.endsWith("/create_project")) return Response.json({ id: 3, slug: "acme-2" });
+      if (pathname.endsWith("/projects/jive-server")) return Response.json({ id: 1, slug: "jive-server" });
+      if (pathname.endsWith("/projects/acme")) return Response.json({ id: 2, slug: "acme" });
+      if (pathname.startsWith("/projects/1/")) return Response.json([{ ...PRODUCTION, name: "own-1", deploymentUrl: "https://own.convex.cloud" }]);
+      await meanwhile();
+      return Response.json(deployments);
+    }),
+  );
   return keys;
 }
 
@@ -66,22 +73,41 @@ async function setUp() {
   const ids = await t.run(async ({ db }) => {
     const owner = await db.insert("accounts", { username: "owner", webAuthnUserId: "owner", createdAt: now });
     await db.insert("sessions", { accountId: owner, tokenHash, origin: "browser", createdAt: now, expiresAt: now + 60_000 });
-    const organization = await db.insert("organizations", { name: "acme", membershipsInitialized: true, createdByAccountId: owner, githubOwner: { id: "2", login: "acme" }, convexServer: { hosting: "managed", url: SERVER, team: 7 } });
+    const organization = await db.insert("organizations", {
+      name: "acme",
+      membershipsInitialized: true,
+      createdByAccountId: owner,
+      githubOwner: { id: "2", login: "acme" },
+      convexServer: { hosting: "managed", url: SERVER, team: 7 },
+    });
     const elsewhere = await db.insert("organizations", { name: "elsewhere", membershipsInitialized: true });
     const membership = await db.insert("organizationMemberships", { organizationId: organization, accountId: owner, role: "owner" });
     await db.insert("resourceImplementations", { organizationId: organization, kind: "convex-deployment", implementation: CONVEX_DEPLOYMENT_IMPLEMENTATION });
-    const repositoryOf = (organizationId: typeof organization, repositoryId: string) => db.insert("codeRepositories", { organizationId, repositoryId, repositoryOwnerId: "2", owner: "acme", name: "site" });
+    const repositoryOf = (organizationId: typeof organization, repositoryId: string) =>
+      db.insert("codeRepositories", { organizationId, repositoryId, repositoryOwnerId: "2", owner: "acme", name: "site" });
     return { owner, organization, membership, repository: await repositoryOf(organization, "1"), another: await repositoryOf(elsewhere, "3") };
   });
-  const bindTo = (codeRepositoryId: Id<"codeRepositories">) => t.run(({ db }) => db.patch(ids.organization, { convexServer: { hosting: "managed", url: SERVER, team: 7, codeRepositoryId } }));
+  const bindTo = (codeRepositoryId: Id<"codeRepositories">) =>
+    t.run(({ db }) => db.patch(ids.organization, { convexServer: { hosting: "managed", url: SERVER, team: 7, codeRepositoryId } }));
   return { t, now, bindTo, ...ids };
 }
 
-const JOB = { ref: "refs/heads/main", refProtected: true, eventName: "push" as const, jobWorkflowRef: "jive-sh/jive/.github/workflows/reusable-pipeline.yml@refs/heads/main" };
+const JOB = {
+  ref: "refs/heads/main",
+  refProtected: true,
+  eventName: "push" as const,
+  jobWorkflowRef: "jive-sh/jive/.github/workflows/reusable-pipeline.yml@refs/heads/main",
+};
 
 test("a pipeline's session opens nothing once it expired, or when it lacks its job's claims", async () => {
   const { t, now, repository } = await setUp();
-  const row = { codeRepositoryId: repository, repository: { owner: "acme", name: "site" }, environment: "latest", workflowFile: "pipeline.yml", createdAt: now };
+  const row = {
+    codeRepositoryId: repository,
+    repository: { owner: "acme", name: "site" },
+    environment: "latest",
+    workflowFile: "pipeline.yml",
+    createdAt: now,
+  };
   const open = async (sessionToken: string, fields: Pick<WithoutSystemFields<Doc<"pipelineSessions">>, "expiresAt" | "job">) => {
     const tokenHash = await sha256Hex(sessionToken);
     await t.run(({ db }) => db.insert("pipelineSessions", { ...row, tokenHash, ...fields }));
@@ -94,18 +120,34 @@ test("a pipeline's session opens nothing once it expired, or when it lacks its j
 
 test("a pipeline's repository is found by both of GitHub's ids, so one whose owner changed is another", async () => {
   const { t } = await setUp();
-  const signIn = (repositoryOwnerId: string) => t.run(({ db }) => insertPipelineSession(db, {
-    caller: { repositoryId: "1", repositoryOwnerId, repository: { owner: "acme", name: "site" }, environment: "latest", workflowFile: "pipeline.yml", job: JOB }, tokenHash: repositoryOwnerId,
-  }));
+  const signIn = (repositoryOwnerId: string) =>
+    t.run(({ db }) =>
+      insertPipelineSession(db, {
+        caller: {
+          repositoryId: "1",
+          repositoryOwnerId,
+          repository: { owner: "acme", name: "site" },
+          environment: "latest",
+          workflowFile: "pipeline.yml",
+          job: JOB,
+        },
+        tokenHash: repositoryOwnerId,
+      }),
+    );
   expect(await signIn("2")).toMatchObject({ status: "opened", joinedOrganization: false });
   expect(await signIn("9")).toMatchObject({ status: "unregistered" });
 });
 
 test("a person names a repository by its owner and its name", async () => {
   const { t, repository } = await setUp();
-  const callerFor = (owner: string, name: string) => t.mutation(internal.provision.personCaller, { sessionToken: "person", pipeline: { repository: { owner, name } } });
+  const callerFor = (owner: string, name: string) =>
+    t.mutation(internal.provision.personCaller, { sessionToken: "person", pipeline: { repository: { owner, name } } });
   expect(await callerFor("acme", "site")).toMatchObject({ status: "allowed", codeRepositoryId: repository });
-  for (const [owner, name] of [["someone", "site"], ["acme", "another"]] as const) expect(await callerFor(owner, name)).toMatchObject({ status: "refused" });
+  for (const [owner, name] of [
+    ["someone", "site"],
+    ["acme", "another"],
+  ] as const)
+    expect(await callerFor(owner, name)).toMatchObject({ status: "refused" });
 });
 
 test("a server is deployed to only for a registered organization, by its own repository, and only the bound one manages its environment", async () => {
@@ -145,7 +187,13 @@ test("a new project counts only under the name asked for, and a key changes the 
 test("a person's deploy key manages no environment, and none is made once they stopped owning the organization", async () => {
   const { t, repository, membership, bindTo } = await setUp();
   await bindTo(repository);
-  const provision = () => t.action(api.provision.default, { sessionToken: "person", kind: "convex-deployment", instance: { name: "acme" }, pipeline: { repository: { owner: "acme", name: "site" } } });
+  const provision = () =>
+    t.action(api.provision.default, {
+      sessionToken: "person",
+      kind: "convex-deployment",
+      instance: { name: "acme" },
+      pipeline: { repository: { owner: "acme", name: "site" } },
+    });
   const keys = fakeConvex([PRODUCTION]);
   expect(await provision()).toMatchObject({ status: "ready", outputs: { deployKey: "deploy-key" } });
   expect(keys.map(({ allowedActions }) => allowedActions.filter((action) => action.startsWith("deployment:env:")))).toEqual([[]]);
@@ -157,7 +205,9 @@ test("a person's deploy key manages no environment, and none is made once they s
 test("a registration never adopts an organization a person created", async () => {
   const { t, owner } = await setUp();
   await t.run(({ db }) => db.insert("organizations", { name: "theirs", seeded: true, createdByAccountId: owner }));
-  await expect(t.mutation(internal.seed.organization, { organizationName: "theirs" })).rejects.toThrow("the organization theirs was created by a person, so no registration adopts it");
+  await expect(t.mutation(internal.seed.organization, { organizationName: "theirs" })).rejects.toThrow(
+    "the organization theirs was created by a person, so no registration adopts it",
+  );
 });
 
 test("an organization's later npm token replaces the first, and one sealed under another key version stays closed", async () => {

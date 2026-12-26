@@ -33,28 +33,35 @@ const LOOKS_LIKE_IP = /^[0-9a-f:.]+$/i;
 
 const round = (degrees: number) => Math.round(degrees * 10) / 10;
 const named = (maybeText: Option.Option<string>) =>
-  pipe(maybeText, Option.map(Str.trim), Option.filter(Str.isNonEmpty), Option.map((text) => text.slice(0, 80)));
+  pipe(
+    maybeText,
+    Option.map(Str.trim),
+    Option.filter(Str.isNonEmpty),
+    Option.map((text) => text.slice(0, 80)),
+  );
 
 /** Where the address is; none for one no lookup can place, and when the lookup failed or was slow. */
 export async function placeOfAddress(ipAddress: string): Promise<Option.Option<CoarseLocation>> {
   if (!LOOKS_LIKE_IP.test(ipAddress) || NOT_PUBLIC.test(ipAddress)) return Option.none();
-  return await Effect.runPromise(pipe(
-    Effect.gen(function* () {
-      const client = HttpClient.filterStatusOk(yield* HttpClient.HttpClient);
-      const response = yield* client.execute(HttpClientRequest.get(`${lookupOrigin()}/${encodeURIComponent(ipAddress)}`));
-      return yield* HttpClientResponse.schemaBodyJson(Answer)(response);
-    }),
-    Effect.map((answer): CoarseLocation => ({
-      ...optionalField("city", named(answer.city)),
-      ...optionalField("region", named(answer.region)),
-      // Two letters (`CA`).
-      ...optionalField("countryCode", named(Option.flatMap(answer.country, ({ short_name }) => short_name))),
-      latitude: round(answer.latitude),
-      longitude: round(answer.longitude),
-    })),
-    Effect.timeout(LOOKUP_TIMEOUT),
-    Effect.provide(FetchHttpClient.layer),
-    // Opening a request never fails for its place: it is shown without one, as the comment above says.
-    Effect.option,
-  ));
+  return await Effect.runPromise(
+    pipe(
+      Effect.gen(function* () {
+        const client = HttpClient.filterStatusOk(yield* HttpClient.HttpClient);
+        const response = yield* client.execute(HttpClientRequest.get(`${lookupOrigin()}/${encodeURIComponent(ipAddress)}`));
+        return yield* HttpClientResponse.schemaBodyJson(Answer)(response);
+      }),
+      Effect.map((answer): CoarseLocation => ({
+        ...optionalField("city", named(answer.city)),
+        ...optionalField("region", named(answer.region)),
+        // Two letters (`CA`).
+        ...optionalField("countryCode", named(Option.flatMap(answer.country, ({ short_name }) => short_name))),
+        latitude: round(answer.latitude),
+        longitude: round(answer.longitude),
+      })),
+      Effect.timeout(LOOKUP_TIMEOUT),
+      Effect.provide(FetchHttpClient.layer),
+      // Opening a request never fails for its place: it is shown without one, as the comment above says.
+      Effect.option,
+    ),
+  );
 }

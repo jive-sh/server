@@ -7,7 +7,15 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type ActionCtx, type DatabaseReader } from "./_generated/server";
 import { managedServerOf } from "./model/convexServers";
 import { managedOAuthTarget, OAUTH_REQUEST_MS, oauthAuthorization } from "./model/connectorOAuth";
-import { connectorInputs, expired, signInRefusal, type SignInRefusal, type SignInResult, unavailable, validConnectorInputs } from "./model/connectorSignInContract";
+import {
+  connectorInputs,
+  expired,
+  signInRefusal,
+  type SignInRefusal,
+  type SignInResult,
+  unavailable,
+  validConnectorInputs,
+} from "./model/connectorSignInContract";
 import { installedDriver, showDevice, type ConnectorDriver, type OAuthDriver } from "./model/connectorSignInDrivers";
 import { optionalField } from "./model/optionalField";
 import { isOwnerOf, organizationNamed } from "./model/organizationMembership";
@@ -18,7 +26,8 @@ import { mintSecret, sha256Hex } from "./model/tokens";
 export const connectorSignInIdentityArgs = { sessionToken: v.string(), organizationName: v.string(), system: v.string() };
 const refused = (reason: string) => ({ status: "refused", reason }) as const;
 const completed = (mount: string, connection: string): SignInResult => ({
-  status: "completed", step: { kind: "done", connectionId: mount + ":" + connection },
+  status: "completed",
+  step: { kind: "done", connectionId: mount + ":" + connection },
 });
 const verifierBinding = (requestId: string) => "connector-oauth:" + requestId;
 const authorizationBinding = (requestId: string) => "connector-oauth-url:" + requestId;
@@ -64,8 +73,13 @@ type ClaimedRequest = Pick<StoredRequest, "requestId" | "system" | "organization
 const accessArgs = { ...connectorSignInIdentityArgs, sharedGitHub: v.boolean(), requiresManagedTarget: v.optional(v.boolean()) };
 const oauthIntent = { owner: v.id("accounts"), session: v.id("sessions"), organization: v.id("organizations"), system: v.string() };
 const storeOAuthArgs = {
-  ...oauthIntent, requestId: v.string(), stateHash: v.string(), expiresAt: v.number(),
-  authorization: sealedText, redirectUri: v.string(), inputs: connectorInputs,
+  ...oauthIntent,
+  requestId: v.string(),
+  stateHash: v.string(),
+  expiresAt: v.number(),
+  authorization: sealedText,
+  redirectUri: v.string(),
+  inputs: connectorInputs,
   managedTarget: v.optional(managedOAuthTarget),
   verifier: sealedText,
 };
@@ -77,8 +91,12 @@ const askStoreOAuth = makeFunctionReference<"mutation", ObjectType<typeof storeO
 const askReadOAuth = makeFunctionReference<"query", ObjectType<typeof readOAuthArgs>, OAuthAnswer>("connectorSignIns:readOAuth");
 const askClaimOAuth = makeFunctionReference<"mutation", ObjectType<typeof claimOAuthArgs>, ClaimedRequest>("connectorSignIns:claimOAuth");
 
-const oauthPresentation = ({ requestId, authorization, expiresAt }: Pick<StoredRequest, "requestId" | "authorization" | "expiresAt">): OAuthWaiting =>
-  ({ status: "waiting", requestId, authorization, expiresAt });
+const oauthPresentation = ({ requestId, authorization, expiresAt }: Pick<StoredRequest, "requestId" | "authorization" | "expiresAt">): OAuthWaiting => ({
+  status: "waiting",
+  requestId,
+  authorization,
+  expiresAt,
+});
 
 const showOAuth = async ({ requestId, authorization, expiresAt }: OAuthWaiting): Promise<SignInResult> =>
   Option.match(await openFor(authorizationBinding(requestId), authorization), {
@@ -87,9 +105,12 @@ const showOAuth = async ({ requestId, authorization, expiresAt }: OAuthWaiting):
   });
 
 /** Whether the session that started a request is still its owner's and live, and they still own the organization. */
-async function mayStillConnect(db: DatabaseReader, row: { readonly session: Id<"sessions">; readonly owner: Id<"accounts">; readonly organization: Id<"organizations"> }): Promise<boolean> {
+async function mayStillConnect(
+  db: DatabaseReader,
+  row: { readonly session: Id<"sessions">; readonly owner: Id<"accounts">; readonly organization: Id<"organizations"> },
+): Promise<boolean> {
   const maybeSession = Option.fromNullOr(await db.get(row.session));
-  return Option.exists(maybeSession, (session) => session.accountId === row.owner && isLive(session)) && await isOwnerOf(db, row.organization, row.owner);
+  return Option.exists(maybeSession, (session) => session.accountId === row.owner && isLive(session)) && (await isOwnerOf(db, row.organization, row.owner));
 }
 
 export const access = internalQuery({
@@ -102,7 +123,7 @@ export const access = internalQuery({
     const maybeOrganization = await organizationNamed(ctx.db, organizationName);
     if (Option.isNone(maybeOrganization)) return unavailable;
     const organization = maybeOrganization.value;
-    if (!await isOwnerOf(ctx.db, organization._id, owner)) return unavailable;
+    if (!(await isOwnerOf(ctx.db, organization._id, owner))) return unavailable;
     if (system === "npm") {
       const { hasToken } = await ctx.runQuery(components.accountKeys.npmConnection.status, { organizationId: organization._id });
       if (hasToken) return refused("This organization already has an npm connection.");
@@ -112,9 +133,17 @@ export const access = internalQuery({
     if (requiresManagedTarget && Option.isNone(maybeServer)) return unavailable;
     const uses = sharedGitHub ? (await githubUsesOfAccount(ctx.db, owner)).uses : [{ organization: organization._id, reach: ["*"] }];
     if (!uses.some((use) => use.organization === organization._id)) return unavailable;
-    return { status: "allowed", owner, organization: organization._id, session: session._id,
+    return {
+      status: "allowed",
+      owner,
+      organization: organization._id,
+      session: session._id,
       uses: uses.map(({ organization, reach }) => ({ organization, reach: [...reach] })),
-      ...optionalField("managedTarget", Option.map(maybeServer, ({ url }) => ({ name: organization.name, url }))) };
+      ...optionalField(
+        "managedTarget",
+        Option.map(maybeServer, ({ url }) => ({ name: organization.name, url })),
+      ),
+    };
   },
 });
 
@@ -131,12 +160,15 @@ const accessFor = (ctx: ActionCtx, identity: SignInIdentity, driver: ConnectorDr
 const requestedOf = ({ requested }: ConnectorDriver) => requested.map(({ provider, resourceType }) => ({ provider, resourceType }));
 
 /** Stores a request for the provider's consent page, and shows its address. */
-async function startOAuth(ctx: ActionCtx, input: {
-  readonly driver: OAuthDriver;
-  readonly auth: AllowedAccess;
-  readonly system: string;
-  readonly inputs: Record<string, string>;
-}): Promise<SignInResult> {
+async function startOAuth(
+  ctx: ActionCtx,
+  input: {
+    readonly driver: OAuthDriver;
+    readonly auth: AllowedAccess;
+    readonly system: string;
+    readonly inputs: Record<string, string>;
+  },
+): Promise<SignInResult> {
   const { driver, auth, system, inputs } = input;
   const maybeSite = Option.fromUndefinedOr(process.env["CONVEX_SITE_URL"]);
   if (Option.isNone(maybeSite)) return unavailable;
@@ -145,15 +177,25 @@ async function startOAuth(ctx: ActionCtx, input: {
   const verifier = mintSecret("");
   const maybeVerifier = await sealFor(verifierBinding(requestId), verifier);
   if (Option.isNone(maybeVerifier)) return unavailable;
-  const endpoint = await oauthAuthorization({ driver, siteUrl: maybeSite.value, state, verifier })
-    .then((addresses) => ({ status: "ready" as const, ...addresses }), () => unavailable);
+  const endpoint = await oauthAuthorization({ driver, siteUrl: maybeSite.value, state, verifier }).then(
+    (addresses) => ({ status: "ready" as const, ...addresses }),
+    () => unavailable,
+  );
   if (endpoint.status === "refused") return endpoint;
   const maybeAuthorization = await sealFor(authorizationBinding(requestId), endpoint.authorizationUrl);
   if (Option.isNone(maybeAuthorization)) return unavailable;
   const issued = await ctx.runMutation(askStoreOAuth, {
-    owner: auth.owner, session: auth.session, organization: auth.organization, system, inputs, requestId,
-    stateHash: await sha256Hex(state), expiresAt: Date.now() + OAUTH_REQUEST_MS,
-    authorization: maybeAuthorization.value, redirectUri: endpoint.redirectUri, verifier: maybeVerifier.value,
+    owner: auth.owner,
+    session: auth.session,
+    organization: auth.organization,
+    system,
+    inputs,
+    requestId,
+    stateHash: await sha256Hex(state),
+    expiresAt: Date.now() + OAUTH_REQUEST_MS,
+    authorization: maybeAuthorization.value,
+    redirectUri: endpoint.redirectUri,
+    verifier: maybeVerifier.value,
     ...optionalField("managedTarget", Option.fromUndefinedOr(auth.managedTarget)),
   });
   return issued.status === "waiting" ? showOAuth(issued) : issued;
@@ -167,7 +209,9 @@ export async function startSignIn(ctx: ActionCtx, { inputs, ...identity }: SignI
   if (auth.status === "refused") return auth;
   if (!validConnectorInputs(driver.declaration, inputs)) return refused("Enter the requested connector inputs.");
   if (driver.kind === "oauth-pkce") return await startOAuth(ctx, { driver, auth, system: identity.system, inputs });
-  const result = await ctx.runAction(driver.start, { owner: auth.owner, organization: auth.organization,
+  const result = await ctx.runAction(driver.start, {
+    owner: auth.owner,
+    organization: auth.organization,
     requested: requestedOf(driver),
     ...(Object.keys(inputs).length === 0 ? {} : { inputs }),
   });
@@ -182,36 +226,56 @@ export async function pollSignIn(ctx: ActionCtx, { requestId, ...identity }: Sig
   if (auth.status === "refused") return auth;
   if (driver.kind === "oauth-pkce") {
     const response = await ctx.runQuery(askReadOAuth, {
-      requestId, owner: auth.owner, session: auth.session, organization: auth.organization, system: identity.system,
+      requestId,
+      owner: auth.owner,
+      session: auth.session,
+      organization: auth.organization,
+      system: identity.system,
     });
     return response.status === "waiting" ? showOAuth(response) : response;
   }
   const result = await ctx.runAction(driver.poll, {
-    owner: auth.owner, requestId, organization: auth.organization, uses: auth.uses,
+    owner: auth.owner,
+    requestId,
+    organization: auth.organization,
+    uses: auth.uses,
   });
   switch (result.status) {
     case "pending": {
       const maybeInstructions = Option.fromNullOr(await ctx.runQuery(driver.present, { owner: auth.owner, organization: auth.organization, requestId }));
-      return Option.match(Option.filter(maybeInstructions, (instructions) => instructions.requestId === requestId), {
-        onNone: () => expired,
-        onSome: (instructions) => showDevice(instructions, result.pollAfterMs),
-      });
+      return Option.match(
+        Option.filter(maybeInstructions, (instructions) => instructions.requestId === requestId),
+        {
+          onNone: () => expired,
+          onSome: (instructions) => showDevice(instructions, result.pollAfterMs),
+        },
+      );
     }
     case "connected":
       return Option.match(Option.fromUndefinedOr(result.connectionId), { onNone: () => unavailable, onSome: (connectionId) => completed(mount, connectionId) });
-    case "expired": return expired;
-    case "denied": return refused(result.reason);
-    case "refused": return result;
+    case "expired":
+      return expired;
+    case "denied":
+      return refused(result.reason);
+    case "refused":
+      return result;
   }
 }
 
 export const storeOAuth = internalMutation({
   args: storeOAuthArgs,
   handler: async (ctx, { verifier, ...row }): Promise<OAuthAnswer> => {
-    if (!await mayStillConnect(ctx.db, row)) return unavailable;
-    const maybeExisting = Option.fromNullOr(await ctx.db.query("connectorOAuthRequests").withIndex("by_intent", (q) =>
-      q.eq("owner", row.owner).eq("organization", row.organization).eq("system", row.system)).unique());
-    const maybeOpen = Option.filter(maybeExisting, ({ expiresAt, state }) => expiresAt > Date.now() && (state.status === "waiting" || state.status === "exchanging"));
+    if (!(await mayStillConnect(ctx.db, row))) return unavailable;
+    const maybeExisting = Option.fromNullOr(
+      await ctx.db
+        .query("connectorOAuthRequests")
+        .withIndex("by_intent", (q) => q.eq("owner", row.owner).eq("organization", row.organization).eq("system", row.system))
+        .unique(),
+    );
+    const maybeOpen = Option.filter(
+      maybeExisting,
+      ({ expiresAt, state }) => expiresAt > Date.now() && (state.status === "waiting" || state.status === "exchanging"),
+    );
     if (Option.isSome(maybeOpen)) return maybeOpen.value.session === row.session ? oauthPresentation(maybeOpen.value) : unavailable;
     const request = { ...row, state: { status: "waiting" as const, verifier } };
     if (Option.isNone(maybeExisting)) await ctx.db.insert("connectorOAuthRequests", request);
@@ -224,7 +288,12 @@ export const readOAuth = internalQuery({
   args: readOAuthArgs,
   handler: async (ctx, args): Promise<OAuthAnswer> => {
     const maybeRow = Option.filter(
-      Option.fromNullOr(await ctx.db.query("connectorOAuthRequests").withIndex("by_request", (q) => q.eq("requestId", args.requestId)).unique()),
+      Option.fromNullOr(
+        await ctx.db
+          .query("connectorOAuthRequests")
+          .withIndex("by_request", (q) => q.eq("requestId", args.requestId))
+          .unique(),
+      ),
       (row) => row.owner === args.owner && row.session === args.session && row.organization === args.organization && row.system === args.system,
     );
     if (Option.isNone(maybeRow)) return unavailable;
@@ -247,17 +316,30 @@ export const claimOAuth = internalMutation({
   args: claimOAuthArgs,
   handler: async (ctx, { stateHash }) => {
     const maybeRow = Option.filter(
-      Option.fromNullOr(await ctx.db.query("connectorOAuthRequests").withIndex("by_state", (q) => q.eq("stateHash", stateHash)).unique()),
+      Option.fromNullOr(
+        await ctx.db
+          .query("connectorOAuthRequests")
+          .withIndex("by_state", (q) => q.eq("stateHash", stateHash))
+          .unique(),
+      ),
       ({ expiresAt }) => expiresAt > Date.now(),
     );
     if (Option.isNone(maybeRow)) return;
     const row = maybeRow.value;
-    if (row.state.status !== "waiting" || !await mayStillConnect(ctx.db, row)) return;
+    if (row.state.status !== "waiting" || !(await mayStillConnect(ctx.db, row))) return;
     const maybeTarget = Option.fromUndefinedOr(row.managedTarget);
-    if (Option.isSome(maybeTarget) && !await isStillTarget(ctx.db, row.organization, maybeTarget.value)) return;
+    if (Option.isSome(maybeTarget) && !(await isStillTarget(ctx.db, row.organization, maybeTarget.value))) return;
     await ctx.db.patch(row._id, { state: { status: "exchanging" } });
-    const claimed: ClaimedRequest = { id: row._id, requestId: row.requestId, system: row.system, organization: row.organization,
-      verifier: row.state.verifier, redirectUri: row.redirectUri, inputs: row.inputs, ...optionalField("managedTarget", maybeTarget) };
+    const claimed: ClaimedRequest = {
+      id: row._id,
+      requestId: row.requestId,
+      system: row.system,
+      organization: row.organization,
+      verifier: row.state.verifier,
+      redirectUri: row.redirectUri,
+      inputs: row.inputs,
+      ...optionalField("managedTarget", maybeTarget),
+    };
     return claimed;
   },
 });
@@ -282,15 +364,21 @@ async function exchangeCode(ctx: ActionCtx, request: ClaimedRequest, code: strin
   const { mount, driver } = maybeInstalled.value;
   if (driver.kind !== "oauth-pkce") return unavailable;
   const maybeTarget = Option.fromUndefinedOr(request.managedTarget);
-  const context = Option.match(maybeTarget, { onNone: () => ({}), onSome: ({ name, url }) => ({ serverName: name, serverUrl: url, ownProject: "jive-server" }) });
-  return await ctx.runAction(driver.connect, {
-    organization: request.organization, reach: Option.match(maybeTarget, { onNone: () => ["*"], onSome: ({ name }) => [name] }),
-    requested: requestedOf(driver),
-    blob: JSON.stringify({ code, verifier: maybeVerifier.value, redirectUri: request.redirectUri, inputs: request.inputs, ...context }),
-  }).then(
-    (answer) => (answer.status === "connected" ? { status: "completed" as const, connectionId: mount + ":" + answer.connection } : unavailable),
-    () => unavailable,
-  );
+  const context = Option.match(maybeTarget, {
+    onNone: () => ({}),
+    onSome: ({ name, url }) => ({ serverName: name, serverUrl: url, ownProject: "jive-server" }),
+  });
+  return await ctx
+    .runAction(driver.connect, {
+      organization: request.organization,
+      reach: Option.match(maybeTarget, { onNone: () => ["*"], onSome: ({ name }) => [name] }),
+      requested: requestedOf(driver),
+      blob: JSON.stringify({ code, verifier: maybeVerifier.value, redirectUri: request.redirectUri, inputs: request.inputs, ...context }),
+    })
+    .then(
+      (answer) => (answer.status === "connected" ? { status: "completed" as const, connectionId: mount + ":" + answer.connection } : unavailable),
+      () => unavailable,
+    );
 }
 
 export const receiveOAuth = internalAction({

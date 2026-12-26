@@ -11,8 +11,7 @@ const modules = {
 };
 
 const deploy = { sourceCommitSha: "fixture", environment: "latest" };
-const installed = RESOURCE_KINDS.flatMap(({ kind, implementations }) =>
-  implementations.map(({ packageName }) => ({ kind, implementation: packageName })));
+const installed = RESOURCE_KINDS.flatMap(({ kind, implementations }) => implementations.map(({ packageName }) => ({ kind, implementation: packageName })));
 
 async function fixture(rows: ReadonlyArray<{ kind: string; implementation: string }>) {
   const t = convexTest(schema, modules);

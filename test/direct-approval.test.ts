@@ -32,9 +32,14 @@ async function setUp() {
   /** Opens a request like one a program made, and answers how its link approves it. */
   const requestLike = async <Field extends keyof Row<"signInRequests">>(fields: Pick<Row<"signInRequests">, Field>) => {
     const requestId = await t.run(({ db }) => db.insert("signInRequests", { claimSecretHash: "claim", expiresAt: now + 60_000, approvalLinkHash, ...fields }));
-    const approve = () => t.mutation(internal.auth.openSession, {
-      accountId: ids.accountId, passkeyId: ids.passkeyId, tokenHash: crypto.randomUUID(), signInRequestId: requestId, approvalLinkSecret: LINK,
-    });
+    const approve = () =>
+      t.mutation(internal.auth.openSession, {
+        accountId: ids.accountId,
+        passkeyId: ids.passkeyId,
+        tokenHash: crypto.randomUUID(),
+        signInRequestId: requestId,
+        approvalLinkSecret: LINK,
+      });
     const stored = async () => (await t.run(({ db }) => db.query("signInRequests").collect())).filter(({ _id }) => _id === requestId);
     return { approve, stored };
   };
@@ -71,9 +76,17 @@ test("approving by the link uses it up", async () => {
 
 test("an approval from a place that couldn't be found clears the computer's old one", async () => {
   const { t, requestLike, accountId } = await setUp();
-  await t.run(({ db }) => db.insert("linkedDevices", {
-    accountId, kind: "computer", publicKey: "machine", trusted: true, firstSeenAt: 1, lastIpAddress: "203.0.113.7", lastLocation: { city: "Toronto", latitude: 43.7, longitude: -79.4 },
-  }));
+  await t.run(({ db }) =>
+    db.insert("linkedDevices", {
+      accountId,
+      kind: "computer",
+      publicKey: "machine",
+      trusted: true,
+      firstSeenAt: 1,
+      lastIpAddress: "203.0.113.7",
+      lastLocation: { city: "Toronto", latitude: 43.7, longitude: -79.4 },
+    }),
+  );
   const { approve } = await requestLike({ machine: { publicKey: "machine", osName: "Mac", keyStorage: "file" } });
   await approve();
   const computers = (await t.run(({ db }) => db.query("linkedDevices").collect())).filter(({ kind }) => kind === "computer");

@@ -18,7 +18,17 @@ import { REGISTRATIONS } from "./model/registrations";
  */
 export const afterDeploy = internalAction({
   args: { sourceCommitSha: v.string(), environment: v.string() },
-  returns: v.object({ accounts: v.number(), created: v.number(), repositories: v.number(), npmConnections: v.number(), convexServers: v.number(), ownersRecorded: v.number(), devices: v.object({ sessions: v.number(), machines: v.number(), approvalDevices: v.number() }), phoneCheckIns: phoneCheckInsSummary, memberships: v.object({ organizations: v.number(), withoutOwner: v.number(), registeredWithOwner: v.number() }) }),
+  returns: v.object({
+    accounts: v.number(),
+    created: v.number(),
+    repositories: v.number(),
+    npmConnections: v.number(),
+    convexServers: v.number(),
+    ownersRecorded: v.number(),
+    devices: v.object({ sessions: v.number(), machines: v.number(), approvalDevices: v.number() }),
+    phoneCheckIns: phoneCheckInsSummary,
+    memberships: v.object({ organizations: v.number(), withoutOwner: v.number(), registeredWithOwner: v.number() }),
+  }),
   handler: async (ctx, args) => {
     await ctx.runMutation(internal.organizations.initializeMemberships, {});
     const keys = await ctx.runAction(internal.ssh.afterDeploy, args);
@@ -56,7 +66,10 @@ export const afterDeploy = internalAction({
         if (Option.isNone(managedServerOf(Option.flatMapNullishOr(maybeExisting, (existing) => existing.convexServer)))) {
           throw new Error(`The registered organization ${registration.organizationName} needs its existing managed deployment recorded before deploying.`);
         }
-        await ctx.runMutation(internal.organizations.bindConvexServerToRegistered, { organizationId, githubRepositoryId: registration.convexServerRepositoryId });
+        await ctx.runMutation(internal.organizations.bindConvexServerToRegistered, {
+          organizationId,
+          githubRepositoryId: registration.convexServerRepositoryId,
+        });
       }
     }
     const memberships = await ctx.runQuery(internal.organizations.membershipCounts, {});

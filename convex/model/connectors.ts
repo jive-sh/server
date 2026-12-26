@@ -15,8 +15,7 @@ import type { PipelineSession } from "./pipelineSessions";
 /** What a connector answers for one job. */
 export type ConnectorCredentialResult =
   /** Each pipeline variable the credential is handed to the job as, with its value. Secret: never logged. */
-  | { readonly status: "issued"; readonly variables: Readonly<Record<string, string>> }
-  | { readonly status: "refused"; readonly reason: string };
+  { readonly status: "issued"; readonly variables: Readonly<Record<string, string>> } | { readonly status: "refused"; readonly reason: string };
 
 /** A job a connector issues to: its live pipeline session, whose organization is the one connected. */
 export interface ConnectorCredentialRequest {

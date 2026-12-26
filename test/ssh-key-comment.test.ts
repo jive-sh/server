@@ -32,7 +32,8 @@ test("publicKeyWithComment keeps the algorithm and key blob and replaces only th
     { name: "a username comment", line: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake old-handle@jive.sh" },
     { name: "no comment", line: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake" },
     { name: "a comment with spaces", line: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake two words" },
-  ]) expect({ name, rewritten: publicKeyWithComment(line) }).toEqual({ name, rewritten: Option.some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake jive.sh") });
+  ])
+    expect({ name, rewritten: publicKeyWithComment(line) }).toEqual({ name, rewritten: Option.some("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake jive.sh") });
   expect(publicKeyWithComment("not-a-key")).toEqual(Option.none());
 });
 

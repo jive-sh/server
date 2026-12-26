@@ -74,7 +74,12 @@ export const accountWithPasskey = internalMutation({
   args: { webAuthnUserId: v.string(), credentialId: v.string(), publicKey: v.string(), passkeyCreatedAt: v.number() },
   returns: v.object({ username: v.string(), created: v.boolean() }),
   handler: async (ctx, { webAuthnUserId, credentialId, publicKey, passkeyCreatedAt }) => {
-    const maybeExisting = Option.fromNullOr(await ctx.db.query("passkeys").withIndex("by_credential_id", (q) => q.eq("credentialId", credentialId)).unique());
+    const maybeExisting = Option.fromNullOr(
+      await ctx.db
+        .query("passkeys")
+        .withIndex("by_credential_id", (q) => q.eq("credentialId", credentialId))
+        .unique(),
+    );
     if (Option.isSome(maybeExisting)) {
       const maybeAccount = Option.fromNullOr(await ctx.db.get(maybeExisting.value.accountId));
       // The answer has no way to say the passkey's account is gone but an empty name.
@@ -105,11 +110,16 @@ export const resourceImplementation = internalMutation({
     if (Option.isNone(installedImplementation(resourceKind, implementation))) {
       throw new Error(`${implementation} is not an installed implementation of ${kind}`);
     }
-    const organization = Option.getOrThrowWith(await organizationNamed(ctx.db, organizationName), () => new Error(`no organization is named ${organizationName}`));
-    const maybeExisting = Option.fromNullOr(await ctx.db
-      .query("resourceImplementations")
-      .withIndex("by_organization_and_kind", (q) => q.eq("organizationId", organization._id).eq("kind", kind))
-      .unique());
+    const organization = Option.getOrThrowWith(
+      await organizationNamed(ctx.db, organizationName),
+      () => new Error(`no organization is named ${organizationName}`),
+    );
+    const maybeExisting = Option.fromNullOr(
+      await ctx.db
+        .query("resourceImplementations")
+        .withIndex("by_organization_and_kind", (q) => q.eq("organizationId", organization._id).eq("kind", kind))
+        .unique(),
+    );
     if (Option.isSome(maybeExisting)) await ctx.db.patch(maybeExisting.value._id, { implementation });
     else await ctx.db.insert("resourceImplementations", { organizationId: organization._id, kind, implementation });
   },

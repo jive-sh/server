@@ -31,7 +31,7 @@ export const measuredBilling = v.object({
   prices: v.object({ url: v.string(), readOn: v.string(), plan: v.string() }),
 });
 
-const costOf = ({ included, dollars, per }: ConvexPrice, amount: number): number => Math.max(0, amount - included) / per * dollars;
+const costOf = ({ included, dollars, per }: ConvexPrice, amount: number): number => (Math.max(0, amount - included) / per) * dollars;
 
 export function billingOf(input: { readonly usage: CurrentMonthUsage; readonly now: number }): Infer<typeof measuredBilling> {
   const now = new Date(input.now);

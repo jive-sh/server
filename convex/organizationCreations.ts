@@ -7,29 +7,48 @@ import { organizationNamed } from "./model/organizationMembership";
 import { organizationsOwnedBy, signedInAccount } from "./model/organizationOwner";
 import { managedCreationOf, refusalOfManagedCreation, reservationOf } from "./model/billing";
 import { notSignedIn } from "./model/sessions";
-import { jiveTeam, jiveTeamApi, JIVE_SERVER_PROJECT, managedServerOf, publicConvexServer, publicConvexServerOf, type ManagedConvexServer } from "./model/convexServers";
-import { createProject, createProductionDeployment, productionDeploymentOf, projectWithSlug, teamOfToken, type ConvexProject, type ManagementApi } from "./model/convexManagementApi";
+import {
+  jiveTeam,
+  jiveTeamApi,
+  JIVE_SERVER_PROJECT,
+  managedServerOf,
+  publicConvexServer,
+  publicConvexServerOf,
+  type ManagedConvexServer,
+} from "./model/convexServers";
+import {
+  createProject,
+  createProductionDeployment,
+  productionDeploymentOf,
+  projectWithSlug,
+  teamOfToken,
+  type ConvexProject,
+  type ManagementApi,
+} from "./model/convexManagementApi";
 import { optionalField } from "./model/optionalField";
 
 const projectRecord = v.object({ id: v.number(), slug: v.string(), team: v.number() });
 const PRODUCTION_REFERENCE = "production";
 
 const pendingReservation = v.object({
-  status: v.literal("pending"), id: v.id("organizationCreations"), accountId: v.id("accounts"), project: v.optional(projectRecord), projectRequested: v.boolean(),
+  status: v.literal("pending"),
+  id: v.id("organizationCreations"),
+  accountId: v.id("accounts"),
+  project: v.optional(projectRecord),
+  projectRequested: v.boolean(),
 });
 
 /**
  * Whether the organization's server still waits for the template it is created with: none was queued for this creation, no
  * repository deploys to it, and it is the server of the project this creation recorded.
  */
-export function awaitsTemplate(input: {
-  readonly reservation: Doc<"organizationCreations">;
-  readonly server: ManagedConvexServer;
-}): boolean {
+export function awaitsTemplate(input: { readonly reservation: Doc<"organizationCreations">; readonly server: ManagedConvexServer }): boolean {
   const { reservation, server } = input;
-  return !Option.contains(Option.fromUndefinedOr(reservation.bootstrapQueued), true)
-    && Option.isNone(Option.fromUndefinedOr(server.codeRepositoryId))
-    && Option.exists(Option.fromUndefinedOr(reservation.project), ({ slug, team }) => slug === reservation.name && team === server.team);
+  return (
+    !Option.contains(Option.fromUndefinedOr(reservation.bootstrapQueued), true) &&
+    Option.isNone(Option.fromUndefinedOr(server.codeRepositoryId)) &&
+    Option.exists(Option.fromUndefinedOr(reservation.project), ({ slug, team }) => slug === reservation.name && team === server.team)
+  );
 }
 
 /** Reserve the name for this account before any action can claim an external write. */
@@ -46,9 +65,11 @@ export const reserve = internalMutation({
     if (Option.isSome(maybeOrganization)) {
       const organization = maybeOrganization.value;
       const owned = await organizationsOwnedBy(ctx.db, account._id);
-      const isOwnCreation = Option.contains(Option.fromUndefinedOr(organization.createdByAccountId), account._id) && owned.some(({ _id }) => _id === organization._id);
+      const isOwnCreation =
+        Option.contains(Option.fromUndefinedOr(organization.createdByAccountId), account._id) && owned.some(({ _id }) => _id === organization._id);
       const maybeServer = managedServerOf(Option.fromUndefinedOr(organization.convexServer));
-      if (Option.isNone(maybeReservation) || !isOwnCreation || Option.isNone(maybeServer)) throw new ConvexError(`An organization named ${name} already exists.`);
+      if (Option.isNone(maybeReservation) || !isOwnCreation || Option.isNone(maybeServer))
+        throw new ConvexError(`An organization named ${name} already exists.`);
       const [reservation, server] = [maybeReservation.value, maybeServer.value];
       if (Option.isNone(Option.fromUndefinedOr(organization.templateBootstrap)) && awaitsTemplate({ reservation, server })) {
         await ctx.db.patch(organization._id, { templateBootstrap: { status: "queued", url: server.url } });
@@ -64,7 +85,10 @@ export const reserve = internalMutation({
       status: "pending" as const,
       id,
       accountId: account._id,
-      ...optionalField("project", Option.flatMapNullishOr(maybeReservation, (reservation) => reservation.project)),
+      ...optionalField(
+        "project",
+        Option.flatMapNullishOr(maybeReservation, (reservation) => reservation.project),
+      ),
       projectRequested: Option.exists(maybeReservation, ({ projectRequested }) => projectRequested),
     };
   },
@@ -128,7 +152,7 @@ async function projectFor(ctx: ActionCtx, api: ManagementApi, { sessionToken, na
   }
   if (reserved.projectRequested) throw new ConvexError("Organization project allocation is in progress or its response is unknown.");
   if (Option.isSome(await find())) throw new ConvexError(`Jive's Convex team already has a project "${name}"; choose another name.`);
-  if (!await ctx.runMutation(internal.organizationCreations.claim, { id: reserved.id, sessionToken, step: "project" })) {
+  if (!(await ctx.runMutation(internal.organizationCreations.claim, { id: reserved.id, sessionToken, step: "project" }))) {
     throw new ConvexError("Organization project allocation is already in progress.");
   }
   const project = await createProject(api, { team, slug: name });
@@ -140,7 +164,7 @@ async function projectFor(ctx: ActionCtx, api: ManagementApi, { sessionToken, na
 async function deploymentFor(ctx: ActionCtx, api: ManagementApi, { sessionToken, reserved, project }: Creation & { readonly project: ConvexProject }) {
   const maybeExisting = await productionDeploymentOf(api, { project, maybeUrl: Option.none(), maybeReference: Option.some(PRODUCTION_REFERENCE) });
   if (Option.isSome(maybeExisting)) return maybeExisting.value;
-  if (!await ctx.runMutation(internal.organizationCreations.claim, { id: reserved.id, sessionToken, step: "deployment" })) {
+  if (!(await ctx.runMutation(internal.organizationCreations.claim, { id: reserved.id, sessionToken, step: "deployment" }))) {
     throw new ConvexError("The reserved project's deployment is in progress or its response is unknown.");
   }
   return await createProductionDeployment(api, { project, region: "aws-us-east-1", reference: PRODUCTION_REFERENCE });
@@ -155,7 +179,7 @@ export const managed = internalAction({
     if (reserved.status === "ready") return reserved.server;
     const api = jiveTeamApi();
     const team = jiveTeam();
-    if (await teamOfToken(api) !== team || name === JIVE_SERVER_PROJECT) throw new ConvexError("This is not an organization deployment target.");
+    if ((await teamOfToken(api)) !== team || name === JIVE_SERVER_PROJECT) throw new ConvexError("This is not an organization deployment target.");
     const creation = { sessionToken, name, team, reserved };
     const project = await projectFor(ctx, api, creation);
     const deployment = await deploymentFor(ctx, api, { ...creation, project });
@@ -163,7 +187,13 @@ export const managed = internalAction({
     const final = await ctx.runMutation(internal.organizationCreations.reserve, { sessionToken, name });
     if (final.status === "ready") return final.server;
     const server = { hosting: "managed" as const, url: deployment.deploymentUrl, team };
-    await ctx.runMutation(internal.organizations.insert, { name, convexServer: server, createdByAccountId: reserved.accountId, sessionToken, bootstrapTemplate: true });
+    await ctx.runMutation(internal.organizations.insert, {
+      name,
+      convexServer: server,
+      createdByAccountId: reserved.accountId,
+      sessionToken,
+      bootstrapTemplate: true,
+    });
     return publicConvexServerOf(server);
   },
 });

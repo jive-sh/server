@@ -14,13 +14,15 @@ import { CeremonyFailed, type RelyingParty } from "./webAuthn";
 const ANDROID_ORIGIN_PREFIX = "android:apk-key-hash:";
 const GET_LOGIN_CREDS = "delegate_permission/common.get_login_creds";
 
-const AssetLinks = Schema.Array(Schema.Struct({
-  relation: Schema.Array(Schema.String),
-  target: Schema.Struct({
-    namespace: Schema.String,
-    sha256_cert_fingerprints: Schema.OptionFromOptionalKey(Schema.Array(Schema.String)),
+const AssetLinks = Schema.Array(
+  Schema.Struct({
+    relation: Schema.Array(Schema.String),
+    target: Schema.Struct({
+      namespace: Schema.String,
+      sha256_cert_fingerprints: Schema.OptionFromOptionalKey(Schema.Array(Schema.String)),
+    }),
   }),
-}));
+);
 
 const WithClientData = Schema.Struct({ response: Schema.Struct({ clientDataJSON: Schema.String }) });
 const ClientData = Schema.fromJsonString(Schema.Struct({ origin: Schema.String }));
@@ -28,7 +30,10 @@ const ClientData = Schema.fromJsonString(Schema.Struct({ origin: Schema.String }
 /** `AA:BB:…` (hex) becomes the base64url, unpadded, that follows `android:apk-key-hash:`. */
 export function androidOriginOfFingerprint(fingerprint: string): string {
   const bytes = Uint8Array.from(fingerprint.split(":").map((pair) => Number.parseInt(pair, 16)));
-  return `${ANDROID_ORIGIN_PREFIX}${btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")}`;
+  return `${ANDROID_ORIGIN_PREFIX}${btoa(String.fromCharCode(...bytes))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replaceAll("=", "")}`;
 }
 
 /**
@@ -53,10 +58,12 @@ function androidOrigins(relyingParty: RelyingParty): Effect.Effect<ReadonlyArray
       const response = yield* client.get(url);
       return yield* HttpClientResponse.schemaBodyJson(AssetLinks)(response);
     }),
-    Effect.map((statements) => statements
-      .filter((statement) => statement.target.namespace === "android_app" && statement.relation.includes(GET_LOGIN_CREDS))
-      .flatMap((statement) => Option.toArray(statement.target.sha256_cert_fingerprints).flat())
-      .map(androidOriginOfFingerprint)),
+    Effect.map((statements) =>
+      statements
+        .filter((statement) => statement.target.namespace === "android_app" && statement.relation.includes(GET_LOGIN_CREDS))
+        .flatMap((statement) => Option.toArray(statement.target.sha256_cert_fingerprints).flat())
+        .map(androidOriginOfFingerprint),
+    ),
     Effect.mapError(() => new CeremonyFailed({ message: `The passkey came from an Android app, and ${url} could not be read to check it.` })),
     Effect.provide(FetchHttpClient.layer),
   );
@@ -66,7 +73,10 @@ function androidOrigins(relyingParty: RelyingParty): Effect.Effect<ReadonlyArray
  * The origins a ceremony's response may carry: the website's, plus, only when the response claims an Android app
  * origin, the apps the website's asset links allow (so a browser ceremony fetches nothing).
  */
-export function allowedOrigins(input: { readonly relyingParty: RelyingParty; readonly response: unknown }): Effect.Effect<ReadonlyArray<string>, CeremonyFailed> {
+export function allowedOrigins(input: {
+  readonly relyingParty: RelyingParty;
+  readonly response: unknown;
+}): Effect.Effect<ReadonlyArray<string>, CeremonyFailed> {
   if (!claimsAndroidOrigin(input.response)) return Effect.succeed([input.relyingParty.origin]);
   return Effect.map(androidOrigins(input.relyingParty), (apps) => [input.relyingParty.origin, ...apps]);
 }

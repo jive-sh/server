@@ -20,20 +20,34 @@ const app = defineApp({
     WORKER_REPORT_URL: v.optional(v.string()),
   },
 });
-app.use(npmConnector, { name: "packageRegistryNpm", env: {
-  NPM_REGISTRY_URL: app.env.NPM_REGISTRY_URL, CONNECTION_KEY: app.env.CONNECTION_KEY, REQUIRE_ACCOUNT_ACTIVATION: "true",
-} });
+app.use(npmConnector, {
+  name: "packageRegistryNpm",
+  env: {
+    NPM_REGISTRY_URL: app.env.NPM_REGISTRY_URL,
+    CONNECTION_KEY: app.env.CONNECTION_KEY,
+    REQUIRE_ACCOUNT_ACTIVATION: "true",
+  },
+});
 app.use(gitHostGithub, { name: "gitHostGithub", env: { CONNECTION_KEY: app.env.CONNECTION_KEY, REQUIRE_ACCOUNT_ACTIVATION: "true" } });
-app.use(taskBoardJira, { name: "taskBoardJira", env: {
-  CONNECTION_KEY: app.env.CONNECTION_KEY, REQUIRE_ACCOUNT_ACTIVATION: "true",
-  JIRA_OAUTH_CLIENT_ID: app.env.JIRA_OAUTH_CLIENT_ID, JIRA_OAUTH_CLIENT_SECRET: app.env.JIRA_OAUTH_CLIENT_SECRET,
-  JIRA_OAUTH_REDIRECT_URI: app.env.JIRA_OAUTH_REDIRECT_URI,
-} });
+app.use(taskBoardJira, {
+  name: "taskBoardJira",
+  env: {
+    CONNECTION_KEY: app.env.CONNECTION_KEY,
+    REQUIRE_ACCOUNT_ACTIVATION: "true",
+    JIRA_OAUTH_CLIENT_ID: app.env.JIRA_OAUTH_CLIENT_ID,
+    JIRA_OAUTH_CLIENT_SECRET: app.env.JIRA_OAUTH_CLIENT_SECRET,
+    JIRA_OAUTH_REDIRECT_URI: app.env.JIRA_OAUTH_REDIRECT_URI,
+  },
+});
 app.use(backendHostConvex, { name: "backendHostConvex", env: { CONNECTION_KEY: app.env.CONNECTION_KEY } });
 app.use(domainHostCloudflare, { name: "domainHostCloudflare", env: { CONNECTION_KEY: app.env.CONNECTION_KEY } });
-app.use(computeDigitalOcean, { name: "computeDigitalOcean", env: {
-  CONNECTION_KEY: app.env.CONNECTION_KEY, WORKER_REPORT_URL: app.env.WORKER_REPORT_URL,
-} });
+app.use(computeDigitalOcean, {
+  name: "computeDigitalOcean",
+  env: {
+    CONNECTION_KEY: app.env.CONNECTION_KEY,
+    WORKER_REPORT_URL: app.env.WORKER_REPORT_URL,
+  },
+});
 app.use(accountKeys, { env: { CONNECTION_KEY: app.env.CONNECTION_KEY } });
 
 export default app;

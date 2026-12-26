@@ -40,15 +40,19 @@ const CheckInBody = Schema.Struct({
   kind: Schema.Literals(["phone", "browser"]),
   osName: Schema.String,
   expoPushToken: Schema.optionalKey(Schema.String),
-  running: Schema.optionalKey(Schema.Struct({
-    release: Schema.String,
-    app: Schema.optionalKey(Schema.Struct({
-      runtime: Schema.String,
-      channel: Schema.optionalKey(Schema.String),
-      update: Schema.optionalKey(Schema.Struct({ id: Schema.String, publishedAt: Schema.Number })),
-      updateCheck: Schema.optionalKey(Schema.String),
-    })),
-  })),
+  running: Schema.optionalKey(
+    Schema.Struct({
+      release: Schema.String,
+      app: Schema.optionalKey(
+        Schema.Struct({
+          runtime: Schema.String,
+          channel: Schema.optionalKey(Schema.String),
+          update: Schema.optionalKey(Schema.Struct({ id: Schema.String, publishedAt: Schema.Number })),
+          updateCheck: Schema.optionalKey(Schema.String),
+        }),
+      ),
+    }),
+  ),
 });
 const decodeCheckIn = Schema.decodeUnknownOption(Schema.fromJsonString(CheckInBody));
 
@@ -69,7 +73,8 @@ const websiteHeaders = async (): Promise<Record<string, string>> => ({
 });
 
 /** A status alone, with no body: a 204 may not carry one, not even an empty text. */
-const emptyResponse = (status: number, headers: Record<string, string> = {}): Response => HttpServerResponse.toWeb(HttpServerResponse.empty({ status, headers }));
+const emptyResponse = (status: number, headers: Record<string, string> = {}): Response =>
+  HttpServerResponse.toWeb(HttpServerResponse.empty({ status, headers }));
 
 /**
  * `POST /connectors/compute/digitalocean/worker-report`: where each DigitalOcean worker's droplet posts its result
@@ -129,8 +134,12 @@ http.route({
   method: "GET",
   handler: httpAction(async (ctx, request) => {
     const maybeCallback = oauthCallbackOf(new URL(request.url));
-    const connected = Option.isSome(maybeCallback)
-      && await ctx.runAction(internal.connectorSignIns.receiveOAuth, { state: maybeCallback.value.state, ...optionalField("code", maybeCallback.value.maybeCode) });
+    const connected =
+      Option.isSome(maybeCallback) &&
+      (await ctx.runAction(internal.connectorSignIns.receiveOAuth, {
+        state: maybeCallback.value.state,
+        ...optionalField("code", maybeCallback.value.maybeCode),
+      }));
     const message = connected ? "Connection complete. Return to Jive." : "Connection could not be completed. Return to Jive.";
     return new Response(message, {
       status: connected ? 200 : 400,
@@ -176,8 +185,12 @@ http.route({
   handler: httpAction(async (ctx, request) => {
     const headers = await websiteHeaders();
     const maybeBody = decodeCheckIn(await request.text());
-    if (Option.isNone(maybeBody)) return Response.json({ status: "refused", reason: "that is not a check-in of this server's shape" }, { status: 400, headers });
-    const outcome = await ctx.runAction(internal.linkedDevices.checkInWithSecret, { ...maybeBody.value, ...optionalField("ipAddress", addressOfClient(request.headers)) });
+    if (Option.isNone(maybeBody))
+      return Response.json({ status: "refused", reason: "that is not a check-in of this server's shape" }, { status: 400, headers });
+    const outcome = await ctx.runAction(internal.linkedDevices.checkInWithSecret, {
+      ...maybeBody.value,
+      ...optionalField("ipAddress", addressOfClient(request.headers)),
+    });
     return Response.json(outcome, { status: outcome.status === "recorded" ? 200 : 403, headers });
   }),
 });
@@ -194,8 +207,12 @@ http.route({
   method: "POST",
   handler: httpAction(async (ctx, request) => {
     const maybeBody = decodeComputerCheckIn(await request.text());
-    if (Option.isNone(maybeBody)) return Response.json({ status: "refused", reason: "that is not a check-in of this server's shape; upgrade jive" }, { status: 400 });
-    const outcome = await ctx.runAction(internal.linkedDevices.checkInWithKey, { ...maybeBody.value, ...optionalField("ipAddress", addressOfClient(request.headers)) });
+    if (Option.isNone(maybeBody))
+      return Response.json({ status: "refused", reason: "that is not a check-in of this server's shape; upgrade jive" }, { status: 400 });
+    const outcome = await ctx.runAction(internal.linkedDevices.checkInWithKey, {
+      ...maybeBody.value,
+      ...optionalField("ipAddress", addressOfClient(request.headers)),
+    });
     return Response.json(outcome, { status: outcome.status === "recorded" ? 200 : 403 });
   }),
 });
@@ -205,11 +222,15 @@ http.route({
   method: "POST",
   handler: httpAction(async (ctx, request) => {
     const maybeBody = decodeBody(await request.text());
-    if (Option.isNone(maybeBody)) return Response.json({ status: "refused", reason: "that is not a sign-in request of this server's shape; upgrade jive" }, { status: 400 });
+    if (Option.isNone(maybeBody))
+      return Response.json({ status: "refused", reason: "that is not a sign-in request of this server's shape; upgrade jive" }, { status: 400 });
     const body = maybeBody.value;
     const outcome = await ctx.runAction(internal.signInRequests.openForMachine, {
       ...Struct.omit(body, ["callers"]),
-      callers: body.callers.map((caller) => ({ programs: [], executableNames: Option.match(Option.fromUndefinedOr(caller.executableNames), { onNone: () => [], onSome: (names) => [...names] }) })),
+      callers: body.callers.map((caller) => ({
+        programs: [],
+        executableNames: Option.match(Option.fromUndefinedOr(caller.executableNames), { onNone: () => [], onSome: (names) => [...names] }),
+      })),
       ...optionalField("ipAddress", addressOfClient(request.headers)),
     });
     return Response.json(outcome, { status: outcome.status === "opened" ? 200 : 403 });

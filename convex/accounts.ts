@@ -23,18 +23,24 @@ const changingAccount = async (db: DatabaseWriter, sessionToken: string): Promis
  */
 export const me = query({
   args: { sessionToken: v.string() },
-  returns: v.union(v.null(), v.object({
-    username: v.string(),
-    createdAt: v.number(),
-    sessionExpiresAt: v.number(),
-    passkeys: v.array(v.object({ credentialId: v.string(), createdAt: v.number() })),
-  })),
+  returns: v.union(
+    v.null(),
+    v.object({
+      username: v.string(),
+      createdAt: v.number(),
+      sessionExpiresAt: v.number(),
+      passkeys: v.array(v.object({ credentialId: v.string(), createdAt: v.number() })),
+    }),
+  ),
   handler: async (ctx, { sessionToken }) => {
     const maybeSession = await liveSession(ctx.db, sessionToken);
     const maybeAccount = await accountOf(ctx.db, maybeSession);
     if (Option.isNone(maybeSession) || Option.isNone(maybeAccount)) return;
     const account = maybeAccount.value;
-    const passkeys = await ctx.db.query("passkeys").withIndex("by_account", (q) => q.eq("accountId", account._id)).collect();
+    const passkeys = await ctx.db
+      .query("passkeys")
+      .withIndex("by_account", (q) => q.eq("accountId", account._id))
+      .collect();
     return {
       username: usernameOf(account),
       createdAt: account.createdAt,
@@ -60,7 +66,9 @@ const gitIdentityValue = v.object({
 });
 
 /** Clients read a field the account hasn't set as null. */
-const encodeGitIdentity = Schema.encodeSync(Schema.Struct({ gitUsername: Schema.OptionFromNullOr(Schema.String), gitEmail: Schema.OptionFromNullOr(Schema.String) }));
+const encodeGitIdentity = Schema.encodeSync(
+  Schema.Struct({ gitUsername: Schema.OptionFromNullOr(Schema.String), gitEmail: Schema.OptionFromNullOr(Schema.String) }),
+);
 
 /** The Git commit identity of the account this session opens. A read leaves the session expiry alone. */
 export const gitIdentity = query({
@@ -73,7 +81,8 @@ export const gitIdentity = query({
 });
 
 const UNSAFE_GIT_IDENTITY = /[<>\p{Cc}\u2028\u2029]/u;
-const EMAIL_ADDRESS = /^[a-z0-9!#$%&'*+/=?^_{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_{|}~-]+)*@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+const EMAIL_ADDRESS =
+  /^[a-z0-9!#$%&'*+/=?^_{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_{|}~-]+)*@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 
 /** A typed field, trimmed and checked; none for a blank one, which clears it. */
 function checkedGitField(typed: string, label: string, maxLength: number): Option.Option<string> {
@@ -112,7 +121,9 @@ export const setGitIdentity = mutation({
       throw new ConvexError("Enter a valid Git email address.");
     }
     await ctx.db.replace(account._id, {
-      ...Struct.omit(account, ["gitUsername", "gitEmail"]), ...optionalField("gitUsername", maybeName), ...optionalField("gitEmail", maybeEmail),
+      ...Struct.omit(account, ["gitUsername", "gitEmail"]),
+      ...optionalField("gitUsername", maybeName),
+      ...optionalField("gitEmail", maybeEmail),
     });
     return encodeGitIdentity({ gitUsername: maybeName, gitEmail: maybeEmail });
   },
@@ -124,7 +135,10 @@ export const preferences = query({
   returns: accountPreferences,
   handler: async (ctx, { sessionToken }) => {
     const account = await readingAccount(ctx.db, sessionToken);
-    return pipe(Option.fromUndefinedOr(account.preferences), Option.getOrElse(() => ({})));
+    return pipe(
+      Option.fromUndefinedOr(account.preferences),
+      Option.getOrElse(() => ({})),
+    );
   },
 });
 
@@ -134,7 +148,10 @@ export const setPreferences = mutation({
   returns: accountPreferences,
   handler: async (ctx, { sessionToken, ...changes }) => {
     const account = await changingAccount(ctx.db, sessionToken);
-    const stored = pipe(Option.fromUndefinedOr(account.preferences), Option.getOrElse(() => ({})));
+    const stored = pipe(
+      Option.fromUndefinedOr(account.preferences),
+      Option.getOrElse(() => ({})),
+    );
     const preferences = { ...stored, ...changes };
     await ctx.db.patch(account._id, { preferences });
     return preferences;

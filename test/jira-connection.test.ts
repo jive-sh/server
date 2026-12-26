@@ -49,7 +49,10 @@ test("only the selected organization's owner can forward an extension authorizat
   const connect = (sessionToken: string, organizationName: string, proof = blob) =>
     t.action(api.connections.connectJira, { sessionToken, organizationName, blob: proof });
 
-  expect(jiraIdentity).toEqual({ system: "jira", name: "Jira", connectHosts: ["extension"],
+  expect(jiraIdentity).toEqual({
+    system: "jira",
+    name: "Jira",
+    connectHosts: ["extension"],
     connect: { inputs: [], steps: [{ kind: "oauth-pkce" }, { kind: "done" }] },
   });
   const types = await t.query(components.taskBoardJira.connection.types, {});
@@ -63,10 +66,15 @@ test("only the selected organization's owner can forward an extension authorizat
   expect(await connect(firstOf(tokens), "selected-org", JSON.stringify({ accessToken: "fake-token" }))).toMatchObject({ status: "refused" });
   expect(forwarded).toEqual([]);
   expect(await connect(firstOf(tokens), "selected-org")).toEqual({ status: "connected", account: "Jira account" });
-  expect(forwarded).toEqual([{
-    organization,
-    reach: ["*"],
-    blob,
-    requested: [{ provider: "task-board", resourceType: "board" }, { provider: "task-board", resourceType: "task" }],
-  }]);
+  expect(forwarded).toEqual([
+    {
+      organization,
+      reach: ["*"],
+      blob,
+      requested: [
+        { provider: "task-board", resourceType: "board" },
+        { provider: "task-board", resourceType: "task" },
+      ],
+    },
+  ]);
 });

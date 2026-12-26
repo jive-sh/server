@@ -22,10 +22,23 @@ export const usernameOf = (account: Doc<"accounts">): string => Option.getOrElse
 
 /** The account that has or had this name, lower case; none when nobody did. */
 async function holderOf(db: DatabaseReader, name: string): Promise<Option.Option<Doc<"accounts">>> {
-  const maybeGiven = Option.fromNullOr(await db.query("accounts").withIndex("by_username", (q) => q.eq("username", name)).first());
+  const maybeGiven = Option.fromNullOr(
+    await db
+      .query("accounts")
+      .withIndex("by_username", (q) => q.eq("username", name))
+      .first(),
+  );
   if (Option.isSome(maybeGiven)) return maybeGiven;
-  const maybeHeld = Option.fromNullOr(await db.query("usernames").withIndex("by_name", (q) => q.eq("name", name)).unique());
-  return await documentOf(db, Option.map(maybeHeld, ({ accountId }) => accountId));
+  const maybeHeld = Option.fromNullOr(
+    await db
+      .query("usernames")
+      .withIndex("by_name", (q) => q.eq("name", name))
+      .unique(),
+  );
+  return await documentOf(
+    db,
+    Option.map(maybeHeld, ({ accountId }) => accountId),
+  );
 }
 
 /** The account shown as exactly this name now, lower case; none for a name only held before. */
@@ -43,7 +56,10 @@ export async function setUsername(db: DatabaseWriter, input: { readonly account:
   const maybeHolder = await holderOf(db, name);
   if (Option.exists(maybeHolder, (holder) => holder._id !== account._id)) throw new ConvexError(TAKEN);
   if (Option.isNone(maybeHolder)) {
-    const names = await db.query("usernames").withIndex("by_account", (q) => q.eq("accountId", account._id)).collect();
+    const names = await db
+      .query("usernames")
+      .withIndex("by_account", (q) => q.eq("accountId", account._id))
+      .collect();
     if (names.length >= MOST_NAMES) throw new ConvexError(ENOUGH);
     await db.insert("usernames", { name, accountId: account._id });
   }

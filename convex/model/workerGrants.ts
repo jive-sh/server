@@ -7,8 +7,12 @@ import { isOwnerOf, organizationNamed } from "./organizationMembership";
 import { OPEN_SIGNATURE_WINDOW_MS, verifyMachineSignature } from "./machineKeys";
 import { liveSession } from "./sessions";
 
-export const workerRequestMessage = (input: { readonly organization: string; readonly purpose: "work" | "intake"; readonly signedAt: number; readonly sessionHash: string }) =>
-  ["jive-worker-token", input.organization, input.purpose, input.signedAt, input.sessionHash].join("\n");
+export const workerRequestMessage = (input: {
+  readonly organization: string;
+  readonly purpose: "work" | "intake";
+  readonly signedAt: number;
+  readonly sessionHash: string;
+}) => ["jive-worker-token", input.organization, input.purpose, input.signedAt, input.sessionHash].join("\n");
 
 export interface WorkerGrantAuthority {
   readonly organizationId: Id<"organizations">;
@@ -20,13 +24,16 @@ export interface WorkerGrantAuthority {
 }
 
 /** What the caller may be granted, resolved from current records before reaching the key component; none when it may be granted nothing. */
-export async function grantableWorkerAuthority(db: DatabaseReader, input: {
-  readonly organization: "jive-sh";
-  readonly purpose: "work" | "intake";
-  readonly sessionToken: string;
-  readonly signedAt: number;
-  readonly signature: string;
-}): Promise<Option.Option<WorkerGrantAuthority>> {
+export async function grantableWorkerAuthority(
+  db: DatabaseReader,
+  input: {
+    readonly organization: "jive-sh";
+    readonly purpose: "work" | "intake";
+    readonly sessionToken: string;
+    readonly signedAt: number;
+    readonly signature: string;
+  },
+): Promise<Option.Option<WorkerGrantAuthority>> {
   if (!Number.isSafeInteger(input.signedAt) || Math.abs(Date.now() - input.signedAt) > OPEN_SIGNATURE_WINDOW_MS) return Option.none();
   const maybeSession = await liveSession(db, input.sessionToken);
   if (Option.isNone(maybeSession)) return Option.none();
@@ -41,11 +48,15 @@ export async function grantableWorkerAuthority(db: DatabaseReader, input: {
   if (Option.isNone(maybeServer)) return Option.none();
   const deployment = maybeServer.value.url;
   if (!/^https:\/\/[a-z0-9-]+\.convex\.cloud$/.test(deployment)) return Option.none();
-  if (!await isOwnerOf(db, organization._id, session.accountId)) return Option.none();
+  if (!(await isOwnerOf(db, organization._id, session.accountId))) return Option.none();
   const message = workerRequestMessage({ ...input, sessionHash: session.tokenHash });
-  if (!await verifyMachineSignature({ publicKey: computer.publicKey, message, signature: input.signature })) return Option.none();
+  if (!(await verifyMachineSignature({ publicKey: computer.publicKey, message, signature: input.signature }))) return Option.none();
   return Option.some({
-    organizationId: organization._id, deployment, account: session.accountId, device: computer.id,
-    deviceName: computer.name, sessionExpiresAt: session.expiresAt,
+    organizationId: organization._id,
+    deployment,
+    account: session.accountId,
+    device: computer.id,
+    deviceName: computer.name,
+    sessionExpiresAt: session.expiresAt,
   });
 }

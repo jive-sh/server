@@ -28,7 +28,11 @@ export interface ConvexCloudDeployment {
 
 const Project = Schema.Struct({ id: Schema.Number, slug: Schema.String });
 const CloudDeployment = Schema.Struct({
-  name: Schema.String, deploymentType: Schema.String, deploymentUrl: Schema.String, kind: Schema.Literal("cloud"), reference: Schema.OptionFromOptionalKey(Schema.String),
+  name: Schema.String,
+  deploymentType: Schema.String,
+  deploymentUrl: Schema.String,
+  kind: Schema.Literal("cloud"),
+  reference: Schema.OptionFromOptionalKey(Schema.String),
 });
 const ListedDeployment = Schema.Union([CloudDeployment, Schema.Struct({ kind: Schema.Literal("local") })]);
 const DeployKey = Schema.Struct({ deployKey: Schema.String });
@@ -62,12 +66,15 @@ function decode<A>(schema: Schema.Codec<A, unknown>, answer: Answer, purpose: st
 }
 
 /** One request, answering its status and JSON for a success or a 404; any other status fails naming the call and the status, never Convex's reply, since a deploy log is public. */
-async function request(api: ManagementApi, input: {
-  readonly method: "GET" | "POST";
-  readonly path: string;
-  readonly maybeBody: Option.Option<object>;
-  readonly purpose: string;
-}): Promise<Answer> {
+async function request(
+  api: ManagementApi,
+  input: {
+    readonly method: "GET" | "POST";
+    readonly path: string;
+    readonly maybeBody: Option.Option<object>;
+    readonly purpose: string;
+  },
+): Promise<Answer> {
   const response = await fetch(`${api.url}${input.path}`, {
     method: input.method,
     headers: { authorization: `Bearer ${api.token}`, ...(Option.isNone(input.maybeBody) ? {} : { "content-type": "application/json" }) },
@@ -84,7 +91,8 @@ async function request(api: ManagementApi, input: {
   return { status: response.status, maybeJson: Option.some(parsed.success) };
 }
 
-const get = (api: ManagementApi, input: { readonly path: string; readonly purpose: string }): Promise<Answer> => request(api, { method: "GET", maybeBody: Option.none(), ...input });
+const get = (api: ManagementApi, input: { readonly path: string; readonly purpose: string }): Promise<Answer> =>
+  request(api, { method: "GET", maybeBody: Option.none(), ...input });
 const post = (api: ManagementApi, { body, ...input }: { readonly path: string; readonly body: object; readonly purpose: string }): Promise<Answer> =>
   request(api, { method: "POST", maybeBody: Option.some(body), ...input });
 
@@ -107,7 +115,8 @@ export async function createProject(api: ManagementApi, input: { readonly team: 
   const answer = await post(api, { path: `/teams/${input.team}/create_project`, body: { projectName: input.slug }, purpose });
   if (answer.status === 404) throw new Error(`Convex has no team ${input.team} for this token`);
   const project = decode(Project, answer, purpose);
-  if (project.slug !== input.slug) throw new Error(`Convex created project "${input.slug}" as "${project.slug}" (id ${project.id}); later provisioning would not find it`);
+  if (project.slug !== input.slug)
+    throw new Error(`Convex created project "${input.slug}" as "${project.slug}" (id ${project.id}); later provisioning would not find it`);
   return project;
 }
 
@@ -125,13 +134,16 @@ export const cloudDeploymentNames = async (api: ManagementApi, input: { readonly
   (await cloudDeployments(api, input)).map(({ name }) => name);
 
 /** The project's cloud production deployment, when it has one. */
-export async function productionDeploymentOf(api: ManagementApi, input: {
-  readonly project: ConvexProject;
-  /** The address it must have, which tells it from another production deployment. */
-  readonly maybeUrl: Option.Option<string>;
-  /** The reference it must have: one with another stops the call. */
-  readonly maybeReference: Option.Option<string>;
-}): Promise<Option.Option<ConvexCloudDeployment>> {
+export async function productionDeploymentOf(
+  api: ManagementApi,
+  input: {
+    readonly project: ConvexProject;
+    /** The address it must have, which tells it from another production deployment. */
+    readonly maybeUrl: Option.Option<string>;
+    /** The reference it must have: one with another stops the call. */
+    readonly maybeReference: Option.Option<string>;
+  },
+): Promise<Option.Option<ConvexCloudDeployment>> {
   const isAsked = (url: string) => Option.isNone(input.maybeUrl) || input.maybeUrl.value === url;
   const matches = (await cloudDeployments(api, input)).filter(({ deploymentType, deploymentUrl }) => deploymentType === "prod" && isAsked(deploymentUrl));
   if (matches.length > 1) throw new Error(`Convex project "${input.project.slug}" has ambiguous production deployments`);
@@ -144,11 +156,14 @@ export async function productionDeploymentOf(api: ManagementApi, input: {
 }
 
 /** The caller must hold the reservation's sole deployment allocation claim. */
-export async function createProductionDeployment(api: ManagementApi, input: {
-  readonly project: ConvexProject;
-  readonly region: string;
-  readonly reference: string;
-}): Promise<ConvexCloudDeployment> {
+export async function createProductionDeployment(
+  api: ManagementApi,
+  input: {
+    readonly project: ConvexProject;
+    readonly region: string;
+    readonly reference: string;
+  },
+): Promise<ConvexCloudDeployment> {
   const purpose = `create a production deployment in project "${input.project.slug}"`;
   const created = await post(api, {
     path: `/projects/${input.project.id}/create_deployment`,
@@ -164,16 +179,17 @@ export async function createProductionDeployment(api: ManagementApi, input: {
 }
 
 /** A deploy key for one deployment, expiring on its own after `DEPLOY_KEY_LIFETIME_MS`. */
-export async function createDeployKey(api: ManagementApi, input: { readonly deployment: ConvexCloudDeployment; readonly name: string; readonly now: number; readonly mayManageEnvironment: boolean }): Promise<string> {
+export async function createDeployKey(
+  api: ManagementApi,
+  input: { readonly deployment: ConvexCloudDeployment; readonly name: string; readonly now: number; readonly mayManageEnvironment: boolean },
+): Promise<string> {
   const purpose = `create deploy key "${input.name}" for ${input.deployment.name}`;
   const answer = await post(api, {
     path: `/deployments/${input.deployment.name}/create_deploy_key`,
     body: {
       name: input.name,
       expiresAt: input.now + DEPLOY_KEY_LIFETIME_MS,
-      allowedActions: input.mayManageEnvironment
-        ? [...DEPLOY_KEY_ACTIONS, "deployment:env:view", "deployment:env:write"]
-        : DEPLOY_KEY_ACTIONS,
+      allowedActions: input.mayManageEnvironment ? [...DEPLOY_KEY_ACTIONS, "deployment:env:view", "deployment:env:write"] : DEPLOY_KEY_ACTIONS,
     },
     purpose,
   });

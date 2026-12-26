@@ -30,10 +30,16 @@ async function ownerChanging(db: DatabaseWriter, input: { readonly sessionToken:
 const typedUsername = (typed: string): string => typed.trim().toLowerCase();
 
 const membershipsOf = (db: DatabaseReader, organizationId: Id<"organizations">) =>
-  db.query("organizationMemberships").withIndex("by_organization_and_account", (q) => q.eq("organizationId", organizationId)).collect();
+  db
+    .query("organizationMemberships")
+    .withIndex("by_organization_and_account", (q) => q.eq("organizationId", organizationId))
+    .collect();
 
 /** The membership of the user named, in the caller's organization. Owner rows are read here, so two owners can't both leave. */
-async function userNamed(db: DatabaseReader, input: { readonly organization: Doc<"organizations">; readonly typed: string }): Promise<Doc<"organizationMemberships">> {
+async function userNamed(
+  db: DatabaseReader,
+  input: { readonly organization: Doc<"organizations">; readonly typed: string },
+): Promise<Doc<"organizationMemberships">> {
   const username = typedUsername(input.typed);
   const notAUser = () => new ConvexError(`${username} is not a user of this organization.`);
   const account = Option.getOrThrowWith(await accountShowing(db, username), notAUser);
@@ -52,9 +58,15 @@ export const list = query({
   returns: v.object({ role, users: v.array(v.object({ username: v.string(), role, you: v.boolean() })) }),
   handler: async (ctx, { sessionToken, name }) => {
     const caller = await memberOf(ctx.db, { maybeSession: await liveSession(ctx.db, sessionToken), name });
-    const users = await Promise.all((await membershipsOf(ctx.db, caller.organization._id)).map(async (membership) =>
-      Option.map(Option.fromNullOr(await ctx.db.get(membership.accountId)), (account) =>
-        ({ username: usernameOf(account), role: membership.role, you: account._id === caller.account._id }))));
+    const users = await Promise.all(
+      (await membershipsOf(ctx.db, caller.organization._id)).map(async (membership) =>
+        Option.map(Option.fromNullOr(await ctx.db.get(membership.accountId)), (account) => ({
+          username: usernameOf(account),
+          role: membership.role,
+          you: account._id === caller.account._id,
+        })),
+      ),
+    );
     const byRole = (one: Role) => (one === "owner" ? 0 : 1);
     return { role: caller.role, users: Arr.getSomes(users).sort((a, b) => byRole(a.role) - byRole(b.role) || a.username.localeCompare(b.username)) };
   },

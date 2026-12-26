@@ -15,4 +15,5 @@ export function typedNickname(typed: string): Option.Option<string> {
  * 2026-11-28: "when trusting a machine you can decide the nickname for it which is preset to the machine's current
  * name via its OS").
  */
-export const nicknameOf = (input: { readonly typed: string; readonly fallback: string }): string => Option.getOrElse(typedNickname(input.typed), () => input.fallback);
+export const nicknameOf = (input: { readonly typed: string; readonly fallback: string }): string =>
+  Option.getOrElse(typedNickname(input.typed), () => input.fallback);

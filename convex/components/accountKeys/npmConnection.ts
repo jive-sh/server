@@ -18,10 +18,12 @@ const CONNECTOR = "npm" as const;
 const tokenFailure = (e: { readonly message: string }) => new Error(`the organization's npm connection: ${e.message}`);
 
 const connectionRow = async (db: DatabaseReader, organizationId: string) =>
-  Option.fromNullOr(await db
-    .query("npmConnections")
-    .withIndex("by_organization_and_connector", (q) => q.eq("organizationId", organizationId).eq("connector", CONNECTOR))
-    .unique());
+  Option.fromNullOr(
+    await db
+      .query("npmConnections")
+      .withIndex("by_organization_and_connector", (q) => q.eq("organizationId", organizationId).eq("connector", CONNECTOR))
+      .unique(),
+  );
 
 /**
  * The npm token, or null when this organization has no connection. Unseals under `CONNECTION_KEY`.

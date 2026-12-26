@@ -8,12 +8,19 @@ import type { PublishedWorkflowMetadata } from "./workflowCatalog";
 type Workflows = Extract<PublishedWorkflowMetadata, { status: "ready" }>["workflows"];
 const GENERATED = "package/src/generated";
 const unsupported = () => new Error("unsupported published workflow definition");
-const invalid = (): never => { throw unsupported(); };
+const invalid = (): never => {
+  throw unsupported();
+};
 /** The value, which a definition this server can read always has. */
 const required = <A>(maybeValue: Option.Option<A>): A => Option.getOrThrowWith(maybeValue, unsupported);
 
 function unwrapped(expression: ts.Expression): ts.Expression {
-  while (ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression) || ts.isSatisfiesExpression(expression) || ts.isTypeAssertionExpression(expression)) {
+  while (
+    ts.isParenthesizedExpression(expression) ||
+    ts.isAsExpression(expression) ||
+    ts.isSatisfiesExpression(expression) ||
+    ts.isTypeAssertionExpression(expression)
+  ) {
     expression = expression.expression;
   }
   return expression;
@@ -32,8 +39,7 @@ function variable(source: ts.SourceFile, name: string): ts.Expression {
 
 /** A property's name when it is written as an identifier or a string; none for a computed one, and for a spread, which has none. */
 const writtenName = (property: ts.ObjectLiteralElementLike): Option.Option<string> =>
-  Option.flatMap(Option.fromUndefinedOr(property.name), (name) =>
-    ts.isIdentifier(name) || ts.isStringLiteral(name) ? Option.some(name.text) : Option.none());
+  Option.flatMap(Option.fromUndefinedOr(property.name), (name) => (ts.isIdentifier(name) || ts.isStringLiteral(name) ? Option.some(name.text) : Option.none()));
 
 function properties(expression: ts.Expression, source: ts.SourceFile, budget: { remaining: number }, depth = 0): Map<string, ts.Expression> {
   if (depth > 15 || --budget.remaining < 0) return invalid();
@@ -108,12 +114,23 @@ export function publishedWorkflows(files: ReadonlyMap<string, Uint8Array>): Work
     if (!/^\.\/[A-Za-z_$][\w$]*$/.test(exported.file) || exported.name.length > 256) return invalid();
     const definition = sourceAt(posix.join(GENERATED, exported.file + ".ts"));
     const make = variable(definition, exported.name);
-    if (!ts.isCallExpression(make) || !ts.isPropertyAccessExpression(make.expression) || !ts.isIdentifier(make.expression.expression) ||
-        make.expression.expression.text !== "Workflow" || make.expression.name.text !== "make" || make.arguments.length !== 1) return invalid();
+    if (
+      !ts.isCallExpression(make) ||
+      !ts.isPropertyAccessExpression(make.expression) ||
+      !ts.isIdentifier(make.expression.expression) ||
+      make.expression.expression.text !== "Workflow" ||
+      make.expression.name.text !== "make" ||
+      make.arguments.length !== 1
+    )
+      return invalid();
     const config = required(Arr.head(make.arguments));
     if (!ts.isObjectLiteralExpression(config)) return invalid();
-    const nameField = required(Arr.findFirst(config.properties, (field): field is ts.PropertyAssignment =>
-      ts.isPropertyAssignment(field) && ts.isIdentifier(field.name) && field.name.text === "name"));
+    const nameField = required(
+      Arr.findFirst(
+        config.properties,
+        (field): field is ts.PropertyAssignment => ts.isPropertyAssignment(field) && ts.isIdentifier(field.name) && field.name.text === "name",
+      ),
+    );
     const name = string(nameField.initializer, definition);
     if (name !== exported.name || names.has(name)) return invalid();
     names.add(name);
@@ -133,7 +150,8 @@ export function publishedWorkflows(files: ReadonlyMap<string, Uint8Array>): Work
     remainingResources -= resources.size;
     if (remainingResources < 0) return invalid();
     return {
-      name, resources: [...resources].map(([name, expression]) => {
+      name,
+      resources: [...resources].map(([name, expression]) => {
         if (name.length === 0 || name.length > 256) return invalid();
         const fields = properties(expression, source, budget);
         const fieldNamed = (field: string) => string(required(Option.fromUndefinedOr(fields.get(field))), source);

@@ -15,9 +15,15 @@ const state = "s".repeat(43);
 
 test("OAuth uses the fixed HTTPS callback and S256, and refuses ambiguous provider callbacks", async () => {
   const result = await oauthAuthorization({
-    siteUrl: "https://jive-test.convex.site", state, verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
-    driver: { authorizationEndpoint: "https://oauth.example/authorize", clientId: "client", scopes: ["read"],
-      parameters: { redirect_uri: "https://wrong.example", code_challenge_method: "plain" } },
+    siteUrl: "https://jive-test.convex.site",
+    state,
+    verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+    driver: {
+      authorizationEndpoint: "https://oauth.example/authorize",
+      clientId: "client",
+      scopes: ["read"],
+      parameters: { redirect_uri: "https://wrong.example", code_challenge_method: "plain" },
+    },
   });
   const authorization = new URL(result.authorizationUrl);
   expect(result.redirectUri).toBe("https://jive-test.convex.site/connectors/oauth/callback");
@@ -47,8 +53,14 @@ test("only an active owner session can complete the OAuth state, and the verifie
   const { membership, ...intent } = data;
   const requestId = "request-fixture";
   await t.mutation(internal.connectorSignIns.storeOAuth, {
-    ...intent, system: "fixture", requestId, stateHash, inputs: {}, expiresAt: Date.now() + 60_000,
-    authorization: { sealed: "fixture-protected-url", keyVersion: 1 }, redirectUri: "https://jive-test.convex.site/connectors/oauth/callback",
+    ...intent,
+    system: "fixture",
+    requestId,
+    stateHash,
+    inputs: {},
+    expiresAt: Date.now() + 60_000,
+    authorization: { sealed: "fixture-protected-url", keyVersion: 1 },
+    redirectUri: "https://jive-test.convex.site/connectors/oauth/callback",
     verifier: { sealed: "fixture-protected-value", keyVersion: 1 },
   });
   expect(Option.fromNullishOr(await t.mutation(internal.connectorSignIns.claimOAuth, { stateHash: "wrong" }))).toEqual(Option.none());
@@ -76,11 +88,20 @@ test("Convex OAuth refuses a callback if the organization's recorded managed tar
     return { owner, organization, session };
   });
   const stateHash = await sha256Hex(state);
-  expect(await t.mutation(internal.connectorSignIns.storeOAuth, {
-    ...intent, system: "convex", requestId: "managed-target-request", stateHash, inputs: {}, managedTarget, expiresAt: Date.now() + 60_000,
-    authorization: { sealed: "fixture-protected-url", keyVersion: 1 }, redirectUri: "https://jive-test.convex.site/connectors/oauth/callback",
-    verifier: { sealed: "fixture-protected-value", keyVersion: 1 },
-  })).toMatchObject({ status: "waiting" });
+  expect(
+    await t.mutation(internal.connectorSignIns.storeOAuth, {
+      ...intent,
+      system: "convex",
+      requestId: "managed-target-request",
+      stateHash,
+      inputs: {},
+      managedTarget,
+      expiresAt: Date.now() + 60_000,
+      authorization: { sealed: "fixture-protected-url", keyVersion: 1 },
+      redirectUri: "https://jive-test.convex.site/connectors/oauth/callback",
+      verifier: { sealed: "fixture-protected-value", keyVersion: 1 },
+    }),
+  ).toMatchObject({ status: "waiting" });
   await t.run(({ db }) => db.patch(intent.organization, { convexServer: { hosting: "managed", url: "https://different.convex.cloud", team: 1 } }));
   expect(Option.fromNullishOr(await t.mutation(internal.connectorSignIns.claimOAuth, { stateHash }))).toEqual(Option.none());
   await t.run(({ db }) => db.patch(intent.organization, { convexServer: { hosting: "managed", url: managedTarget.url, team: 1 } }));

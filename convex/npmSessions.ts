@@ -56,7 +56,10 @@ export const markForRepository = internalMutation({
  * Refuses an account that doesn't own the organization (`model/organizationOwner.ts`).
  * A repository that isn't registered to one the account owns is a setup failure, not a dead session.
  */
-async function callerOf(db: DatabaseReader, { sessionToken, repositoryOwner, repositoryName }: { readonly sessionToken: string; readonly repositoryOwner: string; readonly repositoryName: string }) {
+async function callerOf(
+  db: DatabaseReader,
+  { sessionToken, repositoryOwner, repositoryName }: { readonly sessionToken: string; readonly repositoryOwner: string; readonly repositoryName: string },
+) {
   // The repository is looked up only in the account's own organizations: every caller of this acts for the organization.
   const maybeAccount = await signedInAccount(db, sessionToken);
   if (Option.isNone(maybeAccount)) return Option.none();

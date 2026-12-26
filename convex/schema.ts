@@ -27,13 +27,15 @@ export const coarseLocation = v.object({
  */
 export const runningVersion = v.object({
   release: v.string(),
-  app: v.optional(v.object({
-    runtime: v.string(),
-    channel: v.optional(v.string()),
-    update: v.optional(v.object({ id: v.string(), publishedAt: v.number() })),
-    /** What its last finished update check ended in: `upToDate` only when the update server had nothing newer for it. */
-    updateCheck: v.optional(v.string()),
-  })),
+  app: v.optional(
+    v.object({
+      runtime: v.string(),
+      channel: v.optional(v.string()),
+      update: v.optional(v.object({ id: v.string(), publishedAt: v.number() })),
+      /** What its last finished update check ended in: `upToDate` only when the update server had nothing newer for it. */
+      updateCheck: v.optional(v.string()),
+    }),
+  ),
 });
 
 /** One recent exception per diagnostic source, tied to the installation that reported it. */
@@ -82,7 +84,9 @@ export default defineSchema({
     kind: packageKind,
     firstSeenAt: v.number(),
     workflowMetadata: v.optional(v.object({ sampledAt: v.number(), value: publishedWorkflowMetadata })),
-  }).index("by_name", ["name"]).index("by_kind_and_name", ["kind", "name"]),
+  })
+    .index("by_name", ["name"])
+    .index("by_kind_and_name", ["kind", "name"]),
 
   feedbackPosts: defineTable({
     authorId: v.optional(v.id("accounts")),
@@ -116,7 +120,9 @@ export default defineSchema({
     accountId: v.id("accounts"),
     kind: feedbackKind,
     at: v.number(),
-  }).index("by_account_and_kind", ["accountId", "kind", "at"]).index("by_time", ["at"]),
+  })
+    .index("by_account_and_kind", ["accountId", "kind", "at"])
+    .index("by_time", ["at"]),
 
   /** A permanent allocation fence. An uncertain external create is never retried by allocating again. */
   organizationCreations: defineTable({
@@ -145,7 +151,9 @@ export default defineSchema({
     createdAt: v.number(),
     platformRole: v.optional(platformRole),
     billing: v.optional(accountBilling),
-  }).index("by_username", ["username"]).index("by_platform_role", ["platformRole"]),
+  })
+    .index("by_username", ["username"])
+    .index("by_platform_role", ["platformRole"]),
 
   /** Settings for Jive itself, at most one row, written only by a deployment admin. An absent row or field is off. */
   platformSettings: defineTable({
@@ -156,7 +164,9 @@ export default defineSchema({
   usernames: defineTable({
     name: v.string(),
     accountId: v.id("accounts"),
-  }).index("by_name", ["name"]).index("by_account", ["accountId"]),
+  })
+    .index("by_name", ["name"])
+    .index("by_account", ["accountId"]),
 
   /**
    * A passkey with relying party `jive.sh`. `publicKey` is the COSE key, base64url. No signature counter: synced
@@ -171,7 +181,9 @@ export default defineSchema({
     name: v.optional(v.string()),
     /** When it last signed in or authorized a change; absent until it first does since 0.26.0. */
     lastUsedAt: v.optional(v.number()),
-  }).index("by_credential_id", ["credentialId"]).index("by_account", ["accountId"]),
+  })
+    .index("by_credential_id", ["credentialId"])
+    .index("by_account", ["accountId"]),
 
   /**
    * A single-use WebAuthn challenge, stored as its SHA-256. A registration challenge carries the user handle and
@@ -193,7 +205,11 @@ export default defineSchema({
     deviceId: v.optional(v.id("linkedDevices")),
     requestId: v.optional(v.id("signInRequests")),
     expiresAt: v.number(),
-  }).index("by_challenge_hash", ["challengeHash"]).index("by_session", ["sessionId"]).index("by_device", ["deviceId"]).index("by_request", ["requestId"]),
+  })
+    .index("by_challenge_hash", ["challengeHash"])
+    .index("by_session", ["sessionId"])
+    .index("by_device", ["deviceId"])
+    .index("by_request", ["requestId"]),
 
   /**
    * A session: what every call is made with (Alex, 2026-10-28: "There's a session token. That's it"). Only the
@@ -217,8 +233,12 @@ export default defineSchema({
     passkeyProviderEnabled: v.optional(v.boolean()),
     /** When this session last reported its OS passkey provider status. */
     passkeyProviderUpdatedAt: v.optional(v.number()),
-  }).index("by_token_hash", ["tokenHash"]).index("by_account", ["accountId"]).index("by_account_and_expiry", ["accountId", "expiresAt"])
-    .index("by_device_and_expiry", ["deviceId", "expiresAt"]).index("by_expiry", ["expiresAt"]),
+  })
+    .index("by_token_hash", ["tokenHash"])
+    .index("by_account", ["accountId"])
+    .index("by_account_and_expiry", ["accountId", "expiresAt"])
+    .index("by_device_and_expiry", ["deviceId", "expiresAt"])
+    .index("by_expiry", ["expiresAt"]),
 
   /**
    * A device signed in to an account (`model/linkedDevices.ts`): a computer by the machine key `jive-daemon` proves, a
@@ -254,7 +274,8 @@ export default defineSchema({
     /** What code a phone's app or a browser's page ran at its last check-in that said (`runningVersion` in @jive-sh/app). */
     running: v.optional(runningVersion),
     appCrashReports: v.optional(v.array(appCrashReport)),
-  }).index("by_account", ["accountId"])
+  })
+    .index("by_account", ["accountId"])
     .index("by_account_and_public_key", ["accountId", "publicKey"])
     .index("by_account_and_secret_hash", ["accountId", "secretHash"]),
 
@@ -275,7 +296,13 @@ export default defineSchema({
     location: v.optional(coarseLocation),
     /** The session the approving passkey opened or acted in, whose device approved it. */
     decidedBySessionId: v.optional(v.id("sessions")),
-  }).index("by_device", ["deviceId", "at"]).index("by_account_device_and_outcome", ["accountId", "deviceId", "outcome", "at"]).index("by_request", ["requestId"]).index("by_session", ["sessionId"]).index("by_deciding_session", ["decidedBySessionId"]).index("by_time", ["at"]),
+  })
+    .index("by_device", ["deviceId", "at"])
+    .index("by_account_device_and_outcome", ["accountId", "deviceId", "outcome", "at"])
+    .index("by_request", ["requestId"])
+    .index("by_session", ["sessionId"])
+    .index("by_deciding_session", ["decidedBySessionId"])
+    .index("by_time", ["at"]),
 
   /**
    * A code repository's pipeline session, opened by exchanging a deploy job's GitHub Actions ID token
@@ -321,16 +348,18 @@ export default defineSchema({
      * The machine that opened the request, which proved it holds the private half of `publicKey` (`model/machineKeys.ts`)
      * and must prove it again to claim. Absent only for a request opened by jive 0.12 or older, which has no machine key.
      */
-    machine: v.optional(v.object({
-      /** Base64url of the raw uncompressed P-256 point (65 bytes). */
-      publicKey: v.string(),
-      /** What the machine's operating system calls it (`Alex's MacBook Pro`). */
-      osName: v.string(),
-      /** Where the private key lives: `secure-enclave`, `tpm` or `file`. */
-      keyStorage: v.string(),
-      /** Three words from the key's SHA-256 (`model/naming.ts`), shown beside the nickname. Absent on requests opened before 0.14. */
-      keyName: v.optional(v.string()),
-    })),
+    machine: v.optional(
+      v.object({
+        /** Base64url of the raw uncompressed P-256 point (65 bytes). */
+        publicKey: v.string(),
+        /** What the machine's operating system calls it (`Alex's MacBook Pro`). */
+        osName: v.string(),
+        /** Where the private key lives: `secure-enclave`, `tpm` or `file`. */
+        keyStorage: v.string(),
+        /** Three words from the key's SHA-256 (`model/naming.ts`), shown beside the nickname. Absent on requests opened before 0.14. */
+        keyName: v.optional(v.string()),
+      }),
+    ),
     /**
      * One entry per program that asked the machine's `jive-daemon` to sign in while this request waited, each its
      * process chain in executableNames, direct caller last. Legacy programs can include arguments and must not be displayed.
@@ -349,7 +378,8 @@ export default defineSchema({
     previousSignInAt: v.optional(v.number()),
     /** The account whose phones the request was pushed to, named by the program's last session; it decides which machine name and trust label the request shows. */
     forAccountId: v.optional(v.id("accounts")),
-  }).index("by_previous_device", ["previousDeviceId"])
+  })
+    .index("by_previous_device", ["previousDeviceId"])
     .index("by_opening_session", ["openedBySessionId"])
     .index("by_asking_machine", ["forAccountId", "machine.publicKey"])
     .index("by_approved_machine", ["approvedAccountId", "machine.publicKey"]),
@@ -368,7 +398,9 @@ export default defineSchema({
     lastLocation: v.optional(coarseLocation),
     firstApprovedAt: v.number(),
     lastApprovedAt: v.number(),
-  }).index("by_account_and_public_key", ["accountId", "publicKey"]).index("by_account", ["accountId"]),
+  })
+    .index("by_account_and_public_key", ["accountId", "publicKey"])
+    .index("by_account", ["accountId"]),
 
   /**
    * A phone that approves the account's program sign-ins: the Jive app on it, signed in, turned on phone approval
@@ -383,7 +415,10 @@ export default defineSchema({
     createdAt: v.number(),
     /** The phone it is. Absent only until the 0.26.0 deploy gives the row one. */
     deviceId: v.optional(v.id("linkedDevices")),
-  }).index("by_account", ["accountId"]).index("by_expo_push_token", ["expoPushToken"]).index("by_device", ["deviceId"]),
+  })
+    .index("by_account", ["accountId"])
+    .index("by_expo_push_token", ["expoPushToken"])
+    .index("by_device", ["deviceId"]),
 
   /**
    * An organization. `githubOwner` is the GitHub organization or user it is bound to, by GitHub's immutable id: a
@@ -395,7 +430,9 @@ export default defineSchema({
     organizationId: v.id("organizations"),
     accountId: v.id("accounts"),
     role: v.union(v.literal("owner"), v.literal("member")),
-  }).index("by_account", ["accountId"]).index("by_organization_and_account", ["organizationId", "accountId"]),
+  })
+    .index("by_account", ["accountId"])
+    .index("by_organization_and_account", ["organizationId", "accountId"]),
 
   organizations: defineTable({
     /** Once migrated, a revoked membership must never be recreated from the legacy owner field. */
@@ -419,7 +456,10 @@ export default defineSchema({
     paidByAccountId: v.optional(v.id("accounts")),
     /** Made by a deploy's registration (`seed.ts`), since 0.22.3: the only rows a later registration adopts. */
     seeded: v.optional(v.boolean()),
-  }).index("by_name", ["name"]).index("by_github_owner_id", ["githubOwner.id"]).index("by_owner_account", ["ownerAccountId"]),
+  })
+    .index("by_name", ["name"])
+    .index("by_github_owner_id", ["githubOwner.id"])
+    .index("by_owner_account", ["ownerAccountId"]),
 
   /**
    * A person's single-use permission to store an organization's npm connection, issued by an internal action (so
@@ -445,7 +485,9 @@ export default defineSchema({
     repositoryOwnerId: v.string(),
     owner: v.string(),
     name: v.string(),
-  }).index("by_github_ids", ["repositoryId", "repositoryOwnerId"]).index("by_organization", ["organizationId"]),
+  })
+    .index("by_github_ids", ["repositoryId", "repositoryOwnerId"])
+    .index("by_organization", ["organizationId"]),
 
   /**
    * The instance chosen for each generic resource an organization requires (`model/requiredResources.ts`), recorded

@@ -98,7 +98,9 @@ export const afterDeploy = internalAction({
   },
 });
 
-const encodeSealedKey = Schema.encodeSync(Schema.Struct({ sealed: Schema.OptionFromNullOr(Schema.Struct({ sealedPrivateKey: Schema.String, keyVersion: Schema.Number })) }));
+const encodeSealedKey = Schema.encodeSync(
+  Schema.Struct({ sealed: Schema.OptionFromNullOr(Schema.Struct({ sealedPrivateKey: Schema.String, keyVersion: Schema.Number })) }),
+);
 
 /** The session's sealed key; null when the session is not live, `sealed: null` when the account has no key. */
 export const sealedKey = internalQuery({

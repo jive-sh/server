@@ -13,7 +13,12 @@ const kind = v.union(v.literal("workflows"), v.literal("billing"));
 
 /** What was last read from the organization's server; none before its first read. */
 export const snapshotOf = async (db: DatabaseReader, organizationId: Id<"organizations">): Promise<Option.Option<Doc<"organizationSnapshots">>> =>
-  Option.fromNullOr(await db.query("organizationSnapshots").withIndex("by_organization", (q) => q.eq("organizationId", organizationId)).unique());
+  Option.fromNullOr(
+    await db
+      .query("organizationSnapshots")
+      .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
+      .unique(),
+  );
 
 /** Capture the binding before each provider request. Clear an expired billing period before waiting on Convex. */
 export const targets = internalMutation({
@@ -28,8 +33,10 @@ export const targets = internalMutation({
     if (kind === "billing") {
       for (const { organizationId, target } of eligible) {
         const maybeRow = await snapshotOf(ctx.db, organizationId);
-        const isOver = Option.exists(Option.flatMapNullishOr(maybeRow, (row) => row.billing), (billing) =>
-          billing.target.url === target.url && billing.target.team === target.team && billing.month !== month);
+        const isOver = Option.exists(
+          Option.flatMapNullishOr(maybeRow, (row) => row.billing),
+          (billing) => billing.target.url === target.url && billing.target.team === target.team && billing.month !== month,
+        );
         if (Option.isSome(maybeRow) && isOver) {
           await ctx.db.patch(maybeRow.value._id, { billing: { target, month, sampledAt: month, value: { status: "unavailable" } } });
         }
@@ -57,9 +64,10 @@ export const publish = internalMutation({
     const maybeRow = await snapshotOf(ctx.db, organizationId);
     const maybePrevious = Option.flatMapNullishOr(maybeRow, (row) => row[reading.kind]);
     if (Option.exists(maybePrevious, (previous) => isTargetOf(maybeServer, previous.target) && previous.sampledAt > sampledAt)) return;
-    const fields = reading.kind === "billing"
-      ? { billing: { target, sampledAt, month: reading.month, value: reading.value } }
-      : { workflows: { target, sampledAt, value: reading.value } };
+    const fields =
+      reading.kind === "billing"
+        ? { billing: { target, sampledAt, month: reading.month, value: reading.value } }
+        : { workflows: { target, sampledAt, value: reading.value } };
     if (Option.isSome(maybeRow)) await ctx.db.patch(maybeRow.value._id, fields);
     else await ctx.db.insert("organizationSnapshots", { organizationId, ...fields });
   },
@@ -72,8 +80,10 @@ export const refresh = internalAction({
     const maybeReader = usageReader();
     if (Option.isNone(maybeReader)) return;
     const { team, token } = maybeReader.value;
-    const targets: Array<{ organizationId: Infer<typeof sample.organizationId>; target: Infer<typeof snapshotTarget> }> =
-      await ctx.runMutation(internal.organizationSnapshots.targets, { kind, team });
+    const targets: Array<{ organizationId: Infer<typeof sample.organizationId>; target: Infer<typeof snapshotTarget> }> = await ctx.runMutation(
+      internal.organizationSnapshots.targets,
+      { kind, team },
+    );
     for (const { organizationId, target } of targets) {
       const sampledAt = Date.now();
       if (kind === "workflows") {

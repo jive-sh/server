@@ -11,15 +11,17 @@ import { workflowResourceBinding, type WorkflowResourceBinding } from "./workflo
 export const organizationWorkflows = v.union(
   v.object({
     status: v.literal("read"),
-    workflows: v.array(v.object({
-      name: v.string(),
-      /** Tasks in a step now. */
-      running: v.number(),
-      /** Tasks waiting in front of a step. */
-      waiting: v.number(),
-      /** Tasks resting at each end state of the workflow's diagram, by the name it gives it. */
-      ends: v.array(v.object({ name: v.string(), count: v.number() })),
-    })),
+    workflows: v.array(
+      v.object({
+        name: v.string(),
+        /** Tasks in a step now. */
+        running: v.number(),
+        /** Tasks waiting in front of a step. */
+        waiting: v.number(),
+        /** Tasks resting at each end state of the workflow's diagram, by the name it gives it. */
+        ends: v.array(v.object({ name: v.string(), count: v.number() })),
+      }),
+    ),
     /** Absent when the server has none to read, and when they couldn't be read. */
     resourceBindings: v.optional(v.array(workflowResourceBinding)),
   }),
@@ -36,20 +38,30 @@ const TABLE_DATA = "_system/cli/tableData";
 /** An HTTP action has no identifier. A module is named with its file's extension: `workflows.js:take`. */
 const Functions = Schema.Array(Schema.Struct({ identifier: Schema.OptionFromOptionalKey(Schema.String) }));
 /** `registered` is null for a workflow the server hasn't registered yet, which has no tasks. */
-const Installed = Schema.Array(Schema.Struct({
-  name: Schema.String,
-  registered: Schema.OptionFromNullOr(Schema.Struct({
-    queued: Schema.Number,
-    inSteps: Schema.Number,
-    ends: Schema.Array(Schema.Struct({ end: Schema.String, tasks: Schema.Number })),
-  })),
-}));
+const Installed = Schema.Array(
+  Schema.Struct({
+    name: Schema.String,
+    registered: Schema.OptionFromNullOr(
+      Schema.Struct({
+        queued: Schema.Number,
+        inSteps: Schema.Number,
+        ends: Schema.Array(Schema.Struct({ end: Schema.String, tasks: Schema.Number })),
+      }),
+    ),
+  }),
+);
 const NOT_REGISTERED = { queued: 0, inSteps: 0, ends: [] };
 const BindingPage = Schema.Struct({
-  page: Schema.Array(Schema.Struct({
-    workflow: Schema.String, resource: Schema.String, provider: Schema.String, type: Schema.String,
-    connection: Schema.String, instance: Schema.String,
-  })),
+  page: Schema.Array(
+    Schema.Struct({
+      workflow: Schema.String,
+      resource: Schema.String,
+      provider: Schema.String,
+      type: Schema.String,
+      connection: Schema.String,
+      instance: Schema.String,
+    }),
+  ),
   isDone: Schema.Boolean,
   continueCursor: Schema.String,
 });
@@ -62,7 +74,10 @@ interface Server {
   readonly token: string;
 }
 
-async function runQuery<A>({ url, token }: Server, query: { readonly path: string; readonly args: object; readonly answer: Schema.Codec<A, unknown> }): Promise<A> {
+async function runQuery<A>(
+  { url, token }: Server,
+  query: { readonly path: string; readonly args: object; readonly answer: Schema.Codec<A, unknown> },
+): Promise<A> {
   const response = await fetch(`${url}/api/query`, {
     method: "POST",
     signal: AbortSignal.timeout(15_000),
@@ -81,7 +96,8 @@ async function readBindings(server: Server, names: ReadonlySet<string>): Promise
   const bindings: WorkflowResourceBinding[] = [];
   for (let page = 0; page < 20; page++) {
     const result: typeof BindingPage.Type = await runQuery(server, {
-      path: TABLE_DATA, answer: BindingPage,
+      path: TABLE_DATA,
+      answer: BindingPage,
       args: { table: "resourceBindings", order: "asc", paginationOpts: encodePage({ cursor: maybeCursor, numItems: 50 }) },
     });
     bindings.push(...result.page.filter(({ workflow }) => names.has(workflow)));
@@ -99,15 +115,22 @@ export async function readWorkflows(server: Server): Promise<Infer<typeof organi
     const exposed = new Set(Arr.getSomes(functions.map(({ identifier }) => identifier)).map((identifier) => identifier.replace(/\.js:/, ":")));
     if (!exposed.has(INSTALLED)) return exposed.has(TAKE) ? { status: "unreadable" } : { status: "read", workflows: [] };
     const installed = await runQuery(server, { path: INSTALLED, args: {}, answer: Installed });
-    const bindings = installed.length > 0 && exposed.has(BIND_RESOURCE)
-      ? await readBindings(server, new Set(installed.map(({ name }) => name))).then((resourceBindings) => ({ resourceBindings }), () => ({})) : {};
+    const bindings =
+      installed.length > 0 && exposed.has(BIND_RESOURCE)
+        ? await readBindings(server, new Set(installed.map(({ name }) => name))).then(
+            (resourceBindings) => ({ resourceBindings }),
+            () => ({}),
+          )
+        : {};
     return {
       status: "read",
       ...bindings,
-      workflows: installed.map(({ name, registered }) => {
-        const { queued, inSteps, ends } = Option.getOrElse(registered, () => NOT_REGISTERED);
-        return { name, running: inSteps, waiting: queued, ends: ends.map(({ end, tasks }) => ({ name: end, count: tasks })) };
-      }).sort((left, right) => left.name.localeCompare(right.name)),
+      workflows: installed
+        .map(({ name, registered }) => {
+          const { queued, inSteps, ends } = Option.getOrElse(registered, () => NOT_REGISTERED);
+          return { name, running: inSteps, waiting: queued, ends: ends.map(({ end, tasks }) => ({ name: end, count: tasks })) };
+        })
+        .sort((left, right) => left.name.localeCompare(right.name)),
     };
   } catch {
     return { status: "unreadable" };

@@ -66,11 +66,15 @@ export const challengeIn = (options: unknown): string => decodeRequest(options).
 export async function createSoftwarePasskey(relyingPartyId: string, { verifiesPerson } = { verifiesPerson: true }): Promise<SoftwarePasskey> {
   const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   const { x, y } = await publicCoordinatesOf(pair.publicKey);
-  const coseKey = encodeCbor(new Map<Cbor, Cbor>([
-    [1, 2], [3, -7], [-1, 1],
-    [-2, new Uint8Array(Buffer.from(x, "base64url"))],
-    [-3, new Uint8Array(Buffer.from(y, "base64url"))],
-  ]));
+  const coseKey = encodeCbor(
+    new Map<Cbor, Cbor>([
+      [1, 2],
+      [3, -7],
+      [-1, 1],
+      [-2, new Uint8Array(Buffer.from(x, "base64url"))],
+      [-3, new Uint8Array(Buffer.from(y, "base64url"))],
+    ]),
+  );
   const rawId = crypto.getRandomValues(new Uint8Array(16));
   const credentialId = base64Url(rawId);
   const rpIdHash = await sha256(new TextEncoder().encode(relyingPartyId));

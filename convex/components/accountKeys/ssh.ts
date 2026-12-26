@@ -17,7 +17,12 @@ const sealedFailure = (e: { readonly message: string }) => new Error(`the accoun
 const arrayBuffer = (bytes: Uint8Array): ArrayBuffer => bytes.slice().buffer;
 
 const keyRow = async (db: DatabaseReader, accountId: string) =>
-  Option.fromNullOr(await db.query("sshKeys").withIndex("by_account", (q) => q.eq("accountId", accountId)).unique());
+  Option.fromNullOr(
+    await db
+      .query("sshKeys")
+      .withIndex("by_account", (q) => q.eq("accountId", accountId))
+      .unique(),
+  );
 
 const sealedKey = v.object({ sealedPrivateKey: v.string(), keyVersion: v.number() });
 const sealedKeyOf = async (db: DatabaseReader, accountId: string) =>

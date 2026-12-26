@@ -54,9 +54,19 @@ test("the first access tokens make one key, apart from worker keys, and worker g
     const now = Date.now();
     const setup = await t.run(async (ctx) => {
       const accountId = await ctx.db.insert("accounts", { username: "owner", webAuthnUserId: "owner", createdAt: now });
-      const deviceId = await ctx.db.insert("linkedDevices", { accountId, kind: "computer", nickname: "fixture", publicKey: machinePublicKey, trusted: false, firstSeenAt: now });
+      const deviceId = await ctx.db.insert("linkedDevices", {
+        accountId,
+        kind: "computer",
+        nickname: "fixture",
+        publicKey: machinePublicKey,
+        trusted: false,
+        firstSeenAt: now,
+      });
       await ctx.db.insert("sessions", { accountId, deviceId, tokenHash, origin: "signInRequest", createdAt: now, expiresAt: now + 180_000 });
-      const organizationId = await ctx.db.insert("organizations", { name: "jive-sh", convexServer: { hosting: "managed", team: 1, url: "https://fixture.convex.cloud" } });
+      const organizationId = await ctx.db.insert("organizations", {
+        name: "jive-sh",
+        convexServer: { hosting: "managed", team: 1, url: "https://fixture.convex.cloud" },
+      });
       await ctx.db.insert("organizationMemberships", { organizationId, accountId, role: "owner" });
       return { organizationId, deviceId };
     });
@@ -64,10 +74,18 @@ test("the first access tokens make one key, apart from worker keys, and worker g
     const jwks = async () => publishedKeys(await (await t.fetch("/.well-known/jwks.json")).json());
     const signedWorkerRequest = async () => {
       const signedAt = Date.now();
-      const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, machine.privateKey, new TextEncoder().encode(
-        workerRequestMessage({ organization: "jive-sh", purpose: "work", signedAt, sessionHash: tokenHash }),
-      ));
-      return { organization: "jive-sh" as const, purpose: "work" as const, signedAt, sessionToken: "owner-session", signature: toBase64Url(new Uint8Array(signature)) };
+      const signature = await crypto.subtle.sign(
+        { name: "ECDSA", hash: "SHA-256" },
+        machine.privateKey,
+        new TextEncoder().encode(workerRequestMessage({ organization: "jive-sh", purpose: "work", signedAt, sessionHash: tokenHash })),
+      );
+      return {
+        organization: "jive-sh" as const,
+        purpose: "work" as const,
+        signedAt,
+        sessionToken: "owner-session",
+        signature: toBase64Url(new Uint8Array(signature)),
+      };
     };
 
     expect(await jwks()).toEqual({ keys: [] });
@@ -82,7 +100,10 @@ test("the first access tokens make one key, apart from worker keys, and worker g
     const bound = await t.action(accessToken, deviceArgs);
     expect(bound).toHaveProperty("workerDeployment", "https://fixture.convex.cloud");
     expect(tokenParts(bound.token).claims).toMatchObject({
-      device: setup.deviceId, deviceName: "fixture", devicePublicKey: machinePublicKey, deviceExpiresAt: bound.expiresAt,
+      device: setup.deviceId,
+      deviceName: "fixture",
+      devicePublicKey: machinePublicKey,
+      deviceExpiresAt: bound.expiresAt,
     });
     expect(bound.expiresAt).toBeLessThanOrEqual(now + 180_000);
 
@@ -92,12 +113,14 @@ test("the first access tokens make one key, apart from worker keys, and worker g
 
     // With jive-sh's worker key, the JWKS serves it first as before, worker grants use it, and access tokens don't.
     const workerKey = await workerSigningFixture("jive-sh", sealing);
-    await t.run(async (ctx) => { await ctx.runMutation(seedWorkerKey, { value: { ...workerKey, organizationId: setup.organizationId } }); });
+    await t.run(async (ctx) => {
+      await ctx.runMutation(seedWorkerKey, { value: { ...workerKey, organizationId: setup.organizationId } });
+    });
     expect((await jwks()).keys).toEqual([workerKey.publicKey, expect.objectContaining({ kid: accessKid })]);
     expect(tokenParts((await t.action(workerToken, await signedWorkerRequest())).token).header).toHaveProperty("kid", workerKey.keyId);
     expect(tokenParts((await t.action(accessToken, { sessionToken: "owner-session", organization: "jive-sh" })).token).header).toHaveProperty("kid", accessKid);
     expect(await counts()).toEqual({ workerSigningKeys: 1, accessTokenSigningKeys: 1 });
-    await t.run(ctx => ctx.db.patch(setup.deviceId, { signedOutAt: Date.now() }));
+    await t.run((ctx) => ctx.db.patch(setup.deviceId, { signedOutAt: Date.now() }));
     await expect(t.action(accessToken, deviceArgs)).rejects.toThrow("no active linked computer key");
   } finally {
     restoreVariables();

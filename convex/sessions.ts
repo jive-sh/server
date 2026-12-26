@@ -72,29 +72,36 @@ export const passkeyProviders = query({
       .withIndex("by_account_and_expiry", (q) => q.eq("accountId", session.accountId).gt("expiresAt", Date.now()))
       .collect();
     const ready = unexpired.filter((entry) => !isRevoked(entry) && Option.contains(Option.fromUndefinedOr(entry.passkeyProviderEnabled), true));
-    const entries = await Promise.all(ready.map(async (entry) => {
-      const maybeDevice = await deviceOfSession(ctx.db, entry);
-      return {
-        // 0 for a report from before the time was kept, so it comes last.
-        reportedAt: Option.getOrElse(Option.fromUndefinedOr(entry.passkeyProviderUpdatedAt), () => 0),
-        shown: {
-          sessionId: entry._id,
-          ...Option.match(maybeDevice, {
-            onNone: () => ({}),
-            onSome: (device) => ({ deviceId: device._id, kind: device.kind, ...optionalField("name", shownNameOf(device)), ...Struct.pick(device, ["osName"]) }),
-          }),
-          thisSession: entry._id === session._id,
-          thisDevice: Option.exists(maybeDevice, ({ _id }) => isOnDevice(session, _id)),
-          passkeyProviderEnabled: true as const,
-          ...Struct.pick(entry, ["passkeyProviderUpdatedAt"]),
-        },
-      };
-    }));
-    return entries.sort((a, b) =>
-      Number(b.shown.thisDevice) - Number(a.shown.thisDevice)
-      || b.reportedAt - a.reportedAt
-      || a.shown.sessionId.localeCompare(b.shown.sessionId),
-    ).map(({ shown }) => shown);
+    const entries = await Promise.all(
+      ready.map(async (entry) => {
+        const maybeDevice = await deviceOfSession(ctx.db, entry);
+        return {
+          // 0 for a report from before the time was kept, so it comes last.
+          reportedAt: Option.getOrElse(Option.fromUndefinedOr(entry.passkeyProviderUpdatedAt), () => 0),
+          shown: {
+            sessionId: entry._id,
+            ...Option.match(maybeDevice, {
+              onNone: () => ({}),
+              onSome: (device) => ({
+                deviceId: device._id,
+                kind: device.kind,
+                ...optionalField("name", shownNameOf(device)),
+                ...Struct.pick(device, ["osName"]),
+              }),
+            }),
+            thisSession: entry._id === session._id,
+            thisDevice: Option.exists(maybeDevice, ({ _id }) => isOnDevice(session, _id)),
+            passkeyProviderEnabled: true as const,
+            ...Struct.pick(entry, ["passkeyProviderUpdatedAt"]),
+          },
+        };
+      }),
+    );
+    return entries
+      .sort(
+        (a, b) => Number(b.shown.thisDevice) - Number(a.shown.thisDevice) || b.reportedAt - a.reportedAt || a.shown.sessionId.localeCompare(b.shown.sessionId),
+      )
+      .map(({ shown }) => shown);
   },
 });
 

@@ -23,14 +23,19 @@ const encodePackageName = Schema.encodeSync(Schema.Struct({ packageName: Schema.
 
 async function fixture() {
   const t = convexTest(schema, modules);
-  const makeAccount = (sessionToken: string) => t.run(async ({ db }) => {
-    const createdAt = Date.now();
-    const accountId = await db.insert("accounts", { username: sessionToken, webAuthnUserId: sessionToken, createdAt });
-    const sessionId = await db.insert("sessions", {
-      accountId, tokenHash: await sha256Hex(sessionToken), origin: "browser", createdAt, expiresAt: createdAt + 24 * FEEDBACK_WINDOW_MS,
+  const makeAccount = (sessionToken: string) =>
+    t.run(async ({ db }) => {
+      const createdAt = Date.now();
+      const accountId = await db.insert("accounts", { username: sessionToken, webAuthnUserId: sessionToken, createdAt });
+      const sessionId = await db.insert("sessions", {
+        accountId,
+        tokenHash: await sha256Hex(sessionToken),
+        origin: "browser",
+        createdAt,
+        expiresAt: createdAt + 24 * FEEDBACK_WINDOW_MS,
+      });
+      return { accountId, sessionToken, sessionId };
     });
-    return { accountId, sessionToken, sessionId };
-  });
   const author = await makeAccount("alice");
   const reader = await makeAccount("reader");
   const moderator = await makeAccount("moderator");
@@ -82,7 +87,9 @@ test("each section has its own paged reads; text is stored as typed and comments
   const firstPage = await read(reader.sessionToken, firstPageOf(1));
   expect(firstPage.page.map(({ postId }) => postId)).toEqual([third]);
   const secondPage = await t.query(refs.listPosts, {
-    sessionToken: reader.sessionToken, section: "platform", paginationOpts: { cursor: firstPage.continueCursor, numItems: 2 },
+    sessionToken: reader.sessionToken,
+    section: "platform",
+    paginationOpts: { cursor: firstPage.continueCursor, numItems: 2 },
   });
   expect(secondPage.page.map(({ postId }) => postId)).toEqual([second, first]);
   expect(nthOf(secondPage.page, 1)).toMatchObject({ title, body, author: { username: "alice" }, canEdit: false, canRemove: false });
@@ -118,11 +125,19 @@ test("only authors edit; authors and jive-sh owners remove posts and comments", 
   }
   await t.action(refs.editPost, { sessionToken: author.sessionToken, postId, title: " Edited ", body: " Edited body " });
   await t.mutation(refs.editComment, { sessionToken: reader.sessionToken, commentId, body: " Edited comment " });
-  expect((await read(moderator.sessionToken)).page).toMatchObject([{
-    title: " Edited ", body: " Edited body ", editedAt: expect.any(Number), canEdit: false, canRemove: true,
-  }]);
+  expect((await read(moderator.sessionToken)).page).toMatchObject([
+    {
+      title: " Edited ",
+      body: " Edited body ",
+      editedAt: expect.any(Number),
+      canEdit: false,
+      canRemove: true,
+    },
+  ]);
   const comments = (sessionToken: string) => t.query(refs.listComments, { sessionToken, postId, paginationOpts: page });
-  expect((await comments(reader.sessionToken)).page).toMatchObject([{ body: " Edited comment ", editedAt: expect.any(Number), canEdit: true, canRemove: true }]);
+  expect((await comments(reader.sessionToken)).page).toMatchObject([
+    { body: " Edited comment ", editedAt: expect.any(Number), canEdit: true, canRemove: true },
+  ]);
   await t.mutation(refs.deleteComment, { sessionToken: moderator.sessionToken, commentId });
   expect((await comments(reader.sessionToken)).page).toEqual([]);
   const ownComment = await t.mutation(refs.createComment, { sessionToken: reader.sessionToken, postId, body: "Mine" });
@@ -151,7 +166,10 @@ test("racing votes count once per account, can flip or clear, and sort posts by 
     expect(await vote(reader.sessionToken, 0)).toEqual({ score: 2, myVote: 0 });
     expect(await vote(reader.sessionToken, 0)).toEqual({ score: 2, myVote: 0 });
   }
-  expect((await read(author.sessionToken)).page).toMatchObject([{ postId, score: 2, myVote: 1 }, { postId: later, score: 0, myVote: 0 }]);
+  expect((await read(author.sessionToken)).page).toMatchObject([
+    { postId, score: 2, myVote: 1 },
+    { postId: later, score: 0, myVote: 0 },
+  ]);
   expect((await t.query(refs.listComments, { sessionToken: reader.sessionToken, postId, paginationOpts: page })).page).toMatchObject([
     { commentId, score: 2, myVote: 0 },
   ]);
@@ -187,8 +205,10 @@ test("blank and overlength text is refused on creation and edit", async () => {
   const postId = await t.action(refs.createPost, { ...platform, sessionToken });
   const commentId = await t.mutation(refs.createComment, { postId, body: "Some text", sessionToken });
   for (const { title, body, label } of [
-    { title: "  ", body: platform.body, label: "Title" }, { title: "t".repeat(titleLimit + 1), body: platform.body, label: "Title" },
-    { title: platform.title, body: "  ", label: "Post" }, { title: platform.title, body: "p".repeat(postLimit + 1), label: "Post" },
+    { title: "  ", body: platform.body, label: "Title" },
+    { title: "t".repeat(titleLimit + 1), body: platform.body, label: "Title" },
+    { title: platform.title, body: "  ", label: "Post" },
+    { title: platform.title, body: "p".repeat(postLimit + 1), label: "Post" },
   ]) {
     expect(await refusal(t.action(refs.createPost, { ...platform, title, body, sessionToken }))).toContain(label);
     expect(await refusal(t.action(refs.editPost, { postId, title, body, sessionToken }))).toContain(label);
@@ -233,7 +253,11 @@ test("non-Platform sections may name one real public npm package, checked before
       const postId = await create(section, packageName);
       const list = () => t.query(refs.listPosts, { section, sessionToken: reader.sessionToken, paginationOpts: page });
       const count = requests.length;
-      expect(await refusal(t.action(refs.editPost, { title: platform.title, body: platform.body, postId, packageName: "replacement", sessionToken: reader.sessionToken }))).toBe(ONLY_AUTHOR);
+      expect(
+        await refusal(
+          t.action(refs.editPost, { title: platform.title, body: platform.body, postId, packageName: "replacement", sessionToken: reader.sessionToken }),
+        ),
+      ).toBe(ONLY_AUTHOR);
       expect(requests).toHaveLength(count);
       expect((await list()).page).toMatchObject([{ postId, packageName }]);
       await t.action(refs.editPost, { postId, title: platform.title, body: platform.body, sessionToken });

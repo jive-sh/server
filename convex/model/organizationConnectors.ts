@@ -45,7 +45,10 @@ async function connectedGithubLogin(ctx: QueryCtx, organization: Doc<"organizati
 
 /** Reads what is recorded of the organization. The caller has decided that whoever asks is a member. */
 export async function readConnectors(ctx: QueryCtx, organization: Doc<"organizations">): Promise<Array<Infer<typeof organizationConnector>>> {
-  const repositories = await ctx.db.query("codeRepositories").withIndex("by_organization", (q) => q.eq("organizationId", organization._id)).collect();
+  const repositories = await ctx.db
+    .query("codeRepositories")
+    .withIndex("by_organization", (q) => q.eq("organizationId", organization._id))
+    .collect();
   const named = new Map<string, Infer<typeof codeRepository>>(repositories.map(({ _id, owner, name }) => [_id, { owner, name }]));
   const { hasToken } = await ctx.runQuery(components.accountKeys.npmConnection.status, { organizationId: organization._id });
   const packages = await ctx.runQuery(components.packageRegistryNpm.resource.packagesOfCodeRepositories, { codeRepositoryIds: [...named.keys()] });
@@ -55,16 +58,25 @@ export async function readConnectors(ctx: QueryCtx, organization: Doc<"organizat
     {
       kind: "github",
       state: Option.isSome(maybeConnectedLogin) ? "connected" : "notConnected",
-      ...optionalField("account", Option.orElse(maybeConnectedLogin, () => maybeBoundLogin)),
+      ...optionalField(
+        "account",
+        Option.orElse(maybeConnectedLogin, () => maybeBoundLogin),
+      ),
       resources: { repositories: [...named.values()].sort((left, right) => byName(`${left.owner}/${left.name}`, `${right.owner}/${right.name}`)) },
     },
     {
       kind: "npm",
       state: hasToken ? "connected" : "notConnected",
       resources: {
-        packages: Arr.getSomes(packages.map(({ packageName, codeRepositoryId, lastProvisionedAt }) =>
-          Option.map(Option.fromUndefinedOr(named.get(codeRepositoryId)), (repository) => ({ name: packageName, codeRepository: repository, lastProvisionedAt }))))
-          .sort((left, right) => byName(left.name, right.name)),
+        packages: Arr.getSomes(
+          packages.map(({ packageName, codeRepositoryId, lastProvisionedAt }) =>
+            Option.map(Option.fromUndefinedOr(named.get(codeRepositoryId)), (repository) => ({
+              name: packageName,
+              codeRepository: repository,
+              lastProvisionedAt,
+            })),
+          ),
+        ).sort((left, right) => byName(left.name, right.name)),
       },
     },
     Option.match(Option.fromUndefinedOr(organization.convexServer), {
@@ -101,18 +113,26 @@ type Mount = keyof typeof installedConnectors;
 
 async function recordedResources(ctx: QueryCtx, organization: Doc<"organizations">, system: string): Promise<Resource[]> {
   if (system !== "npm" && system !== "github") return [];
-  const repositories = await ctx.db.query("codeRepositories").withIndex("by_organization", (q) => q.eq("organizationId", organization._id)).collect();
+  const repositories = await ctx.db
+    .query("codeRepositories")
+    .withIndex("by_organization", (q) => q.eq("organizationId", organization._id))
+    .collect();
   if (system === "github") {
-    return repositories.map(({ _id, owner, name }) => ({
-      type: "repository", id: _id, name: owner + "/" + name,
-      url: "https://github.com/" + encodeURIComponent(owner) + "/" + encodeURIComponent(name),
-    })).sort((left, right) => byName(left.name, right.name));
+    return repositories
+      .map(({ _id, owner, name }) => ({
+        type: "repository",
+        id: _id,
+        name: owner + "/" + name,
+        url: "https://github.com/" + encodeURIComponent(owner) + "/" + encodeURIComponent(name),
+      }))
+      .sort((left, right) => byName(left.name, right.name));
   }
   const codeRepositoryIds = new Set<string>(repositories.map(({ _id }) => _id));
   const packages = await ctx.runQuery(components.packageRegistryNpm.resource.packagesOfCodeRepositories, {
     codeRepositoryIds: [...codeRepositoryIds],
   });
-  return packages.filter(({ codeRepositoryId }) => codeRepositoryIds.has(codeRepositoryId))
+  return packages
+    .filter(({ codeRepositoryId }) => codeRepositoryIds.has(codeRepositoryId))
     .map(({ packageName }) => ({ type: "package", id: packageName, name: packageName }))
     .sort((left, right) => byName(left.name, right.name));
 }
@@ -133,17 +153,20 @@ async function readMount(ctx: QueryCtx, mount: Mount, organization: string) {
   // Only an npm session ends for good; the other systems' connections renew themselves.
   const isEnded = (maybeExpiresAt: Option.Option<number>) =>
     connectorIdentity[mount].system === "npm" && Option.exists(maybeExpiresAt, (expiresAt) => expiresAt <= Date.now());
-  const connections = attached.filter((connection) => !isEnded(Option.fromNullOr(connection.expiresAt)))
+  const connections = attached
+    .filter((connection) => !isEnded(Option.fromNullOr(connection.expiresAt)))
     .map(({ connection, account }): Attached => ({ accountId: account.id, connectionId: mount + ":" + connection, accountName: account.name }));
   return { types, connections };
 }
 
 export async function readWorkflowConnections(ctx: QueryCtx, organization: Doc<"organizations">["_id"]) {
-  const groups = await Promise.all(Struct.keys(installedConnectors).map(async (mount) => {
-    const { types, connections } = await readMount(ctx, mount, organization);
-    const declared = types.map(({ provider, type }) => ({ provider, type }));
-    return connections.map(({ connectionId }) => ({ connection: connectionId, system: connectorIdentity[mount].system, types: declared }));
-  }));
+  const groups = await Promise.all(
+    Struct.keys(installedConnectors).map(async (mount) => {
+      const { types, connections } = await readMount(ctx, mount, organization);
+      const declared = types.map(({ provider, type }) => ({ provider, type }));
+      return connections.map(({ connectionId }) => ({ connection: connectionId, system: connectorIdentity[mount].system, types: declared }));
+    }),
+  );
   return groups.flat();
 }
 
@@ -151,10 +174,12 @@ export async function readWorkflowConnections(ctx: QueryCtx, organization: Doc<"
 export async function readWorkflowResourceConnections(ctx: QueryCtx, organization: Doc<"organizations">) {
   const connections = await readWorkflowConnections(ctx, organization._id);
   const isSole = (system: string) => connections.filter((connection) => connection.system === system).length === 1;
-  return Promise.all(connections.map(async (connection) => ({
-    ...connection,
-    resources: isSole(connection.system) ? await recordedResources(ctx, organization, connection.system) : [],
-  })));
+  return Promise.all(
+    connections.map(async (connection) => ({
+      ...connection,
+      resources: isSole(connection.system) ? await recordedResources(ctx, organization, connection.system) : [],
+    })),
+  );
 }
 
 /** One system in one category, gathered from every mounted connector of it. */
@@ -176,25 +201,36 @@ async function showSystem(ctx: QueryCtx, organization: Doc<"organizations">, { i
   const { system, name } = identity;
   const isLegacyNpm = system === "npm" && (await ctx.runQuery(components.accountKeys.npmConnection.status, { organizationId: organization._id })).hasToken;
   const maybeConnect: Option.Option<ConnectDeclaration> = isLegacyNpm ? Option.none() : Option.map(installedDriver(system), ({ driver }) => driver.declaration);
-  const attached = [...accounts.values()].map(({ connectionId, accountName }): ShownConnection => ({ connectionId, maybeAccountName: Option.some(accountName) }));
+  const attached = [...accounts.values()].map(({ connectionId, accountName }): ShownConnection => ({
+    connectionId,
+    maybeAccountName: Option.some(accountName),
+  }));
   const shown = isLegacyNpm && attached.length === 0 ? [{ connectionId: "legacy-npm", maybeAccountName: Option.none() }] : attached;
   const resourceTypes = [...gathered].sort(byName);
   // Legacy Jive resource records belong to the organization. Only a sole connection can own them unambiguously.
   const resources = shown.length === 1 ? (await recordedResources(ctx, organization, system)).filter(({ type }) => resourceTypes.includes(type)) : [];
   const nameOf = ({ maybeAccountName }: ShownConnection) => Option.getOrElse(maybeAccountName, () => "");
   return {
-    system, name,
+    system,
+    name,
     connectHosts: Option.isSome(maybeConnect) ? ["app" as const] : [],
     ...encodeConnect({ connect: maybeConnect }),
     resourceTypes,
-    connections: [...shown].sort((left, right) => byName(nameOf(left), nameOf(right)) || byName(left.connectionId, right.connectionId))
+    connections: [...shown]
+      .sort((left, right) => byName(nameOf(left), nameOf(right)) || byName(left.connectionId, right.connectionId))
       .map(({ connectionId, maybeAccountName }) => ({ connectionId, ...encodeAccountName({ accountName: maybeAccountName }), resources })),
   };
 }
 
 /** The new view groups the mounted connectors by their own declared providers, using their declared provider types. */
-export async function readConnectorGroups(ctx: QueryCtx, organization: Doc<"organizations">, canConnect: boolean): Promise<Infer<typeof organizationConnectorGroups>> {
-  const mounts = await Promise.all(Struct.keys(installedConnectors).map(async (mount) => ({ identity: connectorIdentity[mount], ...await readMount(ctx, mount, organization._id) })));
+export async function readConnectorGroups(
+  ctx: QueryCtx,
+  organization: Doc<"organizations">,
+  canConnect: boolean,
+): Promise<Infer<typeof organizationConnectorGroups>> {
+  const mounts = await Promise.all(
+    Struct.keys(installedConnectors).map(async (mount) => ({ identity: connectorIdentity[mount], ...(await readMount(ctx, mount, organization._id)) })),
+  );
   const systems = new Map<string, GatheredSystem>();
   for (const { identity, types, connections } of mounts) {
     for (const { provider: kind, type } of types) {
@@ -210,11 +246,16 @@ export async function readConnectorGroups(ctx: QueryCtx, organization: Doc<"orga
       }
     }
   }
-  const shown = await Promise.all([...systems.values()].map(async (gathered) => ({ kind: gathered.kind, connector: await showSystem(ctx, organization, gathered) })));
+  const shown = await Promise.all(
+    [...systems.values()].map(async (gathered) => ({ kind: gathered.kind, connector: await showSystem(ctx, organization, gathered) })),
+  );
   const categories = [...new Set(shown.map(({ kind }) => kind))].map((kind) => ({
     kind,
     name: kind.charAt(0).toUpperCase() + kind.slice(1).replaceAll("-", " "),
-    connectors: shown.filter((entry) => entry.kind === kind).map(({ connector }) => connector).sort((left, right) => byName(left.name, right.name)),
+    connectors: shown
+      .filter((entry) => entry.kind === kind)
+      .map(({ connector }) => connector)
+      .sort((left, right) => byName(left.name, right.name)),
   }));
   return { canConnect, categories: categories.sort((left, right) => byName(left.name, right.name)) };
 }

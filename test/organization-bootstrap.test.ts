@@ -36,7 +36,11 @@ const decodeKeyRequest = Schema.decodeUnknownSync(Schema.Struct({ allowedActions
 const decodeDroplet = Schema.decodeUnknownSync(Schema.Struct({ name: Schema.String, tags: Schema.Array(Schema.String), user_data: Schema.String }));
 
 /** What the fakes start with: what the deployment runs already, whether DigitalOcean's answer is lost, and whether compute is granted. */
-const USUAL: { readonly moduleHashes: ReadonlyArray<unknown>; readonly loseDropletResponse: boolean; readonly grant: boolean } = { moduleHashes: [], loseDropletResponse: false, grant: true };
+const USUAL: { readonly moduleHashes: ReadonlyArray<unknown>; readonly loseDropletResponse: boolean; readonly grant: boolean } = {
+  moduleHashes: [],
+  loseDropletResponse: false,
+  grant: true,
+};
 
 async function fixture(situation = USUAL) {
   const t = convexTest(schema, {
@@ -61,7 +65,11 @@ async function fixture(situation = USUAL) {
   const accountId = await t.run(async (ctx) => {
     const accountId = await ctx.db.insert("accounts", { username: "admin", webAuthnUserId: "bootstrap", createdAt: now, platformRole: "admin" });
     await ctx.db.insert("sessions", {
-      accountId, tokenHash: await sha256Hex(SESSION), origin: "browser", createdAt: now, expiresAt: now + 60_000,
+      accountId,
+      tokenHash: await sha256Hex(SESSION),
+      origin: "browser",
+      createdAt: now,
+      expiresAt: now + 60_000,
     });
     return accountId;
   });
@@ -69,7 +77,13 @@ async function fixture(situation = USUAL) {
   const writes = { projects: 0, deployments: 0, keys: 0, droplets: 0 };
   const userData: string[] = [];
   /** The one droplet made: none before that. */
-  const droplets: Array<{ readonly id: number; readonly name: string; readonly status: string; readonly tags: ReadonlyArray<string>; readonly region: { readonly slug: string } }> = [];
+  const droplets: Array<{
+    readonly id: number;
+    readonly name: string;
+    readonly status: string;
+    readonly tags: ReadonlyArray<string>;
+    readonly region: { readonly slug: string };
+  }> = [];
   const deployment = { name: "new-deployment", deploymentType: "prod", deploymentUrl: DEPLOYMENT, kind: "cloud", reference: "production" };
   environment({
     CONVEX_TEAM_ACCESS_TOKEN: TOKEN,
@@ -80,76 +94,98 @@ async function fixture(situation = USUAL) {
     CONNECTION_KEY: `1:${btoa(String.fromCharCode(...new Uint8Array(32).fill(9)))}`,
     WORKER_REPORT_URL: "https://report.example/result",
   });
-  restores.push(answerRequests(async (request) => {
-    const url = new URL(request.url);
-    const response = (body: unknown) => Response.json(body);
-    if (url.origin === CONVEX_FAKE) {
-      expect(Option.fromNullOr(request.headers.get("authorization"))).toEqual(Option.some(`Bearer ${TOKEN}`));
-      if (url.pathname === "/v1/token_details") return response({ type: "teamToken", teamId: 42 });
-      if (url.pathname === "/v1/teams/42/projects/jive-server") return response({ id: 1, slug: "jive-server" });
-      if (url.pathname === "/v1/projects/1/list_deployments") return response([{ ...deployment, name: "central" }]);
-      if (url.pathname === "/v1/teams/42/projects/new-org") return writes.projects === 0
-        ? emptyResponse(404) : response({ id: 2, slug: "new-org" });
-      if (url.pathname === "/v1/teams/42/create_project") {
-        writes.projects++;
-        return response({ id: 2, slug: "new-org" });
+  restores.push(
+    answerRequests(async (request) => {
+      const url = new URL(request.url);
+      const response = (body: unknown) => Response.json(body);
+      if (url.origin === CONVEX_FAKE) {
+        expect(Option.fromNullOr(request.headers.get("authorization"))).toEqual(Option.some(`Bearer ${TOKEN}`));
+        if (url.pathname === "/v1/token_details") return response({ type: "teamToken", teamId: 42 });
+        if (url.pathname === "/v1/teams/42/projects/jive-server") return response({ id: 1, slug: "jive-server" });
+        if (url.pathname === "/v1/projects/1/list_deployments") return response([{ ...deployment, name: "central" }]);
+        if (url.pathname === "/v1/teams/42/projects/new-org") return writes.projects === 0 ? emptyResponse(404) : response({ id: 2, slug: "new-org" });
+        if (url.pathname === "/v1/teams/42/create_project") {
+          writes.projects++;
+          return response({ id: 2, slug: "new-org" });
+        }
+        if (url.pathname === "/v1/projects/2/list_deployments") return response(writes.deployments === 0 ? [] : [deployment]);
+        if (url.pathname === "/v1/projects/2/create_deployment") {
+          writes.deployments++;
+          return response(deployment);
+        }
+        if (url.pathname === "/v1/deployments/new-deployment/create_deploy_key") {
+          writes.keys++;
+          const { allowedActions, expiresAt } = decodeKeyRequest(await request.json());
+          expect(allowedActions).toContain("deployment:env:write");
+          expect(expiresAt).toBeGreaterThan(now);
+          return response({ deployKey: MANAGED_KEY });
+        }
       }
-      if (url.pathname === "/v1/projects/2/list_deployments") return response(writes.deployments === 0 ? [] : [deployment]);
-      if (url.pathname === "/v1/projects/2/create_deployment") {
-        writes.deployments++;
-        return response(deployment);
+      if (url.origin === DEPLOYMENT && url.pathname === "/api/get_config_hashes") {
+        expect(Option.fromNullOr(request.headers.get("authorization"))).toEqual(Option.some(`Convex ${MANAGED_KEY}`));
+        return response({ moduleHashes: situation.moduleHashes });
       }
-      if (url.pathname === "/v1/deployments/new-deployment/create_deploy_key") {
-        writes.keys++;
-        const { allowedActions, expiresAt } = decodeKeyRequest(await request.json());
-        expect(allowedActions).toContain("deployment:env:write");
-        expect(expiresAt).toBeGreaterThan(now);
-        return response({ deployKey: MANAGED_KEY });
+      if (url.origin === DO_FAKE) {
+        if (url.pathname === "/oauth/token")
+          return response({ access_token: "fake-access-token", refresh_token: "fake-refresh-token", expires_in: 3600, scope: WORKER_SCOPES });
+        if (url.pathname === "/v2/account") return response({ account: { team: { uuid: "jive-compute", name: "Jive compute" } } });
+        if (url.pathname === "/v2/sizes")
+          return response({ sizes: [{ slug: "fixture", vcpus: 1, memory: 2048, price_hourly: 1, regions: ["atl1"], available: true }] });
+        if (url.pathname === "/v2/tags") return response({});
+        if (url.pathname === "/v2/firewalls") return response({ firewall: { id: "fixture-firewall", name: "fixture", droplet_ids: [] } });
+        if (url.pathname === "/v2/droplets" && request.method === "POST") {
+          writes.droplets++;
+          const { name, tags, user_data } = decodeDroplet(await request.json());
+          userData.push(user_data);
+          const droplet = { id: 1, name, status: "active", tags, region: { slug: "atl1" } };
+          droplets.splice(0, 1, droplet);
+          if (situation.loseDropletResponse) throw new Error("Fake DigitalOcean accepted the POST but disconnected.");
+          return response({ droplet });
+        }
+        if (url.pathname === "/v2/droplets/1" && request.method === "GET") return response({ droplet: firstOf(droplets) });
+        if (url.pathname === "/v2/droplets") return response({ droplets });
+        if (request.method === "DELETE") return emptyResponse(204);
       }
-    }
-    if (url.origin === DEPLOYMENT && url.pathname === "/api/get_config_hashes") {
-      expect(Option.fromNullOr(request.headers.get("authorization"))).toEqual(Option.some(`Convex ${MANAGED_KEY}`));
-      return response({ moduleHashes: situation.moduleHashes });
-    }
-    if (url.origin === DO_FAKE) {
-      if (url.pathname === "/oauth/token") return response({ access_token: "fake-access-token", refresh_token: "fake-refresh-token", expires_in: 3600, scope: WORKER_SCOPES });
-      if (url.pathname === "/v2/account") return response({ account: { team: { uuid: "jive-compute", name: "Jive compute" } } });
-      if (url.pathname === "/v2/sizes") return response({ sizes: [{ slug: "fixture", vcpus: 1, memory: 2048, price_hourly: 1, regions: ["atl1"], available: true }] });
-      if (url.pathname === "/v2/tags") return response({});
-      if (url.pathname === "/v2/firewalls") return response({ firewall: { id: "fixture-firewall", name: "fixture", droplet_ids: [] } });
-      if (url.pathname === "/v2/droplets" && request.method === "POST") {
-        writes.droplets++;
-        const { name, tags, user_data } = decodeDroplet(await request.json());
-        userData.push(user_data);
-        const droplet = { id: 1, name, status: "active", tags, region: { slug: "atl1" } };
-        droplets.splice(0, 1, droplet);
-        if (situation.loseDropletResponse) throw new Error("Fake DigitalOcean accepted the POST but disconnected.");
-        return response({ droplet });
-      }
-      if (url.pathname === "/v2/droplets/1" && request.method === "GET") return response({ droplet: firstOf(droplets) });
-      if (url.pathname === "/v2/droplets") return response({ droplets });
-      if (request.method === "DELETE") return emptyResponse(204);
-    }
-    throw new Error(`Unexpected local fixture request ${request.method} ${url.origin}${url.pathname}`);
-  }));
+      throw new Error(`Unexpected local fixture request ${request.method} ${url.origin}${url.pathname}`);
+    }),
+  );
 
   const computeOrganization = await t.run((ctx) => ctx.db.insert("organizations", { name: "jive-compute-fixture" }));
   const connected = await t.action(components.computeDigitalOcean.connection.connect, {
-    organization: computeOrganization, reach: ["*"],
+    organization: computeOrganization,
+    reach: ["*"],
     requested: [{ provider: "compute", resourceType: "worker" }],
     blob: JSON.stringify({ code: "fixture", verifier: "v".repeat(43), redirectUri: "https://report.example/callback", inputs: { region: "atl1" } }),
   });
   if (connected.status !== "connected") throw new Error(JSON.stringify(connected));
   if (situation.grant) {
     await t.mutation(components.computeDigitalOcean.connection.allow, {
-      connection: connected.connection, organization: computeOrganization, holder: HOLDER,
+      connection: connected.connection,
+      organization: computeOrganization,
+      holder: HOLDER,
       grants: [{ resourceType: "worker", instance: POOL, permission: "run" }],
     });
   }
-  environment({ ORGANIZATION_BOOTSTRAP_COMPUTE: JSON.stringify({ organization: computeOrganization, connection: connected.connection, holder: HOLDER, pool: POOL, image: IMAGE, abstractVersion: "0.25.0" }) });
+  environment({
+    ORGANIZATION_BOOTSTRAP_COMPUTE: JSON.stringify({
+      organization: computeOrganization,
+      connection: connected.connection,
+      holder: HOLDER,
+      pool: POOL,
+      image: IMAGE,
+      abstractVersion: "0.25.0",
+    }),
+  });
 
   const rowOf = async (name: string) => {
-    const row = await present(t.run((ctx) => ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", name)).unique()));
+    const row = await present(
+      t.run((ctx) =>
+        ctx.db
+          .query("organizations")
+          .withIndex("by_name", (q) => q.eq("name", name))
+          .unique(),
+      ),
+    );
     return row;
   };
   const createManaged = () => t.action(api.organizations.create, { sessionToken: SESSION, name: "new-org", convexServer: { hosting: "managed" } });
@@ -164,7 +200,10 @@ test("managed create schedules one scoped worker despite concurrent bootstrap an
   await Promise.all([bootstrap(row._id), bootstrap(row._id), createManaged()]);
   await t.finishAllScheduledFunctions(() => {});
   expect(writes).toEqual({ projects: 1, deployments: 1, keys: 1, droplets: 1 });
-  expect(Option.getOrThrow(Option.fromNullishOr((await rowOf(created.name)).templateBootstrap))).toEqual({ status: "submitted", workerId: `${POOL}/org-${row._id}` });
+  expect(Option.getOrThrow(Option.fromNullishOr((await rowOf(created.name)).templateBootstrap))).toEqual({
+    status: "submitted",
+    workerId: `${POOL}/org-${row._id}`,
+  });
   expect(firstOf(userData)).toContain(IMAGE);
   const environment = atob(firstOf(Option.getOrThrow(matched(firstOf(userData), /echo '([^']+)' \| base64 -d > \/run\/jive\/task.env/))));
   expect(environment).toContain(`CONVEX_DEPLOY_KEY=${MANAGED_KEY}`);
@@ -224,7 +263,9 @@ test("self-hosted creation keeps its admin key in accountKeys and allocates no c
   const { t, writes, userData, rowOf, bootstrap } = await fixture();
   const name = "self-hosted";
   await t.action(api.organizations.create, {
-    sessionToken: SESSION, name, convexServer: { hosting: "selfHosted", url: "https://self-hosted.example", adminKey: SELF_HOSTED_KEY },
+    sessionToken: SESSION,
+    name,
+    convexServer: { hosting: "selfHosted", url: "https://self-hosted.example", adminKey: SELF_HOSTED_KEY },
   });
   const row = await rowOf(name);
   expect(Option.fromNullishOr(row.templateBootstrap)).toEqual(Option.none());
@@ -238,13 +279,17 @@ test("self-hosted creation keeps its admin key in accountKeys and allocates no c
 
 test("a committed claim survives an action that stops before recording any outcome", async () => {
   const { t, writes, rowOf, bootstrap } = await fixture();
-  const organizationId = await t.run(({ db }) => db.insert("organizations", {
-    name: "interrupted",
-    convexServer: { hosting: "managed", url: DEPLOYMENT, team: 42 },
-    templateBootstrap: { status: "queued", url: DEPLOYMENT },
-  }));
+  const organizationId = await t.run(({ db }) =>
+    db.insert("organizations", {
+      name: "interrupted",
+      convexServer: { hosting: "managed", url: DEPLOYMENT, team: 42 },
+      templateBootstrap: { status: "queued", url: DEPLOYMENT },
+    }),
+  );
   expect(await present(t.mutation(internal.organizationBootstraps.claim, { organizationId }))).toEqual({
-    name: "interrupted", url: DEPLOYMENT, team: 42,
+    name: "interrupted",
+    url: DEPLOYMENT,
+    team: 42,
   });
   await bootstrap(organizationId);
   expect(Option.getOrThrow(Option.fromNullishOr((await rowOf("interrupted")).templateBootstrap))).toMatchObject({ status: "claimed" });
@@ -257,17 +302,43 @@ test("retrying creation can queue bootstrap for an empty managed organization fr
   const name = "new-org";
   await t.run(async ({ db }) => {
     const organizationId = await db.insert("organizations", {
-      name, createdByAccountId: accountId, ownerAccountId: accountId,
+      name,
+      createdByAccountId: accountId,
+      ownerAccountId: accountId,
       convexServer: { hosting: "managed", url: DEPLOYMENT, team: 42 },
     });
     await db.insert("organizationMemberships", { organizationId, accountId, role: "owner" });
     await db.insert("organizationCreations", {
-      name, accountId, projectRequested: true, deploymentRequested: true, project: { id: 2, slug: name, team: 42 },
+      name,
+      accountId,
+      projectRequested: true,
+      deploymentRequested: true,
+      project: { id: 2, slug: name, team: 42 },
     });
   });
   const created = await Promise.all([createManaged(), createManaged()]);
-  expect(created).toEqual([{ name, convexServer: { hosting: "managed", url: DEPLOYMENT } }, { name, convexServer: { hosting: "managed", url: DEPLOYMENT } }]);
+  expect(created).toEqual([
+    { name, convexServer: { hosting: "managed", url: DEPLOYMENT } },
+    { name, convexServer: { hosting: "managed", url: DEPLOYMENT } },
+  ]);
   await t.finishAllScheduledFunctions(() => {});
   expect(Option.fromNullishOr((await rowOf(name)).templateBootstrap)).not.toEqual(Option.none());
-  expect(await present(t.run(async ({ db }) => Option.getOrThrow(Option.fromNullishOr((await present(db.query("organizationCreations").withIndex("by_name", (q) => q.eq("name", name)).unique())).bootstrapQueued))))).toBe(true);
+  expect(
+    await present(
+      t.run(async ({ db }) =>
+        Option.getOrThrow(
+          Option.fromNullishOr(
+            (
+              await present(
+                db
+                  .query("organizationCreations")
+                  .withIndex("by_name", (q) => q.eq("name", name))
+                  .unique(),
+              )
+            ).bootstrapQueued,
+          ),
+        ),
+      ),
+    ),
+  ).toBe(true);
 });

@@ -31,10 +31,14 @@ const decodeInstance = Schema.decodeUnknownOption(Schema.Struct({ name: Schema.S
 export const convexDeploymentOrganization: ResourceImplementation = {
   packageName: CONVEX_DEPLOYMENT_IMPLEMENTATION,
   async ensureInstance(ctx, { instance, caller, organizationName }): Promise<ProvisionResult> {
-    const allowed = await Effect.runPromise(Effect.result(ProvisionActor.$match(caller.actor, {
-      Pipeline: ({ job }) => authorizeSharedPipelineDeployJob(job),
-      Person: () => Effect.void,
-    })));
+    const allowed = await Effect.runPromise(
+      Effect.result(
+        ProvisionActor.$match(caller.actor, {
+          Pipeline: ({ job }) => authorizeSharedPipelineDeployJob(job),
+          Person: () => Effect.void,
+        }),
+      ),
+    );
     if (Result.isFailure(allowed)) return refused(`Jive refuses the Convex server's deploy key: ${allowed.failure.reason}`);
     if (!Option.exists(decodeInstance(instance), ({ name }) => name === organizationName)) {
       return refused(`a convex-deployment instance is { name } naming the repository's organization, ${organizationName}; got ${JSON.stringify(instance)}`);
@@ -47,7 +51,12 @@ export const convexDeploymentOrganization: ResourceImplementation = {
     const decided = await ctx.runQuery(internal.organizations.deployTarget, target);
     if (decided.status === "refused") return refused(decided.reason);
     const server = decided.convexServer;
-    const ready = (outputs: Record<string, string>): ProvisionResult => ({ status: "ready", instanceId: caller.organizationId, instance: { name: organizationName }, outputs });
+    const ready = (outputs: Record<string, string>): ProvisionResult => ({
+      status: "ready",
+      instanceId: caller.organizationId,
+      instance: { name: organizationName },
+      outputs,
+    });
     const bind = async () => await ctx.runMutation(internal.organizations.bindConvexServer, target);
     if (server.hosting === "selfHosted") {
       if (ProvisionActor.$is("Person")(caller.actor)) {
@@ -65,13 +74,18 @@ export const convexDeploymentOrganization: ResourceImplementation = {
       step = "bind it to this repository";
       const bound = await bind();
       if (bound.status === "refused") return refused(bound.reason);
-      const mayManageEnvironment = ProvisionActor.$is("Pipeline")(caller.actor) &&
-        decided.mayManageEnvironment && bound.mayManageEnvironment &&
-        bound.convexServer.hosting === "managed" && bound.convexServer.team === server.team &&
+      const mayManageEnvironment =
+        ProvisionActor.$is("Pipeline")(caller.actor) &&
+        decided.mayManageEnvironment &&
+        bound.mayManageEnvironment &&
+        bound.convexServer.hosting === "managed" &&
+        bound.convexServer.team === server.team &&
         bound.convexServer.url === mintable.deployment.deploymentUrl;
       step = "mint its deploy key";
       const deployKey = await mintDeployKey({
-        deployment: mintable.deployment, mayManageEnvironment, keyName: `jive-${caller.repository.owner}-${caller.repository.name}-${ProvisionActor.$match(caller.actor, { Pipeline: () => "", Person: () => "person-" })}${Date.now()}`,
+        deployment: mintable.deployment,
+        mayManageEnvironment,
+        keyName: `jive-${caller.repository.owner}-${caller.repository.name}-${ProvisionActor.$match(caller.actor, { Pipeline: () => "", Person: () => "person-" })}${Date.now()}`,
       });
       return ready({ hosting: server.hosting, url: server.url, deployKey });
     } catch {

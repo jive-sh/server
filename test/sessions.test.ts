@@ -29,7 +29,11 @@ describe("opening a session", () => {
       const source = await Bun.file(resolve(CONVEX_DIR, file)).text();
       for (const match of source.matchAll(SESSION_INSERT)) inserts.push(`${match.slice(1).join("")} in ${file}`);
     }
-    expect(inserts.sort()).toEqual(Object.entries(WRITERS).map(([table, file]) => `${table} in ${file}`).sort());
+    expect(inserts.sort()).toEqual(
+      Object.entries(WRITERS)
+        .map(([table, file]) => `${table} in ${file}`)
+        .sort(),
+    );
   });
 
   test("each session module's insert is reached only from its check", async () => {

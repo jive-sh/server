@@ -56,14 +56,21 @@ export function repositoryRegistrationOf(input: {
 
 /** The code repository registered by both of GitHub's immutable ids. */
 export const repositoryWithIds = async (db: DatabaseReader, ids: { readonly repositoryId: string; readonly repositoryOwnerId: string }) =>
-  Option.fromNullOr(await db
-    .query("codeRepositories")
-    .withIndex("by_github_ids", (q) => q.eq("repositoryId", ids.repositoryId).eq("repositoryOwnerId", ids.repositoryOwnerId))
-    .unique());
+  Option.fromNullOr(
+    await db
+      .query("codeRepositories")
+      .withIndex("by_github_ids", (q) => q.eq("repositoryId", ids.repositoryId).eq("repositoryOwnerId", ids.repositoryOwnerId))
+      .unique(),
+  );
 
 /** The organization bound to a GitHub account, by GitHub's immutable id of it. */
 export const organizationOfGithubOwner = async (db: DatabaseReader, githubOwnerId: string) =>
-  Option.fromNullOr(await db.query("organizations").withIndex("by_github_owner_id", (q) => q.eq("githubOwner.id", githubOwnerId)).unique());
+  Option.fromNullOr(
+    await db
+      .query("organizations")
+      .withIndex("by_github_owner_id", (q) => q.eq("githubOwner.id", githubOwnerId))
+      .unique(),
+  );
 
 /**
  * Opens a session for the job's code repository, found by GitHub's immutable ids, never names, registering it to its
@@ -71,10 +78,13 @@ export const organizationOfGithubOwner = async (db: DatabaseReader, githubOwnerI
  * give it now. Answers why when there is none. Callers reach it
  * only with claims `authorizePipelineCaller` accepted.
  */
-export async function insertPipelineSession(db: DatabaseWriter, input: {
-  readonly caller: PipelineCaller;
-  readonly tokenHash: string;
-}): Promise<
+export async function insertPipelineSession(
+  db: DatabaseWriter,
+  input: {
+    readonly caller: PipelineCaller;
+    readonly tokenHash: string;
+  },
+): Promise<
   | { readonly status: "opened"; readonly sessionId: Id<"pipelineSessions">; readonly expiresAt: number; readonly joinedOrganization: boolean }
   | { readonly status: "unregistered"; readonly reason: string }
 > {
@@ -90,15 +100,16 @@ export async function insertPipelineSession(db: DatabaseWriter, input: {
   // GitHub's name for it can change and be reused by another repository; the id can't, so the row follows the claims.
   const maybeRenamed = Option.filter(maybeRegistered, ({ owner, name }) => owner !== caller.repository.owner || name !== caller.repository.name);
   if (Option.isSome(maybeRenamed)) await db.patch(maybeRenamed.value._id, { owner: caller.repository.owner, name: caller.repository.name });
-  const codeRepositoryId = registration._tag === "Registered"
-    ? registration.codeRepositoryId
-    : await db.insert("codeRepositories", {
-      organizationId: registration.organizationId,
-      repositoryId: caller.repositoryId,
-      repositoryOwnerId: caller.repositoryOwnerId,
-      owner: caller.repository.owner,
-      name: caller.repository.name,
-    });
+  const codeRepositoryId =
+    registration._tag === "Registered"
+      ? registration.codeRepositoryId
+      : await db.insert("codeRepositories", {
+          organizationId: registration.organizationId,
+          repositoryId: caller.repositoryId,
+          repositoryOwnerId: caller.repositoryOwnerId,
+          owner: caller.repository.owner,
+          name: caller.repository.name,
+        });
   const now = Date.now();
   const expiresAt = now + PIPELINE_SESSION_MS;
   const sessionId = await db.insert("pipelineSessions", {
@@ -122,7 +133,12 @@ export async function insertPipelineSession(db: DatabaseWriter, input: {
 export async function livePipelineSession(db: DatabaseReader, sessionToken: string): Promise<Option.Option<PipelineSession>> {
   const tokenHash = await sha256Hex(sessionToken);
   const maybeSession = pipe(
-    Option.fromNullOr(await db.query("pipelineSessions").withIndex("by_token_hash", (q) => q.eq("tokenHash", tokenHash)).unique()),
+    Option.fromNullOr(
+      await db
+        .query("pipelineSessions")
+        .withIndex("by_token_hash", (q) => q.eq("tokenHash", tokenHash))
+        .unique(),
+    ),
     Option.filter(({ expiresAt }) => expiresAt > Date.now()),
   );
   if (Option.isNone(maybeSession)) return Option.none();

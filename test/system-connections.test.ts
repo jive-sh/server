@@ -9,7 +9,10 @@ const acme = { _id: idOf("organizations", "acme"), githubOwner: { id: "1", login
 const labs = { _id: idOf("organizations", "labs"), githubOwner: { id: "2", login: "acme-labs" } };
 
 test("serves every organization the account owns, each reaching its own GitHub account only", () => {
-  expect(githubUses([acme, labs])).toEqual([{ organization: acme._id, reach: ["acme"] }, { organization: labs._id, reach: ["acme-labs"] }]);
+  expect(githubUses([acme, labs])).toEqual([
+    { organization: acme._id, reach: ["acme"] },
+    { organization: labs._id, reach: ["acme-labs"] },
+  ]);
 });
 
 test("a repository-registered organization uses its recorded GitHub owner", () => {
@@ -30,9 +33,12 @@ test.each([
   { name: "every account", bound: { githubOwner: { id: "1", login: "*" } } },
   { name: "an empty login", bound: { githubOwner: { id: "1", login: "" } } },
   { name: "a login with a path", bound: { githubOwner: { id: "1", login: "acme/site" } } },
-] satisfies ReadonlyArray<{ readonly name: string; readonly bound: Pick<Row<"organizations">, "githubOwner"> }>)("leaves out an organization bound to $name, and keeps the others", ({ bound }) => {
-  expect(githubUses([{ _id: idOf("organizations", "other"), ...bound }, labs])).toEqual([{ organization: labs._id, reach: ["acme-labs"] }]);
-});
+] satisfies ReadonlyArray<{ readonly name: string; readonly bound: Pick<Row<"organizations">, "githubOwner"> }>)(
+  "leaves out an organization bound to $name, and keeps the others",
+  ({ bound }) => {
+    expect(githubUses([{ _id: idOf("organizations", "other"), ...bound }, labs])).toEqual([{ organization: labs._id, reach: ["acme-labs"] }]);
+  },
+);
 
 const code = { code: "c", codeVerifier: "v", redirectUri: "http://127.0.0.1:51739/callback" };
 
@@ -66,5 +72,6 @@ test("Jira accepts a code and PKCE verifier without a token or a caller-chosen r
     JSON.stringify({ ...jira, code: " " }),
     JSON.stringify({ ...jira, code: "c".repeat(4096) }),
     "not-json",
-  ]) expect(isJiraAuthorization(blob)).toBe(false);
+  ])
+    expect(isJiraAuthorization(blob)).toBe(false);
 });

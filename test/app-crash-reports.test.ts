@@ -21,18 +21,35 @@ test("phone diagnostics require the device's live session and secret, and keep t
     const accountId = await db.insert("accounts", { username: "original-name", chosenUsername: "phone-owner", webAuthnUserId: "owner", createdAt: now });
     await db.insert("usernames", { name: "phone-owner", accountId });
     const deviceId = await db.insert("linkedDevices", {
-      accountId, kind: "phone", secretHash: await sha256Hex(deviceSecret), trusted: false, firstSeenAt: now, lastCheckInAt: now, running,
+      accountId,
+      kind: "phone",
+      secretHash: await sha256Hex(deviceSecret),
+      trusted: false,
+      firstSeenAt: now,
+      lastCheckInAt: now,
+      running,
     });
-    await insertAccountSession(db, { accountId, deviceId, tokenHash: await sha256Hex(sessionToken), origin: "browser", maybePasskeyId: Option.none(), maybeAddsPasskey: Option.none() });
+    await insertAccountSession(db, {
+      accountId,
+      deviceId,
+      tokenHash: await sha256Hex(sessionToken),
+      origin: "browser",
+      maybePasskeyId: Option.none(),
+      maybeAddsPasskey: Option.none(),
+    });
   });
-  const report = { kind: "workflow-render" as const, at: now, release: running.release, runtime: running.app.runtime, stack: ["WorkflowList (index.android.bundle:1:241)"] };
+  const report = {
+    kind: "workflow-render" as const,
+    at: now,
+    release: running.release,
+    runtime: running.app.runtime,
+    stack: ["WorkflowList (index.android.bundle:1:241)"],
+  };
   const base = { sessionToken, deviceSecret, report };
   expect(await t.mutation(api.appCrashReports.record, { ...base, deviceSecret: "b".repeat(43) })).toBe(false);
   expect(await t.mutation(api.appCrashReports.record, { ...base, sessionToken: "other-session" })).toBe(false);
   expect(await t.mutation(api.appCrashReports.record, base)).toBe(true);
   expect(await t.mutation(api.appCrashReports.record, { ...base, report: { ...report, at: now - 1, stack: [] } })).toBe(true);
-  expect(await t.query(internal.appCrashReports.forPhoneCheckIns, { username: "phone-owner" })).toEqual([
-    { lastCheckInAt: now, running, reports: [report] },
-  ]);
+  expect(await t.query(internal.appCrashReports.forPhoneCheckIns, { username: "phone-owner" })).toEqual([{ lastCheckInAt: now, running, reports: [report] }]);
   expect(await t.query(internal.appCrashReports.forPhoneCheckIns, { username: "other-account" })).toEqual([]);
 });

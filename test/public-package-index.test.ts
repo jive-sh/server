@@ -61,15 +61,24 @@ test("an anonymous HTTP GET returns exactly the same JSON array and accepts the 
 test("a package that npm no longer serves remains indexed but is unavailable for installation", async () => {
   const t = await fixture();
   const name = "jive-agentic-workflow-sample";
-  await t.mutation(publishWorkflowMetadata, { name, sampledAt: 1, metadata: { status: "ready", version: "1.0.0", workflows: [{ name: "sample", resources: [] }] } });
+  await t.mutation(publishWorkflowMetadata, {
+    name,
+    sampledAt: 1,
+    metadata: { status: "ready", version: "1.0.0", workflows: [{ name: "sample", resources: [] }] },
+  });
   const realFetch = globalThis.fetch;
-  globalThis.fetch = Object.assign(async (input: string | URL | Request) => {
-    expect(String(input)).toBe("https://registry.npmjs.org/" + name + "/latest");
-    return emptyResponse(404);
-  }, { preconnect: realFetch.preconnect });
+  globalThis.fetch = Object.assign(
+    async (input: string | URL | Request) => {
+      expect(String(input)).toBe("https://registry.npmjs.org/" + name + "/latest");
+      return emptyResponse(404);
+    },
+    { preconnect: realFetch.preconnect },
+  );
   try {
     await t.action(refreshWorkflowCatalog, {});
-    expect<unknown>(await t.query(workflowCatalogPage, { after: "" })).toEqual([{ name, metadata: { status: "unavailable", ...withNulls({ version: Option.none() }) } }]);
+    expect<unknown>(await t.query(workflowCatalogPage, { after: "" })).toEqual([
+      { name, metadata: { status: "unavailable", ...withNulls({ version: Option.none() }) } },
+    ]);
     expect(await t.query(api.packageIndex.list, { kind: "workflow" })).toEqual(packages.filter(({ kind }) => kind === "workflow"));
   } finally {
     globalThis.fetch = realFetch;

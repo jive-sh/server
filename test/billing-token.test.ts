@@ -13,7 +13,9 @@ import { maybe } from "./support/calls";
 
 const variables = ["CONNECTION_KEY"];
 const before = Object.fromEntries(Object.entries(process.env).filter(([name]) => variables.includes(name)));
-beforeEach(() => { process.env["CONNECTION_KEY"] = `1:${btoa("k".repeat(32))}`; });
+beforeEach(() => {
+  process.env["CONNECTION_KEY"] = `1:${btoa("k".repeat(32))}`;
+});
 afterEach(() => {
   for (const name of variables) delete process.env[name];
   Object.assign(process.env, before);

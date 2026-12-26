@@ -11,13 +11,18 @@ const packageName = "jive-agentic-workflow-fixture";
 const registry = "https://registry.npmjs.org/";
 const tarball = registry + packageName + "/-/" + packageName + "-1.0.0.tgz";
 const generated = "package/src/generated/";
-const fixture = (settings: string) => new Map(Object.entries({
-  [generated + "workflows.ts"]: 'import { fixture } from "./fixture"; export const workflows = [fixture] as const;',
-  [generated + "fixture.ts"]: 'import { fixture as settings } from "../fixture"; export const fixture = Workflow.make({ name: "fixture", ...settings, events: {}, steps: () => ({}), lines: [] });',
-  "package/src/fixture.ts": settings,
-}).map(([name, source]) => [name, Buffer.from(source)]));
+const fixture = (settings: string) =>
+  new Map(
+    Object.entries({
+      [generated + "workflows.ts"]: 'import { fixture } from "./fixture"; export const workflows = [fixture] as const;',
+      [generated + "fixture.ts"]:
+        'import { fixture as settings } from "../fixture"; export const fixture = Workflow.make({ name: "fixture", ...settings, events: {}, steps: () => ({}), lines: [] });',
+      "package/src/fixture.ts": settings,
+    }).map(([name, source]) => [name, Buffer.from(source)]),
+  );
 const expected = [{ name: "fixture", resources: [{ name: "code", provider: "git-host", type: "repository" }] }];
-const declared = 'const provider = "git-host"; const resources = { code: { provider, type: "repository" } }; export const fixture = { task, resources } as const;';
+const declared =
+  'const provider = "git-host"; const resources = { code: { provider, type: "repository" } }; export const fixture = { task, resources } as const;';
 
 function archive(files: Map<string, Buffer>) {
   const blocks = [...files].flatMap(([name, content]) => {
@@ -25,20 +30,26 @@ function archive(files: Map<string, Buffer>) {
     header.write(name);
     header.write(content.length.toString(8), 124);
     header.write("0", 156);
-    return [header, content, Buffer.alloc((512 - content.length % 512) % 512)];
+    return [header, content, Buffer.alloc((512 - (content.length % 512)) % 512)];
   });
   return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]));
 }
 
 let restoreFetch = () => {};
-const useFetch = (answer: (request: Request) => Promise<Response>) => { restoreFetch = answerRequests(answer); };
-afterEach(() => { restoreFetch(); });
+const useFetch = (answer: (request: Request) => Promise<Response>) => {
+  restoreFetch = answerRequests(answer);
+};
+afterEach(() => {
+  restoreFetch();
+});
 
 test("reads generated definitions and their settings without evaluating package code", () => {
   expect(publishedWorkflows(fixture(declared + ' throw new Error("never run");'))).toEqual(expected);
-  expect(publishedWorkflows(fixture('export const fixture = { task, endStates: [] } as const;'))).toEqual([{ name: "fixture", resources: [] }]);
-  expect(() => publishedWorkflows(fixture('export const fixture = { task, resources: makeResources() };'))).toThrow("unsupported published workflow definition");
-  expect(() => publishedWorkflows(fixture('export const fixture = { task, ...fromUnknown };'))).toThrow("unsupported published workflow definition");
+  expect(publishedWorkflows(fixture("export const fixture = { task, endStates: [] } as const;"))).toEqual([{ name: "fixture", resources: [] }]);
+  expect(() => publishedWorkflows(fixture("export const fixture = { task, resources: makeResources() };"))).toThrow(
+    "unsupported published workflow definition",
+  );
+  expect(() => publishedWorkflows(fixture("export const fixture = { task, ...fromUnknown };"))).toThrow("unsupported published workflow definition");
 });
 
 test("verifies registry tarball and never follows a tarball outside the exact package version", async () => {
@@ -69,7 +80,9 @@ test("verifies registry tarball and never follows a tarball outside the exact pa
 test("workflow snapshots read only bindings of installed workflows from the same managed target", async () => {
   const binding = { workflow: "fixture", resource: "code", provider: "git-host", type: "repository", connection: "github:local", instance: "local/repo" };
   const pages: Array<Option.Option<string>> = [];
-  const decodeTable = Schema.decodeUnknownSync(Schema.Struct({ table: Schema.Literal("resourceBindings"), paginationOpts: Schema.Struct({ cursor: Schema.OptionFromNullOr(Schema.String) }) }));
+  const decodeTable = Schema.decodeUnknownSync(
+    Schema.Struct({ table: Schema.Literal("resourceBindings"), paginationOpts: Schema.Struct({ cursor: Schema.OptionFromNullOr(Schema.String) }) }),
+  );
   useFetch(async (request) => {
     expect(request.url).toBe("https://canonical.convex.cloud/api/query");
     const { path, args } = fieldsOf(await request.json());
@@ -79,11 +92,14 @@ test("workflow snapshots read only bindings of installed workflows from the same
     expect(path).toBe("_system/cli/tableData");
     const maybeCursor = decodeTable(args).paginationOpts.cursor;
     pages.push(maybeCursor);
-    return Option.isNone(maybeCursor) ? value({ page: [{ ...binding, workflow: "stale" }], isDone: false, continueCursor: "second" }) :
-      value({ page: [{ ...binding, _id: "ignored" }], isDone: true, continueCursor: "end" });
+    return Option.isNone(maybeCursor)
+      ? value({ page: [{ ...binding, workflow: "stale" }], isDone: false, continueCursor: "second" })
+      : value({ page: [{ ...binding, _id: "ignored" }], isDone: true, continueCursor: "end" });
   });
   expect(await readWorkflows({ url: "https://canonical.convex.cloud", token: "fixture" })).toEqual({
-    status: "read", workflows: [{ name: "fixture", running: 0, waiting: 0, ends: [] }], resourceBindings: [binding],
+    status: "read",
+    workflows: [{ name: "fixture", running: 0, waiting: 0, ends: [] }],
+    resourceBindings: [binding],
   });
   expect(pages).toEqual([Option.none(), Option.some("second")]);
 });

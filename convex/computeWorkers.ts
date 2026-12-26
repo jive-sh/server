@@ -52,7 +52,7 @@ export const callerOf = internalQuery({
     const maybeAccount = await signedInAccount(ctx.db, sessionToken);
     if (Option.isNone(maybeAccount)) return refused(NOT_SIGNED_IN);
     const accountId = maybeAccount.value._id;
-    if (Option.isNone(maybeOrganization) || !await isOwnerOf(ctx.db, maybeOrganization.value, accountId)) return refused(NOT_ALLOWED);
+    if (Option.isNone(maybeOrganization) || !(await isOwnerOf(ctx.db, maybeOrganization.value, accountId))) return refused(NOT_ALLOWED);
     return { status: "allowed", kind: "owner", organization: maybeOrganization.value, holder: `account:${accountId}` };
   },
 });
@@ -68,10 +68,17 @@ async function resolved(ctx: Pick<ActionCtx, "runQuery">, input: Infer<typeof id
   const maybeNamed = Option.fromUndefinedOr(input.connection);
   const maybeChosen = Option.isSome(maybeNamed)
     ? Arr.findFirst(connections, ({ connection }) => maybeNamed.value === connection || maybeNamed.value === "computeDigitalOcean:" + connection)
-    : connections.length === 1 ? Arr.head(connections) : Option.none();
+    : connections.length === 1
+      ? Arr.head(connections)
+      : Option.none();
   if (Option.isNone(maybeChosen)) {
-    return refused(connections.length === 0 ? "The organization has no DigitalOcean connection."
-      : Option.isNone(maybeNamed) ? "The organization has several DigitalOcean connections; name one." : "That isn't one of the organization's DigitalOcean connections.");
+    return refused(
+      connections.length === 0
+        ? "The organization has no DigitalOcean connection."
+        : Option.isNone(maybeNamed)
+          ? "The organization has several DigitalOcean connections; name one."
+          : "That isn't one of the organization's DigitalOcean connections.",
+    );
   }
   return { status: "allowed" as const, caller: { holder: caller.holder, organization: caller.organization }, connection: maybeChosen.value.connection };
 }
@@ -100,14 +107,19 @@ export const replaceGrants = internalMutation({
   handler: async (ctx, { holder, grants, ...input }) => {
     const found = await resolved(ctx, input, true);
     if (found.status !== "allowed") return found;
-    if (grants.some((wanted) => Option.isSome(Option.fromUndefinedOr(wanted.immutableId)))) return refused("DigitalOcean compute grants accept resource names only.");
+    if (grants.some((wanted) => Option.isSome(Option.fromUndefinedOr(wanted.immutableId))))
+      return refused("DigitalOcean compute grants accept resource names only.");
     if ("repository" in holder) {
       const maybeRepository = Option.fromNullOr(await ctx.db.get(holder.repository));
-      if (!Option.exists(maybeRepository, ({ organizationId }) => organizationId === found.caller.organization)) return refused("That repository isn't one of this organization's.");
+      if (!Option.exists(maybeRepository, ({ organizationId }) => organizationId === found.caller.organization))
+        return refused("That repository isn't one of this organization's.");
     }
     const named = "repository" in holder ? `repository:${holder.repository}` : found.caller.holder;
     await ctx.runMutation(components.computeDigitalOcean.connection.allow, {
-      connection: found.connection, organization: found.caller.organization, holder: named, grants,
+      connection: found.connection,
+      organization: found.caller.organization,
+      holder: named,
+      grants,
     });
     return { status: "allowed" as const, holder: named };
   },

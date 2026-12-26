@@ -27,8 +27,12 @@ async function fixture() {
     const organizationId = await db.insert("organizations", { name: "acme", seeded: true, membershipsInitialized: true });
     const ownerId = await db.insert("accounts", { username: "owner", chosenUsername: "jive-owner", webAuthnUserId: "owner", createdAt: Date.now() });
     const otherId = await db.insert("accounts", { username: "other", webAuthnUserId: "other", createdAt: Date.now() });
-    const insertSession = async (accountId: typeof ownerId, token: string, expiresAt: number, revoked: { readonly revokedAt: number } | Record<string, never> = {}) =>
-      db.insert("sessions", { accountId, tokenHash: await sha256Hex(token), origin: "browser", createdAt: Date.now(), expiresAt, ...revoked });
+    const insertSession = async (
+      accountId: typeof ownerId,
+      token: string,
+      expiresAt: number,
+      revoked: { readonly revokedAt: number } | Record<string, never> = {},
+    ) => db.insert("sessions", { accountId, tokenHash: await sha256Hex(token), origin: "browser", createdAt: Date.now(), expiresAt, ...revoked });
     const ownerSession = await insertSession(ownerId, owner.sessionToken, priorExpiry);
     await insertSession(otherId, other.sessionToken, priorExpiry);
     await insertSession(ownerId, "expired", 0);
@@ -36,7 +40,10 @@ async function fixture() {
     await db.insert("organizationMemberships", { organizationId, accountId: ownerId, role: "owner" });
     await db.insert("organizationMemberships", { organizationId, accountId: otherId, role: "member" });
     const requestId = await db.insert("signInRequests", {
-      forAccountId: ownerId, claimSecretHash: "claim-hash", expiresAt: priorExpiry, previousSignInAt: 123,
+      forAccountId: ownerId,
+      claimSecretHash: "claim-hash",
+      expiresAt: priorExpiry,
+      previousSignInAt: 123,
     });
     return { ownerSession, requestId };
   });
@@ -64,7 +71,9 @@ test("Git identity is only the caller's, and is absent from account, organizatio
   expect(beforeRequest.status).toBe("pending");
   expect(await t.query(api.accounts.gitIdentity, owner)).toEqual(emptyIdentity);
   expect(await present(ownerExpiry())).toBe(priorExpiry);
-  expect(await t.mutation(api.accounts.setGitIdentity, { ...owner, gitUsername: "  Zoë Git  ", gitEmail: "  zoe+commits@example.com  " })).toEqual(ownerIdentity);
+  expect(await t.mutation(api.accounts.setGitIdentity, { ...owner, gitUsername: "  Zoë Git  ", gitEmail: "  zoe+commits@example.com  " })).toEqual(
+    ownerIdentity,
+  );
   const extended = await present(ownerExpiry());
   expect(extended).toBeGreaterThanOrEqual(priorExpiry - 60_000 + SESSION_MS);
   expect(await t.query(api.accounts.gitIdentity, other)).toEqual(emptyIdentity);
@@ -72,7 +81,10 @@ test("Git identity is only the caller's, and is absent from account, organizatio
   expect(await t.query(api.accounts.gitIdentity, owner)).toEqual(ownerIdentity);
   expect(await present(ownerExpiry())).toBe(extended);
   expect(await present(t.query(api.accounts.me, owner))).toEqual({
-    username: "jive-owner", createdAt: expect.any(Number), sessionExpiresAt: extended, passkeys: [],
+    username: "jive-owner",
+    createdAt: expect.any(Number),
+    sessionExpiresAt: extended,
+    passkeys: [],
   });
   expect(await orgList()).toEqual(beforeOrg);
   expect(await present(describe())).toEqual(beforeRequest);
@@ -85,7 +97,9 @@ test("fields clear independently and concurrent updates to different fields keep
     t.mutation(api.accounts.setGitIdentity, { ...owner, gitEmail: "a@example.com" }),
   ]);
   expect(await t.query(api.accounts.gitIdentity, owner)).toEqual({ gitUsername: "A Git name", gitEmail: "a@example.com" });
-  expect(await t.mutation(api.accounts.setGitIdentity, { ...owner, gitUsername: "   " })).toEqual(identityOf({ gitUsername: Option.none(), gitEmail: Option.some("a@example.com") }));
+  expect(await t.mutation(api.accounts.setGitIdentity, { ...owner, gitUsername: "   " })).toEqual(
+    identityOf({ gitUsername: Option.none(), gitEmail: Option.some("a@example.com") }),
+  );
   expect(await t.mutation(api.accounts.setGitIdentity, { ...owner, ...Struct.pick(emptyIdentity, ["gitEmail"]) })).toEqual(emptyIdentity);
   expect(await t.query(api.accounts.gitIdentity, owner)).toEqual(emptyIdentity);
 });
@@ -95,7 +109,17 @@ test("invalid identity values leave the account and session unchanged", async ()
   for (const gitUsername of ["before\n", "\rname", "a\tb", "a\u0085b", "a\u2028b", "<name>", "a".repeat(129)]) {
     expect(await failure(t.mutation(api.accounts.setGitIdentity, { ...owner, gitUsername, gitEmail: "a@example.com" }))).toMatch(/^Git username/);
   }
-  for (const gitEmail of ["\u0000a@example.com", "a@example.com\n", "a <a@example.com>", "a b@example.com", "a@b", "a@@example.com", "a..b@example.com", "a@-example.com", "a@" + "b".repeat(252) + ".com"]) {
+  for (const gitEmail of [
+    "\u0000a@example.com",
+    "a@example.com\n",
+    "a <a@example.com>",
+    "a b@example.com",
+    "a@b",
+    "a@@example.com",
+    "a..b@example.com",
+    "a@-example.com",
+    "a@" + "b".repeat(252) + ".com",
+  ]) {
     expect(await failure(t.mutation(api.accounts.setGitIdentity, { ...owner, gitUsername: "A Git name", gitEmail }))).toMatch(/Git email/);
   }
   expect(await t.query(api.accounts.gitIdentity, owner)).toEqual(emptyIdentity);
