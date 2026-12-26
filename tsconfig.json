@@ -1,15 +1,1 @@
-{
-  "compilerOptions": {
-    "target": "ESNext",
-    "lib": ["ES2023", "dom"],
-    "module": "ESNext",
-    "moduleResolution": "Bundler",
-    "strict": true,
-    "skipLibCheck": true,
-    "isolatedModules": true,
-    "forceConsistentCasingInFileNames": true,
-    "noEmit": true,
-    "types": ["bun"]
-  },
-  "include": ["convex/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"]
-}
+{ "extends": "jive-abstract-backend-convex/tsconfig.package.json" }

@@ -745,7 +745,7 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
 
 ## Verification
 
-`bun run jive:cicd:audit` typechecks and runs:
+`bun run jive:cicd:audit` checks types, lint and formatting, and runs:
 
 - `test/model.test.ts`: the pipeline sign-in checks and sealing.
 - `test/connector-permissions.test.ts`: the claims that hand npm's token to a job, through sign-in's checks, the
