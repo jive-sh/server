@@ -657,6 +657,8 @@ export declare const api: {
           };
           name?: string;
           osName?: string;
+          passkeyProviderEnabled?: boolean;
+          passkeyProviderUpdatedAt?: number;
           phoneLinkedAt?: number;
           sessionAdmin: boolean;
           sessionStartedAt?: number;
@@ -1218,11 +1220,33 @@ export declare const api: {
     >;
   };
   sessions: {
+    passkeyProviders: FunctionReference<
+      "query",
+      "public",
+      { sessionToken: string },
+      Array<{
+        deviceId?: string;
+        kind?: "computer" | "phone" | "browser" | "unknown";
+        name?: string;
+        osName?: string;
+        passkeyProviderEnabled: true;
+        passkeyProviderUpdatedAt?: number;
+        sessionId: string;
+        thisDevice: boolean;
+        thisSession: boolean;
+      }>
+    >;
     renew: FunctionReference<
       "mutation",
       "public",
       { sessionToken: string },
       null | { sessionExpiresAt: number; username: string }
+    >;
+    reportPasskeyProvider: FunctionReference<
+      "mutation",
+      "public",
+      { enabled: boolean; sessionToken: string },
+      { passkeyProviderEnabled: boolean; passkeyProviderUpdatedAt: number }
     >;
     signOut: FunctionReference<
       "mutation",

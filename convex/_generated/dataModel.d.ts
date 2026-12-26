@@ -913,6 +913,8 @@ export type DataModel = {
       expiresAt: number;
       origin: "browser" | "signInRequest";
       passkeyId?: Id<"passkeys">;
+      passkeyProviderEnabled?: boolean;
+      passkeyProviderUpdatedAt?: number;
       revokedAt?: number;
       tokenHash: string;
       _id: Id<"sessions">;
@@ -930,6 +932,8 @@ export type DataModel = {
       | "expiresAt"
       | "origin"
       | "passkeyId"
+      | "passkeyProviderEnabled"
+      | "passkeyProviderUpdatedAt"
       | "revokedAt"
       | "tokenHash";
     indexes: {

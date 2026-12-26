@@ -213,6 +213,10 @@ export default defineSchema({
     passkeyId: v.optional(v.id("passkeys")),
     /** Present on a session a phone link opened (`keychain:openPhoneLink`): it may add one passkey until then. */
     addsPasskey: v.optional(v.object({ authorizedBy: v.id("passkeys"), until: v.number() })),
+    /** Whether the native app holding this session reported Jive enabled as an OS passkey provider on its device. */
+    passkeyProviderEnabled: v.optional(v.boolean()),
+    /** When this session last reported its OS passkey provider status. */
+    passkeyProviderUpdatedAt: v.optional(v.number()),
   }).index("by_token_hash", ["tokenHash"]).index("by_account", ["accountId"]).index("by_account_and_expiry", ["accountId", "expiresAt"])
     .index("by_device_and_expiry", ["deviceId", "expiresAt"]).index("by_expiry", ["expiresAt"]),
 

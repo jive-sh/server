@@ -12,7 +12,7 @@ import { NO_LINKED_DEVICE, UPDATE_FOR_SESSIONS, requireSessionAdmin, sessionDevi
 import { OPEN_SIGNATURE_WINDOW_MS, checkInMessage, verifyMachineSignature } from "./model/machineKeys";
 import { nicknameOf } from "./model/machines";
 import { machineKeyNameOf } from "./model/naming";
-import { NOT_SIGNED_IN, extendLiveSession, resolveAndExtendSession, resolveSession } from "./model/sessions";
+import { NOT_SIGNED_IN, extendLiveSession, latestPasskeyProviderReport, resolveAndExtendSession, resolveSession } from "./model/sessions";
 import { sha256Hex } from "./model/tokens";
 import { coarseLocation, deviceEventKind, deviceEventOutcome, deviceKind, runningVersion } from "./schema";
 
@@ -50,6 +50,10 @@ const deviceShown = v.object({
   location: v.optional(coarseLocation),
   sessionAdmin: v.boolean(),
   sessionStartedAt: v.optional(v.number()),
+  /** Whether a live session on this device reported Jive enabled as an OS passkey provider; absent until reported. */
+  passkeyProviderEnabled: v.optional(v.boolean()),
+  /** When that live session last reported its OS passkey provider status. */
+  passkeyProviderUpdatedAt: v.optional(v.number()),
 });
 
 /** The account's devices, the caller's own first, then the last active. A query, so asking does not extend the session. */
@@ -70,6 +74,7 @@ export const list = query({
       if (!signedIn && device.sessionAdmin !== true && !isRecognisable(device)) return undefined;
       const lastActiveAt = await lastActiveOf(ctx.db, device);
       const name = nameOf(device);
+      const passkeyProvider = latestPasskeyProviderReport(live);
       return {
         deviceId: device._id as string,
         ...(name === undefined ? {} : { name }),
@@ -86,6 +91,10 @@ export const list = query({
         ...(device.lastLocation === undefined ? {} : { location: device.lastLocation }),
         sessionAdmin: device.sessionAdmin === true,
         ...(sessionStartedAt === undefined ? {} : { sessionStartedAt }),
+        ...(passkeyProvider === undefined ? {} : {
+          passkeyProviderEnabled: passkeyProvider.enabled,
+          ...(passkeyProvider.updatedAt === undefined ? {} : { passkeyProviderUpdatedAt: passkeyProvider.updatedAt }),
+        }),
       };
     }));
     return {
