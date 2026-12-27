@@ -816,7 +816,7 @@ export declare const api: {
         sessionToken: string;
         username: string;
       },
-      null
+      { accountId: Id<"accounts">; username: string }
     >;
     list: FunctionReference<
       "query",
@@ -825,6 +825,7 @@ export declare const api: {
       {
         role: "owner" | "member";
         users: Array<{
+          accountId: Id<"accounts">;
           role: "owner" | "member";
           username: string;
           you: boolean;

@@ -55,12 +55,13 @@ async function keepsAnOwner(db: DatabaseReader, without: Doc<"organizationMember
 /** The organization's users as the caller sees them, owners first: each one's current username and role, and which is the caller. */
 export const list = query({
   args: { sessionToken: v.string(), name: v.string() },
-  returns: v.object({ role, users: v.array(v.object({ username: v.string(), role, you: v.boolean() })) }),
+  returns: v.object({ role, users: v.array(v.object({ accountId: v.id("accounts"), username: v.string(), role, you: v.boolean() })) }),
   handler: async (ctx, { sessionToken, name }) => {
     const caller = await memberOf(ctx.db, { maybeSession: await liveSession(ctx.db, sessionToken), name });
     const users = await Promise.all(
       (await membershipsOf(ctx.db, caller.organization._id)).map(async (membership) =>
         Option.map(Option.fromNullOr(await ctx.db.get(membership.accountId)), (account) => ({
+          accountId: account._id,
           username: usernameOf(account),
           role: membership.role,
           you: account._id === caller.account._id,
@@ -75,13 +76,14 @@ export const list = query({
 /** Adds the account shown as that exact username. */
 export const add = mutation({
   args: { sessionToken: v.string(), name: v.string(), username: v.string(), role },
-  returns: v.null(),
+  returns: v.object({ accountId: v.id("accounts"), username: v.string() }),
   handler: async (ctx, { sessionToken, name, username: typed, role }) => {
     const { organization } = await ownerChanging(ctx.db, { sessionToken, name });
     const username = typedUsername(typed);
     const account = Option.getOrThrowWith(await accountShowing(ctx.db, username), () => new ConvexError(`No account has the username ${username}.`));
     if (Option.isSome(await membershipIn(ctx.db, organization._id, account._id))) throw new ConvexError(`${username} is already a user of this organization.`);
     await ctx.db.insert("organizationMemberships", { organizationId: organization._id, accountId: account._id, role });
+    return { accountId: account._id, username };
   },
 });
 
