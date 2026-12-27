@@ -26,7 +26,7 @@ const LAST_OWNER = "An organization keeps at least one owner.";
 async function fixture() {
   const t = convexTest(schema, modules);
   const token = (username: string) => `session-${username}`;
-  await t.run(async (ctx) => {
+  const ids = await t.run(async (ctx) => {
     const ids: Record<string, Awaited<ReturnType<typeof ctx.db.insert<"accounts">>>> = {};
     for (const username of ["owner", "member", "outsider", "newcomer"]) {
       const accountId = await ctx.db.insert("accounts", { username, webAuthnUserId: username, createdAt: Date.now() });
@@ -48,7 +48,9 @@ async function fixture() {
       accountId: Option.getOrThrow(Option.fromNullishOr(ids["outsider"])),
       role: "owner",
     });
+    return ids;
   });
+  const accountIdOf = (username: string) => Option.getOrThrow(Option.fromNullishOr(ids[username]));
   const as = (username: string) => ({
     list: (name = "acme") => t.query(api.organizationMemberships.list, { sessionToken: token(username), name }),
     add: (who: string, role: "owner" | "member" = "member", name = "acme") =>
@@ -59,24 +61,24 @@ async function fixture() {
     organizations: async () => (await t.query(api.organizations.list, { sessionToken: token(username) })).map(({ name }) => name),
   });
   const rows = () => t.run(async (ctx) => (await ctx.db.query("organizationMemberships").collect()).length);
-  return { t, as, rows, token };
+  return { t, as, accountIdOf, rows, token };
 }
 
 describe("who reads the list", () => {
   test("a member and an owner read it, owners first, each told their own role and which row is them", async () => {
-    const { as } = await fixture();
+    const { as, accountIdOf } = await fixture();
     expect(await as("owner").list()).toEqual({
       role: "owner",
       users: [
-        { username: "owner", role: "owner", you: true },
-        { username: "member", role: "member", you: false },
+        { accountId: accountIdOf("owner"), username: "owner", role: "owner", you: true },
+        { accountId: accountIdOf("member"), username: "member", role: "member", you: false },
       ],
     });
     expect(await as("member").list()).toEqual({
       role: "member",
       users: [
-        { username: "owner", role: "owner", you: false },
-        { username: "member", role: "member", you: true },
+        { accountId: accountIdOf("owner"), username: "owner", role: "owner", you: false },
+        { accountId: accountIdOf("member"), username: "member", role: "member", you: true },
       ],
     });
   });
@@ -121,12 +123,12 @@ describe("who changes it", () => {
   });
 
   test("an owner adds an account by the exact username it is shown as: it sees the organization, and no other", async () => {
-    const { as } = await fixture();
-    await as("owner").add("  NewComer ", "member");
+    const { as, accountIdOf } = await fixture();
+    expect(await as("owner").add("  NewComer ", "member")).toEqual({ accountId: accountIdOf("newcomer"), username: "newcomer" });
     expect((await as("owner").list()).users).toEqual([
-      { username: "owner", role: "owner", you: true },
-      { username: "member", role: "member", you: false },
-      { username: "newcomer", role: "member", you: false },
+      { accountId: accountIdOf("owner"), username: "owner", role: "owner", you: true },
+      { accountId: accountIdOf("member"), username: "member", role: "member", you: false },
+      { accountId: accountIdOf("newcomer"), username: "newcomer", role: "member", you: false },
     ]);
     expect(await as("newcomer").organizations()).toEqual(["acme"]);
     expect(await as("owner").organizations()).toEqual(["acme"]);
