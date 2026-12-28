@@ -492,7 +492,8 @@ test("billing snapshots re-evaluate owner authority, reject stale bindings and c
     await db.patch(row._id, { billing: { ...Option.getOrThrow(Option.fromNullishOr(row.billing)), month: monthStart - 1 } });
   });
   expect(await present(billing())).toEqual({ hosting: "managed", usage: { status: "unavailable" } });
-  await t.mutation(internal.organizationSnapshots.targetsPage, { team: TEAM, cursor: Option.getOrNull(Option.none<string>()) });
+  const encodeCursor = Schema.encodeSync(Schema.Struct({ cursor: Schema.OptionFromNullOr(Schema.String) }));
+  await t.mutation(internal.organizationSnapshots.targetsPage, { team: TEAM, ...encodeCursor({ cursor: Option.none() }) });
   expect(await present(billing())).toEqual({ hosting: "managed", usage: { status: "unavailable" } });
   await t.run(({ db }) => db.patch(a, { convexServer: { hosting: "managed", team: TEAM, url: "https://replacement.example" } }));
   expect(await maybe(billing())).toEqual(Option.none());

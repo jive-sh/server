@@ -312,11 +312,12 @@ const managedOrganizationPage = v.object({
 export const managedOrganizationsPage = internalQuery({
   args: { team: v.number(), cursor: v.union(v.string(), v.null()) },
   returns: managedOrganizationPage,
-  handler: async (ctx, { team, cursor }) => {
+  handler: async (ctx, args) => {
+    const { team, ...start } = args;
     const page = await ctx.db
       .query("organizations")
       .withIndex("by_hosting_and_team", (q) => q.eq("convexServer.hosting", "managed").eq("convexServer.team", team))
-      .paginate({ cursor, numItems: PAGE_SIZE });
+      .paginate({ ...start, numItems: PAGE_SIZE });
     const organizationIds: Array<Id<"organizations">> = [];
     for (const org of page.page) {
       if (Option.exists(managedServerOf(Option.fromUndefinedOr(org.convexServer)), (server) => server.team === team)) {

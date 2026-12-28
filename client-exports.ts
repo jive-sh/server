@@ -3,22 +3,126 @@ export const APPEARANCE_CHOICES = ["system", "light", "dark"] as const;
 export const LOOK_NAMES = ["ink", "slate", "paper", "terminal", "bloom", "bold"] as const;
 export const TAB_STYLES = ["flat", "boxed"] as const;
 
-/** Organization billing tiers and monthly usage limits shared with `@jive-sh/app`. */
-export {
-  BILLING_TIERS,
-  BILLING_TIER_IDS,
-  DEFAULT_BILLING_TIER,
-  PRECONFIGURED_ORGANIZATION_TIERS,
-  USAGE_LIMIT_KEYS,
-  USAGE_LIMIT_METRICS,
-  USAGE_LIMIT_WINDOW,
-  WARNING_THRESHOLD_RATIO,
-  billingTierById,
-  isBillingTierId,
-  type BillingTierDefinition,
-  type BillingTierId,
-  type BillingTierLimit,
-  type UsageLimitKey,
-  type UsageLimitMetricMeta,
-  type UsageLimitWindow,
-} from "./convex/model/billingTiers";
+/**
+ * Single source of truth for organization Convex usage-limit tiers on `@jive-sh/server`, shipped standalone in
+ * `@jive-sh/server-client` so `@jive-sh/app` never duplicates tier numbers.
+ *
+ * Limits are monthly per-deployment guardrails aligned with Convex Professional's team allowance (50 GB DB I/O,
+ * 25M function calls, 50 GB data egress, 250 GB-hours compute). Warning thresholds fire at 80% and disable thresholds
+ * enforce at 100%, keeping every threshold a clean positive integer as Convex's Deployment Usage Limits API requires.
+ */
+
+export const BILLING_TIER_IDS = ["free", "pro", "scale"] as const;
+export type BillingTierId = (typeof BILLING_TIER_IDS)[number];
+
+export const DEFAULT_BILLING_TIER: BillingTierId = "free";
+
+/** Organizations preconfigured above the default tier when no explicit tier is stored yet. */
+export const PRECONFIGURED_ORGANIZATION_TIERS: Readonly<Record<string, BillingTierId>> = {
+  "jive-sh": "pro",
+};
+
+export const USAGE_LIMIT_WINDOW = "month" as const;
+export type UsageLimitWindow = typeof USAGE_LIMIT_WINDOW;
+
+export const WARNING_THRESHOLD_RATIO = 0.8;
+
+export const USAGE_LIMIT_KEYS = ["database-io", "function-calls", "data-egress", "query-mutation-compute"] as const;
+export type UsageLimitKey = (typeof USAGE_LIMIT_KEYS)[number];
+
+export interface UsageLimitMetricMeta {
+  readonly key: UsageLimitKey;
+  /** Matches `CONVEX_PRICES` labels in `convex/model/convexPrices.ts`. */
+  readonly label: string;
+  readonly unit: string;
+}
+
+export const USAGE_LIMIT_METRICS: ReadonlyArray<UsageLimitMetricMeta> = [
+  { key: "database-io", label: "Database I/O", unit: "GB" },
+  { key: "function-calls", label: "Function calls", unit: "calls" },
+  { key: "data-egress", label: "Data egress", unit: "GB" },
+  { key: "query-mutation-compute", label: "Query and mutation compute", unit: "GB-hours" },
+];
+
+export interface BillingTierLimit {
+  readonly key: UsageLimitKey;
+  readonly label: string;
+  readonly unit: string;
+  readonly window: UsageLimitWindow;
+  readonly warning: number;
+  readonly disable: number;
+}
+
+export interface BillingTierDefinition {
+  readonly id: BillingTierId;
+  readonly name: string;
+  readonly description: string;
+  readonly limits: ReadonlyArray<BillingTierLimit>;
+}
+
+function warningFor(disable: number): number {
+  const warning = Math.round(disable * WARNING_THRESHOLD_RATIO);
+  if (!Number.isInteger(disable) || disable < 1 || !Number.isInteger(warning) || warning < 1 || warning >= disable) {
+    throw new Error(`Invalid tier disable limit: ${disable}`);
+  }
+  return warning;
+}
+
+function makeTier(input: {
+  readonly id: BillingTierId;
+  readonly name: string;
+  readonly description: string;
+  readonly disableLimits: Readonly<Record<UsageLimitKey, number>>;
+}): BillingTierDefinition {
+  return {
+    id: input.id,
+    name: input.name,
+    description: input.description,
+    limits: USAGE_LIMIT_METRICS.map(({ key, label, unit }) => {
+      const disable = input.disableLimits[key];
+      return { key, label, unit, window: USAGE_LIMIT_WINDOW, warning: warningFor(disable), disable };
+    }),
+  };
+}
+
+const TIER_BY_ID: Readonly<Record<BillingTierId, BillingTierDefinition>> = {
+  free: makeTier({
+    id: "free",
+    name: "Free",
+    description: "Starter monthly per-deployment limits for new managed organizations.",
+    disableLimits: {
+      "database-io": 5,
+      "function-calls": 2_000_000,
+      "data-egress": 5,
+      "query-mutation-compute": 25,
+    },
+  }),
+  pro: makeTier({
+    id: "pro",
+    name: "Pro",
+    description: "Standard monthly limits sized so active organizations stay within team allowance.",
+    disableLimits: {
+      "database-io": 15,
+      "function-calls": 8_000_000,
+      "data-egress": 15,
+      "query-mutation-compute": 80,
+    },
+  }),
+  scale: makeTier({
+    id: "scale",
+    name: "Scale",
+    description: "High-throughput monthly limits matching the full Convex Pro monthly allowance.",
+    disableLimits: {
+      "database-io": 50,
+      "function-calls": 25_000_000,
+      "data-egress": 50,
+      "query-mutation-compute": 250,
+    },
+  }),
+};
+
+export const BILLING_TIERS: ReadonlyArray<BillingTierDefinition> = BILLING_TIER_IDS.map((id) => TIER_BY_ID[id]);
+
+export const billingTierById = (id: BillingTierId): BillingTierDefinition => TIER_BY_ID[id];
+
+export const isBillingTierId = (value: string): value is BillingTierId => BILLING_TIER_IDS.some((id) => id === value);

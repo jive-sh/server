@@ -121,7 +121,7 @@ describe("billing tier definitions", () => {
   test("defines Free, Pro, and Scale with integer 80% warning and 100% disable monthly limits aligned with CONVEX_PRICES", () => {
     expect(BILLING_TIER_IDS).toEqual(["free", "pro", "scale"]);
     expect(DEFAULT_BILLING_TIER).toBe("free");
-    expect(PRECONFIGURED_ORGANIZATION_TIERS["jive-sh"]).toBe("pro");
+    expect(Option.fromUndefinedOr(PRECONFIGURED_ORGANIZATION_TIERS["jive-sh"])).toEqual(Option.some("pro"));
     expect(WARNING_THRESHOLD_RATIO).toBe(0.8);
 
     const priceLabels = new Set(CONVEX_PRICES.prices.map(({ label }) => label));
@@ -184,13 +184,14 @@ describe("Convex Deployment Usage Limits API sync", () => {
       authorization: `Convex ${TEAM_TOKEN}`,
       maybeBody: Option.none(),
     });
-    expect(fake.store.get(DEPLOYMENT_A)).toHaveLength(9);
+    const rulesFor = (url: string) => Option.getOrThrow(Option.fromUndefinedOr(fake.store.get(url)));
+    expect(rulesFor(DEPLOYMENT_A)).toHaveLength(9);
 
     const desiredFree = desiredUsageLimits(billingTierById("free"));
     for (const expected of desiredFree) {
-      expect(fake.store.get(DEPLOYMENT_A)).toContainEqual(expect.objectContaining(expected));
+      expect(rulesFor(DEPLOYMENT_A)).toContainEqual(expect.objectContaining(expected));
     }
-    expect(fake.store.get(DEPLOYMENT_A)).toContainEqual(unrelated);
+    expect(rulesFor(DEPLOYMENT_A)).toContainEqual(unrelated);
 
     // Second run with no changes makes zero write calls.
     fake.requests.length = 0;
@@ -211,9 +212,9 @@ describe("Convex Deployment Usage Limits API sync", () => {
     const upgraded = await Effect.runPromise(syncDeploymentUsageLimits({ deploymentUrl: DEPLOYMENT_A, token: TEAM_TOKEN, tier: billingTierById("pro") }));
     expect(upgraded).toEqual({ created: 0, updated: 8, deleted: 1, unchanged: 0, appliedCount: 8 });
     for (const expected of desiredUsageLimits(billingTierById("pro"))) {
-      expect(fake.store.get(DEPLOYMENT_A)).toContainEqual(expect.objectContaining(expected));
+      expect(rulesFor(DEPLOYMENT_A)).toContainEqual(expect.objectContaining(expected));
     }
-    expect(fake.store.get(DEPLOYMENT_A)).toContainEqual(unrelated);
+    expect(rulesFor(DEPLOYMENT_A)).toContainEqual(unrelated);
   });
 
   test("surfaces typed Effect errors without leaking the team token", async () => {
@@ -344,7 +345,8 @@ describe("billing:organization and tier sync actions", () => {
 
     const synced = await t.action(internal.billing.syncOrganizationLimits, { organizationId: orgA });
     expect(synced).toEqual({ status: "synced", tier: "free", created: 8, updated: 0, deleted: 0, unchanged: 0 });
-    expect(fake.store.get(DEPLOYMENT_A)).toHaveLength(8);
+    const rulesFor = (url: string) => Option.getOrThrow(Option.fromUndefinedOr(fake.store.get(url)));
+    expect(rulesFor(DEPLOYMENT_A)).toHaveLength(8);
 
     const summary = await t.query(api.billing.organization, { sessionToken: "owner", name: "org-a" });
     expect(summary.hosting).toBe("managed");
@@ -372,13 +374,14 @@ describe("billing:organization and tier sync actions", () => {
     // Sync all initially: jive-sh preconfigured as Pro, org-a defaults to Free.
     const all = await t.action(internal.billing.syncAllOrganizationLimits, {});
     expect(all).toEqual({ synced: 2, failed: 0, skipped: false });
-    expect(fake.store.get(DEPLOYMENT_JIVE)).toContainEqual(
+    const rulesFor = (url: string) => Option.getOrThrow(Option.fromUndefinedOr(fake.store.get(url)));
+    expect(rulesFor(DEPLOYMENT_JIVE)).toContainEqual(
       expect.objectContaining({ metric: "databaseIoGb", limitType: "disable", limit: 15, window: "month", enabled: true }),
     );
-    expect(fake.store.get(DEPLOYMENT_A)).toContainEqual(
+    expect(rulesFor(DEPLOYMENT_A)).toContainEqual(
       expect.objectContaining({ metric: "databaseIoGb", limitType: "disable", limit: 5, window: "month", enabled: true }),
     );
-    expect((await present(t.run((ctx) => ctx.db.get(orgJive)))).billingTier).toBe("pro");
+    expect(Option.fromUndefinedOr((await present(t.run((ctx) => ctx.db.get(orgJive)))).billingTier)).toEqual(Option.some("pro"));
 
     // Promote org-a to Scale -> sync state becomes pending until sync runs.
     const changed = await t.mutation(internal.billing.setOrganizationTier, { organizationName: "org-a", tier: "scale" });
@@ -388,7 +391,7 @@ describe("billing:organization and tier sync actions", () => {
 
     const resynced = await t.action(internal.billing.syncOrganizationLimits, { organizationId: orgA });
     expect(resynced).toEqual({ status: "synced", tier: "scale", created: 0, updated: 8, deleted: 0, unchanged: 0 });
-    expect(fake.store.get(DEPLOYMENT_A)).toContainEqual(
+    expect(rulesFor(DEPLOYMENT_A)).toContainEqual(
       expect.objectContaining({ metric: "databaseIoGb", limitType: "disable", limit: 50, window: "month", enabled: true }),
     );
 

@@ -1,4 +1,4 @@
-import { Data, Effect, Option, Schema, SchemaIssue, pipe } from "effect";
+import { Array as Arr, Data, Effect, Option, Schema, SchemaIssue, pipe } from "effect";
 import { USAGE_LIMIT_WINDOW, type BillingTierDefinition, type UsageLimitKey } from "./billingTiers";
 
 /**
@@ -274,8 +274,8 @@ export const syncDeploymentUsageLimits = (input: {
 
     for (const spec of desired) {
       const matches = Option.getOrElse(Option.fromUndefinedOr(existingBySlot.get(slotKey(spec))), () => []);
-      const [first, ...duplicates] = matches;
-      const maybeFirst = Option.fromUndefinedOr(first);
+      const maybeFirst = Arr.head(matches);
+      const duplicates = Arr.drop(matches, 1);
       if (Option.isNone(maybeFirst)) {
         yield* createUsageLimit(target, spec);
         created += 1;
