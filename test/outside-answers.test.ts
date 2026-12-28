@@ -3,10 +3,10 @@ import { convexTest } from "convex-test";
 import { ConvexError } from "convex/values";
 import { api, internal } from "../convex/_generated/api";
 import { verifyRequiredRepository } from "../convex/model/requiredResources";
-import { readWorkflows } from "../convex/model/organizationWorkflows";
+import { utcMonth } from "../convex/model/organizationSnapshot";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
-import { answerRequests, rememberVariables, withNulls } from "./support/calls";
+import { answerRequests, rememberVariables } from "./support/calls";
 import { Option, Schema } from "effect";
 
 /** What this server does with the answers of npm, of Convex's API and of an organization's own server. */
@@ -68,37 +68,18 @@ test("a repository is taken as verified only from the recorded server, in a full
   });
 });
 
-test("a workflow list stands when its bindings can't be read, or don't end within twenty pages, and shows none", async () => {
-  const listed = { status: "read", workflows: [{ name: "review", running: 0, waiting: 0, ends: [] }] };
-  const read = async (page: (asked: number) => Response): Promise<unknown> => {
-    let pages = 0;
-    answerWith(async (request) => {
-      const { path } = JSON.parse(await request.text());
-      if (path === "_system/cli/modules:apiSpec")
-        return Response.json({ status: "success", value: [{ identifier: "workflows.js:installedWorkflows" }, { identifier: "workflows.js:bindResource" }] });
-      if (path === "workflows:installedWorkflows")
-        return Response.json({ status: "success", value: [{ name: "review", ...withNulls({ registered: Option.none() }) }] });
-      pages += 1;
-      return page(pages);
-    });
-    return { read: await readWorkflows({ url: "https://acme.convex.cloud", token: "team-token" }), pages };
-  };
-  expect(await read(() => new Response("", { status: 500 }))).toEqual({ read: listed, pages: 1 });
-  const binding = { workflow: "review", resource: "code", provider: "git-host", type: "repository", connection: "github:1", instance: "acme/site" };
-  const endless = (asked: number) => Response.json({ status: "success", value: { page: [binding], isDone: false, continueCursor: `page-${asked}` } });
-  expect(await read(endless)).toEqual({ read: listed, pages: 20 });
-});
-
-test("a reading is saved only for the server and the team it was made of", async () => {
+test("a billing reading is saved only for the server and the team it was made of", async () => {
   const t = convexTest(schema, {
     "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
     "../convex/organizationSnapshots.ts": () => import("../convex/organizationSnapshots"),
   });
   const url = "https://acme.convex.cloud";
+  const now = Date.now();
+  const month = utcMonth(now);
   const organizationId = await t.run(({ db }) => db.insert("organizations", { name: "acme", convexServer: { hosting: "managed", url, team: 7 } }));
   const publish = (target: { readonly url: string; readonly team: number }) =>
     t.mutation(internal.organizationSnapshots.publish, {
-      reading: { kind: "workflows", organizationId, target, sampledAt: 1, value: { status: "read", workflows: [] } },
+      reading: { kind: "billing", organizationId, target, sampledAt: now, month, value: { status: "unavailable" } },
     });
   const saved = () => t.run(({ db }) => db.query("organizationSnapshots").withIndex("by_creation_time").take(256));
   await publish({ url, team: 8 });

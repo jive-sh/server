@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import type { FunctionArgs } from "convex/server";
@@ -156,10 +157,6 @@ describe("who may read them", () => {
       call: (t: Awaited<ReturnType<typeof fixture>>["t"], args: { sessionToken: string; name: string }) => t.query(api.organizations.connectors, args),
     },
     {
-      name: "workflows",
-      call: (t: Awaited<ReturnType<typeof fixture>>["t"], args: { sessionToken: string; name: string }) => t.action(api.organizations.workflows, args),
-    },
-    {
       name: "billing",
       call: (t: Awaited<ReturnType<typeof fixture>>["t"], args: { sessionToken: string; name: string }) => t.action(api.organizations.billing, args),
     },
@@ -312,62 +309,24 @@ describe("connectors", () => {
   });
 });
 
-describe("workflows", () => {
-  const read = async (functions: unknown, installed: unknown = []) => {
+describe("central workflow-count polling is removed", () => {
+  test("crons.ts schedules billing refreshes only and never polls organization workflows", () => {
+    const source = readFileSync(new URL("../convex/crons.ts", import.meta.url), "utf8");
+    expect(source).not.toContain("refresh organization workflows");
+    expect(source).not.toContain(`kind: "workflows"`);
+    expect(source).toContain("refresh organization billing");
+    expect(source).toContain("roll over organization billing");
+  });
+
+  test("organizationSnapshots:refresh only queries deployment usage and never queries installedWorkflows", async () => {
     const { t } = await fixture();
-    const requests = serve(({ maybeQuery }) => value(Option.contains(maybeQuery, "_system/cli/modules:apiSpec") ? functions : installed));
-    return { answer: await t.action(api.organizations.workflows, { sessionToken: "member", name: "org-a" }), requests };
-  };
-
-  test("a server with no workflow functions has none, and only its functions are listed", async () => {
-    const { answer, requests } = await read([{ identifier: "workflows.js:register" }, { functionType: "HttpAction" }]);
-    expect(answer).toEqual({ status: "read", workflows: [] });
-    expect<unknown>(requests).toEqual([{ url: `${SERVER}/api/query`, query: "_system/cli/modules:apiSpec", authorization: `Convex ${TEAM_TOKEN}` }]);
-  });
-
-  test("the installed workflows are answered by name, one not registered yet with no tasks", async () => {
-    const { answer } = await read(
-      [{ identifier: "workflows.js:installedWorkflows" }, { identifier: "workflows.js:take" }],
-      [
-        { name: "refine", usesAgents: true, registered: { version: 2, queued: 4, inSteps: 1, ends: [{ end: "Done", tasks: 9 }], budgets: {} } },
-        { name: "check", usesAgents: false, ...withNulls({ registered: Option.none() }) },
-      ],
-    );
-    expect(answer).toEqual({
-      status: "read",
-      workflows: [
-        { name: "check", running: 0, waiting: 0, ends: [] },
-        { name: "refine", running: 1, waiting: 4, ends: [{ name: "Done", count: 9 }] },
-      ],
-    });
-  });
-
-  test("workflow functions that don't say what they run, or answer in another shape, are unreadable, never empty", async () => {
-    expect((await read([{ identifier: "workflows.js:take" }])).answer).toEqual({ status: "unreadable" });
-    expect((await read([{ identifier: "workflows.js:installedWorkflows" }], [{ title: "refine" }])).answer).toEqual({ status: "unreadable" });
-    expect((await read("not a list")).answer).toEqual({ status: "unreadable" });
-  });
-
-  test("the team token goes to no other team's server and no self-hosted one, and an organization with no server has none", async () => {
-    const { t, a } = await fixture();
-    const requests = serve(() => value([]));
-    const readAs = () => t.action(api.organizations.workflows, { sessionToken: "member", name: "org-a" });
-    await t.run((ctx) => ctx.db.patch(a, { convexServer: { hosting: "managed", url: SERVER, team: TEAM + 1 } }));
-    expect(await readAs()).toEqual({ status: "unreadable" });
-    await t.run((ctx) => ctx.db.patch(a, { convexServer: { hosting: "selfHosted", url: SERVER } }));
-    expect(await readAs()).toEqual({ status: "unreadable" });
-    await removeServer(t, a);
-    expect(await readAs()).toEqual({ status: "read", workflows: [] });
-    expect(requests).toEqual([]);
-  });
-
-  test("a member removed while the server is asked gets no answer", async () => {
-    const { t, a, member } = await fixture();
-    serve(async () => {
-      await t.mutation(internal.organizationMemberships.set, { organizationId: a, accountId: member, ...encodeRole({ role: Option.none() }) });
-      return value([]);
-    });
-    expect(await refusalOf(t.action(api.organizations.workflows, { sessionToken: "member", name: "org-a" }))).toContain(NOT_A_MEMBER);
+    const requests = serve(() => Response.json(USAGE));
+    await t.action(internal.organizationSnapshots.refresh, {});
+    expect(requests.length).toBeGreaterThan(0);
+    for (const request of requests) {
+      expect(request.url).toEndWith("/api/v1/get_current_usage");
+      expect(request.url).not.toContain("/api/query");
+    }
   });
 });
 
@@ -424,11 +383,10 @@ describe("billing", () => {
 test("a server replaced while it is read is answered with nothing of the old one's", async () => {
   const { t, a } = await fixture();
   const replace = () => t.run((ctx) => ctx.db.patch(a, { convexServer: { hosting: "managed", url: `https://${crypto.randomUUID()}.example`, team: TEAM } }));
-  serve(async ({ maybeQuery }) => {
+  serve(async () => {
     await replace();
-    return Option.isNone(maybeQuery) ? Response.json(USAGE) : value([]);
+    return Response.json(USAGE);
   });
-  expect(await t.action(api.organizations.workflows, { sessionToken: "owner", name: "org-a" })).toEqual({ status: "unreadable" });
   expect(await t.action(api.organizations.billing, { sessionToken: "owner", name: "org-a" })).toEqual({ hosting: "managed", usage: { status: "unavailable" } });
 });
 
@@ -497,19 +455,17 @@ describe("the projected cost", () => {
   });
 });
 
-test("snapshots re-evaluate owner authority, reject stale bindings and clear an expired billing month", async () => {
+test("billing snapshots re-evaluate owner authority, reject stale bindings and clear an expired billing month", async () => {
   const { t, a, owner } = await fixture();
   serve(() => emptyResponse(500));
   const named = { name: "org-a", sessionToken: "owner" };
   const billing = () => t.query(api.organizations.billingSnapshot, named);
-  const workflows = () => t.query(api.organizations.workflowsSnapshot, named);
   expect(await maybe(billing())).toEqual(Option.none());
-  expect(await maybe(workflows())).toEqual(Option.none());
   expect(await present(t.query(api.organizations.billingSnapshot, { ...named, sessionToken: "member" }))).toEqual({
     hosting: "managed",
     usage: { status: "ownersOnly" },
   });
-  expect(await refusalOf(t.query(api.organizations.workflowsSnapshot, { ...named, sessionToken: "stranger" }))).toContain(NOT_A_MEMBER);
+  expect(await refusalOf(t.query(api.organizations.billingSnapshot, { ...named, sessionToken: "stranger" }))).toContain(NOT_A_MEMBER);
 
   const target = { url: SERVER, team: TEAM };
   const now = Date.now();
@@ -519,11 +475,9 @@ test("snapshots re-evaluate owner authority, reject stale bindings and clear an 
     t.mutation(internal.organizationSnapshots.publish, { reading });
   const measured = billingOf({ usage: { seedStatus: "complete", metrics: [{ metric: "functionCalls", unit: "calls", currentMonth: 0 }] }, now });
   await publish({ kind: "billing", organizationId: a, target, sampledAt: now, month: monthStart, value: measured });
-  await publish({ kind: "workflows", organizationId: a, target, sampledAt: now, value: { status: "read", workflows: [] } });
   expect(await present(billing())).toEqual({ hosting: "managed", usage: measured });
   expect(Option.getOrThrow(Option.fromNullishOr(firstOf(measured.lines).value))).toBe(0);
   expect(Option.flatMapNullishOr(Arr.get(measured.lines, 1), (found) => found.value)).toEqual(Option.none());
-  expect(await present(workflows())).toEqual({ status: "read", workflows: [] });
 
   await t.mutation(internal.organizationMemberships.set, { organizationId: a, accountId: owner, role: "member" });
   expect(await present(billing())).toEqual({ hosting: "managed", usage: { status: "ownersOnly" } });
@@ -538,13 +492,10 @@ test("snapshots re-evaluate owner authority, reject stale bindings and clear an 
     await db.patch(row._id, { billing: { ...Option.getOrThrow(Option.fromNullishOr(row.billing)), month: monthStart - 1 } });
   });
   expect(await present(billing())).toEqual({ hosting: "managed", usage: { status: "unavailable" } });
-  await t.mutation(internal.organizationSnapshots.targets, { kind: "billing", team: TEAM });
+  await t.mutation(internal.organizationSnapshots.targetsPage, { team: TEAM, cursor: Option.getOrNull(Option.none<string>()) });
   expect(await present(billing())).toEqual({ hosting: "managed", usage: { status: "unavailable" } });
   await t.run(({ db }) => db.patch(a, { convexServer: { hosting: "managed", team: TEAM, url: "https://replacement.example" } }));
-  await publish({ kind: "workflows", organizationId: a, target, sampledAt: now + 5, value: { status: "unreadable" } });
   expect(await maybe(billing())).toEqual(Option.none());
-  expect(await maybe(workflows())).toEqual(Option.none());
   await t.run(({ db }) => db.patch(a, { convexServer: { hosting: "selfHosted", url: "https://own.example" } }));
   expect(await present(billing())).toEqual({ hosting: "selfHosted" });
-  expect(await present(workflows())).toEqual({ status: "unreadable" });
 });

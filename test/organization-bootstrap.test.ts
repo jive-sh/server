@@ -8,7 +8,7 @@ import schema from "../convex/schema";
 import accountKeysSchema from "../convex/components/accountKeys/schema";
 import computeSchema from "../node_modules/jive-connector-digitalocean/dist/component/schema";
 import { Option, Schema } from "effect";
-import { answerRequests, emptyResponse, firstOf, matched, present, rememberVariables } from "./support/calls";
+import { answerRequests, emptyResponse, fieldsOf, firstOf, matched, present, rememberVariables } from "./support/calls";
 
 const DEPLOYMENT = "https://new-deployment.example";
 const MANAGED_KEY = "fixture-managed-deploy-key";
@@ -45,6 +45,7 @@ const USUAL: { readonly moduleHashes: ReadonlyArray<unknown>; readonly loseDropl
 async function fixture(situation = USUAL) {
   const t = convexTest(schema, {
     "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
+    "../convex/billing.ts": () => import("../convex/billing"),
     "../convex/organizations.ts": () => import("../convex/organizations"),
     "../convex/organizationCreations.ts": () => import("../convex/organizationCreations"),
     "../convex/organizationBootstraps.ts": () => import("../convex/organizationBootstraps"),
@@ -124,6 +125,15 @@ async function fixture(situation = USUAL) {
       if (url.origin === DEPLOYMENT && url.pathname === "/api/get_config_hashes") {
         expect(Option.fromNullOr(request.headers.get("authorization"))).toEqual(Option.some(`Convex ${MANAGED_KEY}`));
         return response({ moduleHashes: situation.moduleHashes });
+      }
+      if (url.origin === DEPLOYMENT && url.pathname === "/api/v1/list_usage_limits") {
+        expect(Option.fromNullOr(request.headers.get("authorization"))).toEqual(Option.some(`Convex ${TOKEN}`));
+        return response({ usageLimits: [] });
+      }
+      if (url.origin === DEPLOYMENT && url.pathname === "/api/v1/create_usage_limit") {
+        expect(Option.fromNullOr(request.headers.get("authorization"))).toEqual(Option.some(`Convex ${TOKEN}`));
+        const input = fieldsOf(await request.json());
+        return response({ usageLimit: { id: crypto.randomUUID(), ...input } });
       }
       if (url.origin === DO_FAKE) {
         if (url.pathname === "/oauth/token")

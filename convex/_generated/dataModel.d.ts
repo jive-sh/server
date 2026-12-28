@@ -601,6 +601,7 @@ export type DataModel = {
   };
   organizations: {
     document: {
+      billingTier?: "free" | "pro" | "scale";
       convexServer?:
         | {
             codeRepositoryId?: Id<"codeRepositories">;
@@ -634,12 +635,27 @@ export type DataModel = {
               | "workerResponseUnknown";
             status: "blocked" | "refused" | "unknown";
           };
+      usageLimitsSync?:
+        | {
+            deploymentUrl: string;
+            status: "synced";
+            syncedAt: number;
+            tier: "free" | "pro" | "scale";
+          }
+        | {
+            attemptedAt: number;
+            deploymentUrl: string;
+            reason: string;
+            status: "failed";
+            tier: "free" | "pro" | "scale";
+          };
       _id: Id<"organizations">;
       _creationTime: number;
     };
     fieldPaths:
       | "_creationTime"
       | "_id"
+      | "billingTier"
       | "convexServer"
       | "convexServer.codeRepositoryId"
       | "convexServer.hosting"
@@ -659,7 +675,14 @@ export type DataModel = {
       | "templateBootstrap.reason"
       | "templateBootstrap.status"
       | "templateBootstrap.url"
-      | "templateBootstrap.workerId";
+      | "templateBootstrap.workerId"
+      | "usageLimitsSync"
+      | "usageLimitsSync.attemptedAt"
+      | "usageLimitsSync.deploymentUrl"
+      | "usageLimitsSync.reason"
+      | "usageLimitsSync.status"
+      | "usageLimitsSync.syncedAt"
+      | "usageLimitsSync.tier";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
@@ -700,29 +723,7 @@ export type DataModel = {
           | { status: "unavailable" };
       };
       organizationId: Id<"organizations">;
-      workflows?: {
-        sampledAt: number;
-        target: { team: number; url: string };
-        value:
-          | {
-              resourceBindings?: Array<{
-                connection: string;
-                instance: string;
-                provider: string;
-                resource: string;
-                type: string;
-                workflow: string;
-              }>;
-              status: "read";
-              workflows: Array<{
-                ends: Array<{ count: number; name: string }>;
-                name: string;
-                running: number;
-                waiting: number;
-              }>;
-            }
-          | { status: "unreadable" };
-      };
+      workflows?: any;
       _id: Id<"organizationSnapshots">;
       _creationTime: number;
     };
@@ -746,15 +747,7 @@ export type DataModel = {
       | "billing.value.projectedCost"
       | "billing.value.status"
       | "organizationId"
-      | "workflows"
-      | "workflows.sampledAt"
-      | "workflows.target"
-      | "workflows.target.team"
-      | "workflows.target.url"
-      | "workflows.value"
-      | "workflows.value.resourceBindings"
-      | "workflows.value.status"
-      | "workflows.value.workflows";
+      | "workflows";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];

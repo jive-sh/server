@@ -187,13 +187,14 @@ export const managed = internalAction({
     const final = await ctx.runMutation(internal.organizationCreations.reserve, { sessionToken, name });
     if (final.status === "ready") return final.server;
     const server = { hosting: "managed" as const, url: deployment.deploymentUrl, team };
-    await ctx.runMutation(internal.organizations.insert, {
+    const organizationId = await ctx.runMutation(internal.organizations.insert, {
       name,
       convexServer: server,
       createdByAccountId: reserved.accountId,
       sessionToken,
       bootstrapTemplate: true,
     });
+    await ctx.runAction(internal.billing.syncOrganizationLimits, { organizationId });
     return publicConvexServerOf(server);
   },
 });

@@ -8,6 +8,7 @@ import { Array as Arr, Option } from "effect";
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
   "../convex/afterDeploy.ts": () => import("../convex/afterDeploy"),
+  "../convex/billing.ts": () => import("../convex/billing"),
   "../convex/provisioningAudit.ts": () => import("../convex/provisioningAudit"),
 };
 
@@ -25,11 +26,13 @@ async function fixture(rows: ReadonlyArray<{ kind: string; implementation: strin
   return t;
 }
 
-test("the deploy hook audits provisioning without accessing account keys", async () => {
+test("the deploy hook audits provisioning and syncs usage limits without accessing account keys", async () => {
   const t = await fixture(installed);
   expect(await t.action(internal.afterDeploy.run, deploy)).toEqual({
     checkedProvisioningRows: installed.length,
     invalidProvisioningRows: 0,
+    usageLimitsSynced: 0,
+    usageLimitsFailed: 0,
   });
 });
 

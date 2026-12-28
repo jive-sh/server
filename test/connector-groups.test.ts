@@ -10,7 +10,7 @@ import type { workflowCatalog } from "../convex/model/workflowCatalog";
 import schema from "../convex/schema";
 import digitalOceanSchema from "../node_modules/jive-connector-digitalocean/dist/component/schema";
 import jiraSchema from "../node_modules/jive-connector-jira/dist/component/schema";
-import { firstOf, present, refusal, rememberVariables, withNulls } from "./support/calls";
+import { firstOf, refusal, rememberVariables, withNulls } from "./support/calls";
 import { Array as Arr, Option } from "effect";
 
 const modules = {
@@ -349,7 +349,7 @@ test("npm opens browser approval for a new connection while preserving the exist
   });
 });
 
-test("workflow catalog checks membership and annotates only the current managed organization's bindings", async () => {
+test("workflow catalog checks membership and annotates connector presence without central workflow snapshots", async () => {
   const { t, name, organization, requestedOrganizations } = await fixture();
   const catalog = (sessionToken: string) =>
     t.query(makeFunctionReference<"query", { name: string; sessionToken: string }, Infer<typeof workflowCatalog>>("organizations:workflowCatalog"), {
@@ -357,43 +357,8 @@ test("workflow catalog checks membership and annotates only the current managed 
       sessionToken,
     });
   await t.run(async ({ db }) => {
-    const resource = await present(
-      db
-        .query("codeRepositories")
-        .withIndex("by_organization", (q) => q.eq("organizationId", organization))
-        .unique(),
-    );
     const target = { team: 17, url: "https://canonical.convex.cloud" };
     await db.patch(organization, { convexServer: { hosting: "managed", ...target } });
-    await db.insert("organizationSnapshots", {
-      organizationId: organization,
-      workflows: {
-        target,
-        sampledAt: 1,
-        value: {
-          status: "read",
-          workflows: [{ name: "review", running: 0, waiting: 0, ends: [] }],
-          resourceBindings: [
-            {
-              workflow: "review",
-              resource: "source",
-              provider: "git-host",
-              type: "repository",
-              connection: "gitHostGithub:gitHostGithub-connection",
-              instance: resource._id,
-            },
-            {
-              workflow: "review",
-              resource: "other",
-              provider: "git-host",
-              type: "repository",
-              connection: "gitHostGithub:foreign",
-              instance: "foreign-instance",
-            },
-          ],
-        },
-      },
-    });
     await db.insert("publicPackageNames", { name: "jive-agentic-workflow-unread", kind: "workflow", firstSeenAt: 1 });
     await db.insert("publicPackageNames", {
       name: "jive-agentic-workflow-review",
@@ -430,12 +395,7 @@ test("workflow catalog checks membership and annotates only the current managed 
   ]);
   const resources = firstOf(firstOf(member.packages).workflows).resources;
   expect(resources.map(({ connectorPresent }) => connectorPresent)).toEqual([true, true, false, false]);
-  expect(resources.map((resource) => Option.map(Option.fromNullOr(resource.binding), ({ resourceName }) => resourceName))).toEqual([
-    Option.some("my-owner/my-code"),
-    Option.none(),
-    Option.none(),
-    Option.none(),
-  ]);
+  expect(resources.map((resource) => Option.fromNullOr(resource.binding))).toEqual([Option.none(), Option.none(), Option.none(), Option.none()]);
   expect([...requestedOrganizations]).toEqual([organization]);
   expect((await catalog("owner")).canManage).toBe(true);
   const duplicate = await t.run(({ db }) =>

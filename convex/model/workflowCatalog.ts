@@ -9,16 +9,6 @@ export const publishedWorkflowMetadata = v.union(
 );
 export type PublishedWorkflowMetadata = Infer<typeof publishedWorkflowMetadata>;
 
-export const workflowResourceBinding = v.object({
-  workflow: v.string(),
-  resource: v.string(),
-  provider: v.string(),
-  type: v.string(),
-  connection: v.string(),
-  instance: v.string(),
-});
-export type WorkflowResourceBinding = Infer<typeof workflowResourceBinding>;
-
 const catalogResource = v.object({
   ...resourceDeclaration.fields,
   connectorPresent: v.boolean(),

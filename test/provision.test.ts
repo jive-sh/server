@@ -113,7 +113,7 @@ const convexCloud: {
 };
 /** Each deployment asked for its usage, by name. */
 let snapshotUsage = 340;
-let snapshotWaiting = 2;
+const snapshotWaiting = 2;
 const usageRequests: Array<string> = [];
 let managementApi: ReturnType<typeof Bun.serve>;
 
@@ -319,6 +319,17 @@ beforeAll(async () => {
             aiGatewaySpend: { unit: "dollars", usage: { current_day: 0.5, current_month: 1.25 } },
           },
         });
+      }
+      if (/^\/deployment\/([^/]+)\/api\/v1\/list_usage_limits$/.test(new URL(request.url).pathname)) {
+        if (!Option.contains(Option.fromNullOr(request.headers.get("authorization")), `Convex ${CONVEX_TEAM_TOKEN}`))
+          return new Response("unauthorized", { status: 401 });
+        return Response.json({ usageLimits: [] });
+      }
+      if (/^\/deployment\/([^/]+)\/api\/v1\/create_usage_limit$/.test(new URL(request.url).pathname)) {
+        if (!Option.contains(Option.fromNullOr(request.headers.get("authorization")), `Convex ${CONVEX_TEAM_TOKEN}`))
+          return new Response("unauthorized", { status: 401 });
+        const input = fieldsOf(await request.json());
+        return Response.json({ usageLimit: { id: crypto.randomUUID(), ...input } });
       }
       if (/^\/deployment\/([^/]+)\/api\/query$/.test(new URL(request.url).pathname)) {
         if (!Option.contains(Option.fromNullOr(request.headers.get("authorization")), `Convex ${CONVEX_TEAM_TOKEN}`))
@@ -1594,10 +1605,6 @@ describe("organizations and their Convex servers", () => {
         resources: { packages: [{ name: packageName, codeRepository: { owner: name, name: `${name}-organization` } }] },
       });
       expect(nthOf(connectors, 2)).toMatchObject({ kind: "convex", state: "connected", resources: { server: { hosting: "managed" } } });
-      expect(await client.action(api.organizations.workflows, named)).toEqual({
-        status: "read",
-        workflows: [{ name: "refine", running: 1, waiting: 2, ends: [{ name: "Done", count: 3 }] }],
-      });
       expect(await client.action(api.organizations.billing, named)).toMatchObject({
         hosting: "managed",
         usage: {
@@ -1614,7 +1621,7 @@ describe("organizations and their Convex servers", () => {
   );
 
   test(
-    "organization snapshot subscriptions deliver provider changes and hide demoted owner billing",
+    "organization billing snapshot subscriptions deliver provider changes and hide demoted owner billing",
     async () => {
       const name = `live-reads-${run}`;
       const owner = { name, sessionToken: person.sessionToken };
@@ -1628,7 +1635,6 @@ describe("organizations and their Convex servers", () => {
       );
       const client = new ConvexClient(convexUrl);
       const billing: Array<number | string> = [];
-      const workflows: Array<number> = [];
       client.onUpdate(api.organizations.billingSnapshot, owner, (snapshot) => {
         for (const billed of Option.toArray(Option.fromNullOr(snapshot))) {
           if (billed.hosting !== "managed") continue;
@@ -1636,30 +1642,23 @@ describe("organizations and their Convex servers", () => {
           else billing.push(billed.usage.status);
         }
       });
-      client.onUpdate(api.organizations.workflowsSnapshot, owner, (snapshot) => {
-        for (const read of Option.toArray(Option.fromNullOr(snapshot))) if (read.status === "read") workflows.push(firstOf(read.workflows).waiting);
-      });
-      const refresh = (kind: "billing" | "workflows") => convex(["run", "organizationSnapshots:refresh", JSON.stringify({ kind })]);
+      const refresh = () => convex(["run", "organizationSnapshots:refresh", "{}"]);
       const until = async (condition: () => boolean) => {
         const deadline = Date.now() + 8_000;
         while (!condition() && Date.now() < deadline) await Bun.sleep(20);
         expect(condition()).toBe(true);
       };
       try {
-        await refresh("billing");
-        await refresh("workflows");
-        await until(() => billing.includes(340) && workflows.includes(2));
+        await refresh();
+        await until(() => billing.includes(340));
         snapshotUsage = 411;
-        snapshotWaiting = 6;
-        await refresh("billing");
-        await refresh("workflows");
-        await until(() => billing.includes(411) && workflows.includes(6));
+        await refresh();
+        await until(() => billing.includes(411));
         const accountId = printedText(await convex(["run", "--inline-query", `return (await ctx.db.get("${organizationId}")).createdByAccountId`]));
         await convex(["run", "organizationMemberships:set", JSON.stringify({ organizationId, accountId, role: "member" })]);
         await until(() => Option.contains(Arr.last(billing), "ownersOnly"));
       } finally {
         snapshotUsage = 340;
-        snapshotWaiting = 2;
         await client.close();
       }
     },

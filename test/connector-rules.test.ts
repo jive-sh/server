@@ -127,13 +127,13 @@ test("an expired npm session isn't listed, and recorded packages and repositorie
     "../convex/organizations.ts": () => import("../convex/organizations"),
   });
   const now = Date.now();
-  const ids = await t.run(async ({ db }) => {
+  await t.run(async ({ db }) => {
     const accountId = await db.insert("accounts", { username: "owner", webAuthnUserId: "owner", createdAt: now });
     await db.insert("sessions", { accountId, tokenHash: await sha256Hex("session"), origin: "browser", createdAt: now, expiresAt: now + 60_000 });
     const target = { url: "https://acme.convex.cloud", team: 7 };
     const organization = await db.insert("organizations", { name: "acme", convexServer: { hosting: "managed", ...target } });
     await db.insert("organizationMemberships", { organizationId: organization, accountId, role: "owner" });
-    const repository = await db.insert("codeRepositories", {
+    await db.insert("codeRepositories", {
       organizationId: organization,
       repositoryId: "1",
       repositoryOwnerId: "2",
@@ -147,19 +147,6 @@ test("an expired npm session isn't listed, and recorded packages and repositorie
       firstSeenAt: 1,
       workflowMetadata: { sampledAt: 1, value: { status: "ready", version: "1.0.0", workflows: [{ name: "review", resources: [declared] }] } },
     });
-    const binding = {
-      workflow: "review",
-      resource: "source",
-      provider: "git-host",
-      type: "repository",
-      connection: "gitHostGithub:gitHostGithub-0",
-      instance: repository,
-    };
-    await db.insert("organizationSnapshots", {
-      organizationId: organization,
-      workflows: { target, sampledAt: 1, value: { status: "read", workflows: [], resourceBindings: [binding] } },
-    });
-    return { repository };
   });
   /** By mount: when each of its connections ends, or "never" for one that doesn't. */
   const connections = new Map<string, ReadonlyArray<number | "never">>();
@@ -218,15 +205,14 @@ test("an expired npm session isn't listed, and recorded packages and repositorie
     { connectionId: "gitHostGithub:gitHostGithub-1", resources: 0 },
   ]);
 
-  // A bound repository is shown by its name only when one connection could hold it.
+  // Central workflow snapshots were removed; workflow catalog reports connector presence without central bindings.
   const boundTo = async () => {
     const { packages } = await t.query(api.organizations.workflowCatalog, { sessionToken: "session", name: "acme" });
     return packages.flatMap(({ workflows }) => workflows.flatMap(({ resources }) => resources.map((resource) => Option.fromNullOr(resource.binding))));
   };
-  const bound = { connectionId: "gitHostGithub:gitHostGithub-0", resourceId: ids.repository };
-  expect(await boundTo()).toEqual([Option.some({ ...bound, resourceName: ids.repository })]);
+  expect(await boundTo()).toEqual([Option.none()]);
   connections.set("gitHostGithub", ["never"]);
-  expect(await boundTo()).toEqual([Option.some({ ...bound, resourceName: "acme/site" })]);
+  expect(await boundTo()).toEqual([Option.none()]);
 });
 
 test("a job is refused for a repository claim that isn't owner/name, and a deploy job for another event, each by its own step", () => {

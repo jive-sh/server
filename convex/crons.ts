@@ -12,9 +12,8 @@ crons.interval("read published workflow definitions", { minutes: 5 }, refreshWor
 
 crons.hourly("delete old feedback activity", { minuteUTC: 47 }, internal.feedback.pruneActivity, {});
 
-crons.interval("refresh organization workflows", { minutes: 1 }, internal.organizationSnapshots.refresh, { kind: "workflows" });
 // Convex's usage API has no documented update interval. Bound polling at the server and refresh at UTC rollover.
-crons.interval("refresh organization billing", { minutes: 5 }, internal.organizationSnapshots.refresh, { kind: "billing" });
-crons.monthly("roll over organization billing", { day: 1, hourUTC: 0, minuteUTC: 0 }, internal.organizationSnapshots.refresh, { kind: "billing" });
+crons.interval("refresh organization billing", { minutes: 5 }, internal.organizationSnapshots.refresh, {});
+crons.monthly("roll over organization billing", { day: 1, hourUTC: 0, minuteUTC: 0 }, internal.organizationSnapshots.refresh, {});
 
 export default crons;

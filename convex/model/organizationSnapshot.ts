@@ -2,14 +2,14 @@ import { v } from "convex/values";
 import { Option } from "effect";
 import { managedServerOf, type ConvexServer } from "./convexServers";
 import { measuredBilling } from "./organizationBilling";
-import { organizationWorkflows } from "./organizationWorkflows";
 
 export const snapshotTarget = v.object({ url: v.string(), team: v.number() });
 export const snapshotBilling = v.union(measuredBilling, v.object({ status: v.literal("unavailable") }));
 
 export const organizationSnapshot = {
   organizationId: v.id("organizations"),
-  workflows: v.optional(v.object({ target: snapshotTarget, sampledAt: v.number(), value: organizationWorkflows })),
+  /** Legacy field from before central workflow-count polling was removed; nothing reads or writes it. */
+  workflows: v.optional(v.any()),
   billing: v.optional(v.object({ target: snapshotTarget, sampledAt: v.number(), month: v.number(), value: snapshotBilling })),
 };
 

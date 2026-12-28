@@ -186,6 +186,70 @@ export declare const api: {
         status?: "cardOnFile" | "paymentFailed" | "none";
       }
     >;
+    organization: FunctionReference<
+      "query",
+      "public",
+      { name: string; sessionToken: string },
+      | { hosting: "none" }
+      | { hosting: "selfHosted" }
+      | {
+          hosting: "managed";
+          limitsSync:
+            | { status: "synced"; syncedAt: number }
+            | { status: "pending" }
+            | { attemptedAt: number; reason: string; status: "failed" };
+          tier: "free" | "pro" | "scale";
+          tiers: Array<{
+            description: string;
+            id: "free" | "pro" | "scale";
+            limits: Array<{
+              disable: number;
+              key:
+                | "database-io"
+                | "function-calls"
+                | "data-egress"
+                | "query-mutation-compute";
+              label: string;
+              unit: string;
+              warning: number;
+              window: "month";
+            }>;
+            name: string;
+          }>;
+          usage:
+            | {
+                complete: boolean;
+                lines: Array<{
+                  included?: number;
+                  label: string;
+                  projectedCost?: number;
+                  projectedValue?: number;
+                  unit: string;
+                  value?: number;
+                }>;
+                metrics: Array<{
+                  key:
+                    | "database-io"
+                    | "function-calls"
+                    | "data-egress"
+                    | "query-mutation-compute";
+                  label: string;
+                  limit: number;
+                  unit: string;
+                  used?: number;
+                  warning: number;
+                }>;
+                monthEndsAt: number;
+                prices: { plan: string; readOn: string; url: string };
+                projectedCost?: number;
+                sampledAt: number;
+                status: "measured";
+              }
+            | { status: "loading" }
+            | { status: "unavailable" }
+            | { status: "ownersOnly" };
+        }
+    >;
     payer: FunctionReference<
       "query",
       "public",
@@ -1108,53 +1172,6 @@ export declare const api: {
         }>;
       }
     >;
-    workflows: FunctionReference<
-      "action",
-      "public",
-      { name: string; sessionToken: string },
-      | {
-          resourceBindings?: Array<{
-            connection: string;
-            instance: string;
-            provider: string;
-            resource: string;
-            type: string;
-            workflow: string;
-          }>;
-          status: "read";
-          workflows: Array<{
-            ends: Array<{ count: number; name: string }>;
-            name: string;
-            running: number;
-            waiting: number;
-          }>;
-        }
-      | { status: "unreadable" }
-    >;
-    workflowsSnapshot: FunctionReference<
-      "query",
-      "public",
-      { name: string; sessionToken: string },
-      | null
-      | {
-          resourceBindings?: Array<{
-            connection: string;
-            instance: string;
-            provider: string;
-            resource: string;
-            type: string;
-            workflow: string;
-          }>;
-          status: "read";
-          workflows: Array<{
-            ends: Array<{ count: number; name: string }>;
-            name: string;
-            running: number;
-            waiting: number;
-          }>;
-        }
-      | { status: "unreadable" }
-    >;
   };
   packageIndex: {
     list: FunctionReference<
@@ -1362,7 +1379,12 @@ export declare const internal: {
       "action",
       "internal",
       { environment: string; sourceCommitSha: string },
-      { checkedProvisioningRows: number; invalidProvisioningRows: number }
+      {
+        checkedProvisioningRows: number;
+        invalidProvisioningRows: number;
+        usageLimitsFailed: number;
+        usageLimitsSynced: number;
+      }
     >;
   };
   appCrashReports: {
@@ -1558,6 +1580,24 @@ export declare const internal: {
       {},
       null | { siteUrl: string; url: string }
     >;
+    managedOrganizationsPage: FunctionReference<
+      "query",
+      "internal",
+      { cursor: string | null; team: number },
+      { cursor: string | null; organizationIds: Array<Id<"organizations">> }
+    >;
+    organizationLimitsTarget: FunctionReference<
+      "query",
+      "internal",
+      { organizationId: Id<"organizations"> },
+      null | {
+        deploymentUrl: string;
+        name: string;
+        organizationId: Id<"organizations">;
+        team: number;
+        tier: "free" | "pro" | "scale";
+      }
+    >;
     receiveStatus: FunctionReference<
       "action",
       "internal",
@@ -1574,11 +1614,65 @@ export declare const internal: {
       },
       "recorded" | "stale" | "refused"
     >;
+    recordUsageLimitsSync: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        organizationId: Id<"organizations">;
+        sync:
+          | {
+              deploymentUrl: string;
+              status: "synced";
+              syncedAt: number;
+              tier: "free" | "pro" | "scale";
+            }
+          | {
+              attemptedAt: number;
+              deploymentUrl: string;
+              reason: string;
+              status: "failed";
+              tier: "free" | "pro" | "scale";
+            };
+        tier: "free" | "pro" | "scale";
+      },
+      null
+    >;
     setManagedOrganizationsNeedBilling: FunctionReference<
       "mutation",
       "internal",
       { required: boolean },
       null
+    >;
+    setOrganizationTier: FunctionReference<
+      "mutation",
+      "internal",
+      { organizationName: string; tier: "free" | "pro" | "scale" },
+      {
+        organizationId: Id<"organizations">;
+        syncScheduled: boolean;
+        tier: "free" | "pro" | "scale";
+      }
+    >;
+    syncAllOrganizationLimits: FunctionReference<
+      "action",
+      "internal",
+      {},
+      { failed: number; skipped: boolean; synced: number }
+    >;
+    syncOrganizationLimits: FunctionReference<
+      "action",
+      "internal",
+      { organizationId: Id<"organizations"> },
+      | {
+          created: number;
+          deleted: number;
+          status: "synced";
+          tier: "free" | "pro" | "scale";
+          unchanged: number;
+          updated: number;
+        }
+      | { reason: string; status: "skipped" }
+      | { reason: string; status: "failed"; tier: "free" | "pro" | "scale" }
     >;
   };
   computeWorkers: {
@@ -2387,73 +2481,45 @@ export declare const internal: {
       "mutation",
       "internal",
       {
-        reading:
-          | {
-              kind: "workflows";
-              organizationId: Id<"organizations">;
-              sampledAt: number;
-              target: { team: number; url: string };
-              value:
-                | {
-                    resourceBindings?: Array<{
-                      connection: string;
-                      instance: string;
-                      provider: string;
-                      resource: string;
-                      type: string;
-                      workflow: string;
-                    }>;
-                    status: "read";
-                    workflows: Array<{
-                      ends: Array<{ count: number; name: string }>;
-                      name: string;
-                      running: number;
-                      waiting: number;
-                    }>;
-                  }
-                | { status: "unreadable" };
-            }
-          | {
-              kind: "billing";
-              month: number;
-              organizationId: Id<"organizations">;
-              sampledAt: number;
-              target: { team: number; url: string };
-              value:
-                | {
-                    complete: boolean;
-                    lines: Array<{
-                      included?: number;
-                      label: string;
-                      projectedCost?: number;
-                      projectedValue?: number;
-                      unit: string;
-                      value?: number;
-                    }>;
-                    monthEndsAt: number;
-                    prices: { plan: string; readOn: string; url: string };
-                    projectedCost?: number;
-                    status: "measured";
-                  }
-                | { status: "unavailable" };
-            };
+        reading: {
+          kind: "billing";
+          month: number;
+          organizationId: Id<"organizations">;
+          sampledAt: number;
+          target: { team: number; url: string };
+          value:
+            | {
+                complete: boolean;
+                lines: Array<{
+                  included?: number;
+                  label: string;
+                  projectedCost?: number;
+                  projectedValue?: number;
+                  unit: string;
+                  value?: number;
+                }>;
+                monthEndsAt: number;
+                prices: { plan: string; readOn: string; url: string };
+                projectedCost?: number;
+                status: "measured";
+              }
+            | { status: "unavailable" };
+        };
       },
       null
     >;
-    refresh: FunctionReference<
-      "action",
-      "internal",
-      { kind: "workflows" | "billing" },
-      null
-    >;
-    targets: FunctionReference<
+    refresh: FunctionReference<"action", "internal", {}, null>;
+    targetsPage: FunctionReference<
       "mutation",
       "internal",
-      { kind: "workflows" | "billing"; team: number },
-      Array<{
-        organizationId: Id<"organizations">;
-        target: { team: number; url: string };
-      }>
+      { cursor: string | null; team: number },
+      {
+        cursor: string | null;
+        targets: Array<{
+          organizationId: Id<"organizations">;
+          target: { team: number; url: string };
+        }>;
+      }
     >;
   };
   packageIndex: {

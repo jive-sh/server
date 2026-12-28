@@ -1,27 +1,35 @@
 import { ConvexError, v, type Infer } from "convex/values";
-import { Effect, Option, Result } from "effect";
+import { Effect, Option, Result, Schema } from "effect";
 import { components, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
 import { action, internalAction, internalMutation, internalQuery, query, type DatabaseReader } from "./_generated/server";
 import { billingStatus, managedCreation, managedCreationOf, managedOrganizationsNeedBilling } from "./model/billing";
+import { BILLING_TIERS, billingTierById, effectiveBillingTier } from "./model/billingTiers";
+import { billingTier, organizationBillingSummary, storedUsageLimitsSync } from "./model/billingTierValidators";
+import { usageReader } from "./model/convexDeploymentUsage";
 import { managedServerOf } from "./model/convexServers";
+import { syncDeploymentUsageLimits } from "./model/convexUsageLimits";
 import { documentOf } from "./model/documents";
 import { memberOf } from "./model/memberOrganization";
 import { optionalField } from "./model/optionalField";
 import { organizationNamed } from "./model/organizationMembership";
 import { signedInAccount } from "./model/organizationOwner";
+import { isTargetOf, utcMonth } from "./model/organizationSnapshot";
 import { usernameOf } from "./model/usernames";
 import { signBillingAccessToken } from "./model/billingAccessToken";
 import { BILLING_ORGANIZATION, publishedKeysOf, readBillingStatusToken, siteUrlOf, verifyBillingStatusToken } from "./model/billingStatusToken";
 import { deploymentKey } from "./model/sealing";
 import { liveSession, notSignedIn } from "./model/sessions";
+import { snapshotOf } from "./organizationSnapshots";
 
 /**
- * Billing details before a managed organization (`model/billing.ts`). The app reads what the signed-in account may
- * create and its billing status here, gets a token for Jive's billing organization's server, which saves its card with
- * the payment provider, and that server reports each change of status back through `POST /billing-status`.
+ * Billing details before a managed organization (`model/billing.ts`), per-organization usage-limit tiers
+ * (`model/billingTiers.ts`), and direct Convex Deployment Usage Limits synchronization (`model/convexUsageLimits.ts`).
  */
 
 const billingUnavailable = () => new ConvexError("Billing details aren't available yet.");
+const PAGE_SIZE = 64;
+const encodeCursor = Schema.encodeSync(Schema.Struct({ cursor: Schema.OptionFromNullOr(Schema.String) }));
 
 /** Jive's billing organization's server; none before it has one. */
 const billingOrganizationServer = async (db: DatabaseReader) =>
@@ -72,6 +80,277 @@ export const payer = query({
       onNone: () => ({ kind: "jive" as const }),
       onSome: (paying) => ({ kind: "account" as const, username: usernameOf(paying), you: paying._id === account._id }),
     });
+  },
+});
+
+/**
+ * An organization's billing summary for its members: hosting kind, active tier, every server-configured tier with its
+ * monthly per-deployment limits, Convex usage-limits sync state, and (for owners) current billing-period usage against
+ * the active tier's limits alongside Convex's price lines.
+ */
+export const organization = query({
+  args: { sessionToken: v.string(), name: v.string() },
+  returns: organizationBillingSummary,
+  handler: async (ctx, { sessionToken, name }) => {
+    const { organization: org, role } = await memberOf(ctx.db, { maybeSession: await liveSession(ctx.db, sessionToken), name });
+    const maybeServer = Option.fromUndefinedOr(org.convexServer);
+    if (Option.isNone(maybeServer)) return { hosting: "none" as const };
+    if (maybeServer.value.hosting !== "managed") return { hosting: "selfHosted" as const };
+
+    const server = maybeServer.value;
+    const tier = effectiveBillingTier({ name: org.name, maybeBillingTier: Option.fromUndefinedOr(org.billingTier) });
+    const activeTier = billingTierById(tier);
+    const tiers = BILLING_TIERS.map((definition) => ({
+      ...definition,
+      limits: definition.limits.map((limit) => ({ ...limit })),
+    }));
+
+    const maybeSync = Option.filter(Option.fromUndefinedOr(org.usageLimitsSync), (sync) => sync.tier === tier && sync.deploymentUrl === server.url);
+    const limitsSync = Option.match(maybeSync, {
+      onNone: () => ({ status: "pending" as const }),
+      onSome: (sync) =>
+        sync.status === "synced"
+          ? { status: "synced" as const, syncedAt: sync.syncedAt }
+          : { status: "failed" as const, attemptedAt: sync.attemptedAt, reason: sync.reason },
+    });
+
+    if (role !== "owner") {
+      return { hosting: "managed" as const, tier, tiers, limitsSync, usage: { status: "ownersOnly" as const } };
+    }
+
+    const maybeReader = usageReader();
+    const isInTeam = Option.exists(maybeReader, ({ team }) => team === server.team);
+    if (!isInTeam) {
+      return { hosting: "managed" as const, tier, tiers, limitsSync, usage: { status: "unavailable" as const } };
+    }
+
+    const maybeRead = Option.flatMapNullishOr(await snapshotOf(ctx.db, org._id), (snapshot) => snapshot.billing);
+    const maybeMatching = Option.filter(maybeRead, ({ target }) => isTargetOf(maybeServer, target));
+    if (Option.isNone(maybeMatching)) {
+      return { hosting: "managed" as const, tier, tiers, limitsSync, usage: { status: "loading" as const } };
+    }
+
+    const { month, sampledAt, value } = maybeMatching.value;
+    if (month !== utcMonth(Date.now()) || value.status === "unavailable") {
+      return { hosting: "managed" as const, tier, tiers, limitsSync, usage: { status: "unavailable" as const } };
+    }
+
+    const usedByLabel = new Map<string, number>();
+    for (const line of value.lines) {
+      const maybeValue = Option.fromUndefinedOr(line.value);
+      if (Option.isSome(maybeValue)) usedByLabel.set(line.label, maybeValue.value);
+    }
+
+    const metrics = activeTier.limits.map((tierLimit) => ({
+      key: tierLimit.key,
+      label: tierLimit.label,
+      unit: tierLimit.unit,
+      ...optionalField("used", Option.fromUndefinedOr(usedByLabel.get(tierLimit.label))),
+      warning: tierLimit.warning,
+      limit: tierLimit.disable,
+    }));
+
+    return {
+      hosting: "managed" as const,
+      tier,
+      tiers,
+      limitsSync,
+      usage: {
+        status: "measured" as const,
+        complete: value.complete,
+        monthEndsAt: value.monthEndsAt,
+        sampledAt,
+        metrics,
+        lines: value.lines,
+        ...optionalField("projectedCost", Option.fromUndefinedOr(value.projectedCost)),
+        prices: value.prices,
+      },
+    };
+  },
+});
+
+const organizationLimitsTargetAnswer = v.union(
+  v.null(),
+  v.object({
+    organizationId: v.id("organizations"),
+    name: v.string(),
+    tier: billingTier,
+    deploymentUrl: v.string(),
+    team: v.number(),
+  }),
+);
+
+/** Reads one managed organization's tier and deployment binding for Convex usage-limit syncing. */
+export const organizationLimitsTarget = internalQuery({
+  args: { organizationId: v.id("organizations") },
+  returns: organizationLimitsTargetAnswer,
+  handler: async (ctx, { organizationId }) => {
+    const maybeOrg = Option.fromNullOr(await ctx.db.get(organizationId));
+    if (Option.isNone(maybeOrg)) return;
+    const org = maybeOrg.value;
+    const maybeServer = managedServerOf(Option.fromUndefinedOr(org.convexServer));
+    if (Option.isNone(maybeServer)) return;
+    const tier = effectiveBillingTier({ name: org.name, maybeBillingTier: Option.fromUndefinedOr(org.billingTier) });
+    return {
+      organizationId: org._id,
+      name: org.name,
+      tier,
+      deploymentUrl: maybeServer.value.url,
+      team: maybeServer.value.team,
+    };
+  },
+});
+
+/** Records a Convex usage-limits sync outcome when the organization still has the same tier and managed deployment. */
+export const recordUsageLimitsSync = internalMutation({
+  args: {
+    organizationId: v.id("organizations"),
+    tier: billingTier,
+    sync: storedUsageLimitsSync,
+  },
+  returns: v.null(),
+  handler: async (ctx, { organizationId, tier, sync }) => {
+    const maybeOrg = Option.fromNullOr(await ctx.db.get(organizationId));
+    if (Option.isNone(maybeOrg)) return;
+    const org = maybeOrg.value;
+    const maybeServer = managedServerOf(Option.fromUndefinedOr(org.convexServer));
+    if (Option.isNone(maybeServer) || maybeServer.value.url !== sync.deploymentUrl) return;
+    const currentTier = effectiveBillingTier({ name: org.name, maybeBillingTier: Option.fromUndefinedOr(org.billingTier) });
+    if (currentTier !== tier) return;
+    await ctx.db.patch(org._id, {
+      ...(Option.isNone(Option.fromUndefinedOr(org.billingTier)) ? { billingTier: tier } : {}),
+      usageLimitsSync: sync,
+    });
+  },
+});
+
+/** Sets an organization's billing tier at the server level and schedules Convex usage-limit synchronization. */
+export const setOrganizationTier = internalMutation({
+  args: { organizationName: v.string(), tier: billingTier },
+  returns: v.object({ organizationId: v.id("organizations"), tier: billingTier, syncScheduled: v.boolean() }),
+  handler: async (ctx, { organizationName, tier }) => {
+    const org = Option.getOrThrowWith(
+      await organizationNamed(ctx.db, organizationName),
+      () => new ConvexError(`No organization named "${organizationName}" exists.`),
+    );
+    await ctx.db.patch(org._id, { billingTier: tier });
+    const isManaged = Option.isSome(managedServerOf(Option.fromUndefinedOr(org.convexServer)));
+    if (isManaged) {
+      await ctx.scheduler.runAfter(0, internal.billing.syncOrganizationLimits, { organizationId: org._id });
+    }
+    return { organizationId: org._id, tier, syncScheduled: isManaged };
+  },
+});
+
+const syncOrganizationLimitsResult = v.union(
+  v.object({
+    status: v.literal("synced"),
+    tier: billingTier,
+    created: v.number(),
+    updated: v.number(),
+    deleted: v.number(),
+    unchanged: v.number(),
+  }),
+  v.object({ status: v.literal("skipped"), reason: v.string() }),
+  v.object({ status: v.literal("failed"), tier: billingTier, reason: v.string() }),
+);
+
+/** Idempotently applies an organization's active billing tier limits directly to its managed Convex deployment. */
+export const syncOrganizationLimits = internalAction({
+  args: { organizationId: v.id("organizations") },
+  returns: syncOrganizationLimitsResult,
+  handler: async (ctx, { organizationId }): Promise<Infer<typeof syncOrganizationLimitsResult>> => {
+    const maybeReader = usageReader();
+    if (Option.isNone(maybeReader)) return { status: "skipped", reason: "Convex team credentials are not configured on this server." };
+    const { team, token } = maybeReader.value;
+    const maybeTarget = Option.fromNullOr(await ctx.runQuery(internal.billing.organizationLimitsTarget, { organizationId }));
+    if (Option.isNone(maybeTarget)) return { status: "skipped", reason: "Organization has no managed Convex server." };
+    const target = maybeTarget.value;
+    if (target.team !== team) return { status: "skipped", reason: "Organization deployment belongs to another Convex team." };
+
+    const tierDefinition = billingTierById(target.tier);
+    const outcome = await Effect.runPromise(
+      Effect.result(
+        Effect.gen(function* () {
+          return yield* syncDeploymentUsageLimits({
+            deploymentUrl: target.deploymentUrl,
+            token,
+            tier: tierDefinition,
+          });
+        }),
+      ),
+    );
+
+    const now = Date.now();
+    if (Result.isSuccess(outcome)) {
+      const { created, updated, deleted, unchanged } = outcome.success;
+      await ctx.runMutation(internal.billing.recordUsageLimitsSync, {
+        organizationId,
+        tier: target.tier,
+        sync: { status: "synced", tier: target.tier, deploymentUrl: target.deploymentUrl, syncedAt: now },
+      });
+      return { status: "synced", tier: target.tier, created, updated, deleted, unchanged };
+    }
+
+    const reason = outcome.failure.message;
+    await Effect.runPromise(Effect.logError(`Failed to sync usage limits for organization "${target.name}" (${target.tier}): ${reason}`));
+    await ctx.runMutation(internal.billing.recordUsageLimitsSync, {
+      organizationId,
+      tier: target.tier,
+      sync: { status: "failed", tier: target.tier, deploymentUrl: target.deploymentUrl, attemptedAt: now, reason },
+    });
+    return { status: "failed", tier: target.tier, reason };
+  },
+});
+
+const managedOrganizationPage = v.object({
+  organizationIds: v.array(v.id("organizations")),
+  cursor: v.union(v.string(), v.null()),
+});
+
+/** Paginated list of managed organization IDs in `team` (indexed on `by_hosting_and_team`, zero unbounded scans). */
+export const managedOrganizationsPage = internalQuery({
+  args: { team: v.number(), cursor: v.union(v.string(), v.null()) },
+  returns: managedOrganizationPage,
+  handler: async (ctx, { team, cursor }) => {
+    const page = await ctx.db
+      .query("organizations")
+      .withIndex("by_hosting_and_team", (q) => q.eq("convexServer.hosting", "managed").eq("convexServer.team", team))
+      .paginate({ cursor, numItems: PAGE_SIZE });
+    const organizationIds: Array<Id<"organizations">> = [];
+    for (const org of page.page) {
+      if (Option.exists(managedServerOf(Option.fromUndefinedOr(org.convexServer)), (server) => server.team === team)) {
+        organizationIds.push(org._id);
+      }
+    }
+    return { organizationIds, ...encodeCursor({ cursor: page.isDone ? Option.none() : Option.some(page.continueCursor) }) };
+  },
+});
+
+/** Idempotently syncs Convex usage limits for every managed organization in Jive's Convex team. */
+export const syncAllOrganizationLimits = internalAction({
+  args: {},
+  returns: v.object({ synced: v.number(), failed: v.number(), skipped: v.boolean() }),
+  handler: async (ctx): Promise<{ synced: number; failed: number; skipped: boolean }> => {
+    const maybeReader = usageReader();
+    if (Option.isNone(maybeReader)) return { synced: 0, failed: 0, skipped: true };
+    const { team } = maybeReader.value;
+    let synced = 0;
+    let failed = 0;
+    let maybeCursor: Option.Option<string> = Option.none();
+    do {
+      const page: Infer<typeof managedOrganizationPage> = await ctx.runQuery(internal.billing.managedOrganizationsPage, {
+        team,
+        ...encodeCursor({ cursor: maybeCursor }),
+      });
+      for (const organizationId of page.organizationIds) {
+        const result: Infer<typeof syncOrganizationLimitsResult> = await ctx.runAction(internal.billing.syncOrganizationLimits, { organizationId });
+        if (result.status === "synced") synced += 1;
+        else if (result.status === "failed") failed += 1;
+      }
+      maybeCursor = Option.fromNullOr(page.cursor);
+    } while (Option.isSome(maybeCursor));
+    return { synced, failed, skipped: false };
   },
 });
 

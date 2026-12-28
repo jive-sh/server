@@ -1,11 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { Option, Schema } from "effect";
+import { Option } from "effect";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { publishedWorkflows } from "../convex/model/npmWorkflowDefinition";
 import { readNpmWorkflowMetadata } from "../convex/model/npmWorkflowArchive";
-import { readWorkflows } from "../convex/model/organizationWorkflows";
-import { answerRequests, fieldsOf, withNulls } from "./support/calls";
+import { answerRequests } from "./support/calls";
 
 const packageName = "jive-agentic-workflow-fixture";
 const registry = "https://registry.npmjs.org/";
@@ -75,31 +74,4 @@ test("verifies registry tarball and never follows a tarball outside the exact pa
   manifestUrl = tarball;
   integrity = "sha512-wrong";
   expect(await readNpmWorkflowMetadata(packageName, Option.none())).toEqual({ status: "unavailable", version: "1.0.0" });
-});
-
-test("workflow snapshots read only bindings of installed workflows from the same managed target", async () => {
-  const binding = { workflow: "fixture", resource: "code", provider: "git-host", type: "repository", connection: "github:local", instance: "local/repo" };
-  const pages: Array<Option.Option<string>> = [];
-  const decodeTable = Schema.decodeUnknownSync(
-    Schema.Struct({ table: Schema.Literal("resourceBindings"), paginationOpts: Schema.Struct({ cursor: Schema.OptionFromNullOr(Schema.String) }) }),
-  );
-  useFetch(async (request) => {
-    expect(request.url).toBe("https://canonical.convex.cloud/api/query");
-    const { path, args } = fieldsOf(await request.json());
-    const value = (value: unknown) => Response.json({ status: "success", value });
-    if (path === "_system/cli/modules:apiSpec") return value([{ identifier: "workflows.js:installedWorkflows" }, { identifier: "workflows.js:bindResource" }]);
-    if (path === "workflows:installedWorkflows") return value([{ name: "fixture", ...withNulls({ registered: Option.none() }) }]);
-    expect(path).toBe("_system/cli/tableData");
-    const maybeCursor = decodeTable(args).paginationOpts.cursor;
-    pages.push(maybeCursor);
-    return Option.isNone(maybeCursor)
-      ? value({ page: [{ ...binding, workflow: "stale" }], isDone: false, continueCursor: "second" })
-      : value({ page: [{ ...binding, _id: "ignored" }], isDone: true, continueCursor: "end" });
-  });
-  expect(await readWorkflows({ url: "https://canonical.convex.cloud", token: "fixture" })).toEqual({
-    status: "read",
-    workflows: [{ name: "fixture", running: 0, waiting: 0, ends: [] }],
-    resourceBindings: [binding],
-  });
-  expect(pages).toEqual([Option.none(), Option.some("second")]);
 });

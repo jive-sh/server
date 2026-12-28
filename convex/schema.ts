@@ -10,6 +10,7 @@ import { packageKind } from "./packageIndex";
 import { publishedWorkflowMetadata } from "./model/workflowCatalog";
 import { platformRole } from "./model/platformRole";
 import { accountBilling } from "./model/billing";
+import { billingTier, storedUsageLimitsSync } from "./model/billingTierValidators";
 import { organizationBootstrap } from "./model/organizationBootstrap";
 
 /** Roughly where an address is (`model/ipLocation.ts`'s `CoarseLocation`). */
@@ -459,6 +460,10 @@ export default defineSchema({
     paidByAccountId: v.optional(v.id("accounts")),
     /** Made by a deploy's registration (`seed.ts`), since 0.22.3: the only rows a later registration adopts. */
     seeded: v.optional(v.boolean()),
+    /** Assigned Convex usage-limit tier (`model/billingTiers.ts`). Absent defaults to preconfigured tier or `free`. */
+    billingTier: v.optional(billingTier),
+    /** Latest Convex Deployment Usage Limits sync outcome for this organization's managed server. */
+    usageLimitsSync: v.optional(storedUsageLimitsSync),
   })
     .index("by_name", ["name"])
     .index("by_github_owner_id", ["githubOwner.id"])

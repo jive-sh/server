@@ -242,21 +242,33 @@ be too low. A self-hosted organization is not listed.
 - `organizations:connectors` answers three, `github`, `npm` and `convex`, each `{ kind, state, resources }`
   (`convex/model/organizationConnectors.ts`): the registered repositories, the packages Jive made ready on npm, and the
   server's `{ hosting, url }`. GitHub is `notConnected` until its connector is installed here. No credential is in it.
-- `organizations:workflows` answers what is installed on the organization's managed server, read from the server with
-  Jive's team token (`convex/model/organizationWorkflows.ts`): the internal query `workflows:installedWorkflows` that
-  jive-abstract-organization's `workflowFunctions` makes. A server that exports no workflow functions has none;
-  `unreadable` is a self-hosted server, one that doesn't answer, or one whose workflow functions don't include it.
 - `organizations:billing` answers the hosting and, to an owner, a managed server's usage this month by label, with its
   projected cost (`convex/model/organizationBilling.ts`): use so far carried to the month's end at the prices in
   `convex/model/convexPrices.ts`, which names their source and the day they were read. Included amounts are the team's,
   so organizations that together exceed one cost more than their projections add up to. Convex reports no storage figure,
   so storage is listed without one and is in no cost.
+- `organizations:billingSnapshot` is a query for subscriptions answering the same billing shape, with `null` while the
+  first read of the current deployment is outstanding. Jive samples managed billing every five minutes and at the UTC
+  month boundary (`convex/organizationSnapshots.ts`). Central server workflow-count polling was removed; each
+  organization's installed workflows are read directly from that organization's own Convex server.
+- **Organization usage-limit tiers and Convex Deployment Usage Limits sync** (`convex/model/billingTiers.ts`,
+  `convex/model/convexUsageLimits.ts`, `convex/billing.ts`): `@jive-sh/server` is the single source of truth for
+  monthly per-deployment Convex usage-limit tiers (exported through `@jive-sh/server-client` as `BILLING_TIERS`),
+  enforcing 80% warning and 100% disable thresholds directly on each managed deployment via Convex's Deployment API
+  (`GET /api/v1/list_usage_limits`, `POST /api/v1/create_usage_limit`, `POST /api/v1/update_usage_limit/{id}`,
+  `POST /api/v1/delete_usage_limit/{id}`):
 
-- `organizations:workflowsSnapshot` and `organizations:billingSnapshot` are queries for subscriptions. They answer the
-  same shapes as their respective actions, with `null` while the first read of the current deployment is outstanding.
-  Jive samples managed workflows once a minute and billing every five minutes, with a billing refresh at the UTC month
-  boundary. Convex does not publish an update interval for its current usage API. Each query checks the current session,
-  membership and deployment. Only current owners see managed usage, and a sample from a prior billing month is unavailable.
+  | Tier | Database I/O | Function calls | Data egress | Query & mutation compute |
+  | --- | --- | --- | --- | --- |
+  | Free (default) | 5 GB (warn 4 GB) | 2,000,000 (warn 1,600,000) | 5 GB (warn 4 GB) | 25 GB-hours (warn 20 GB-hours) |
+  | Pro (`jive-sh` default) | 15 GB (warn 12 GB) | 8,000,000 (warn 6,400,000) | 15 GB (warn 12 GB) | 80 GB-hours (warn 64 GB-hours) |
+  | Scale | 50 GB (warn 40 GB) | 25,000,000 (warn 20,000,000) | 50 GB (warn 40 GB) | 250 GB-hours (warn 200 GB-hours) |
+
+  Managed organizations receive their tier limits immediately on creation (`organizationCreations:managed`), when an
+  administrator changes the tier (`billing:setOrganizationTier`), and idempotently on deploy (`afterDeploy:run` ->
+  `billing:syncAllOrganizationLimits`). `billing:organization({ sessionToken, name })` returns the organization's
+  hosting, active tier, every tier's limits, Convex sync status, and (for owners) current-month usage against active
+  limits.
 
 `organizations:connectorGroups({ sessionToken, name })` returns the organization’s connector categories,
 the installed systems in each, and the accounts and recorded resources under each connection. Only members

@@ -31,7 +31,7 @@ import {
   readWorkflowResourceConnections,
 } from "./model/organizationConnectors";
 import { isTargetOf, utcMonth } from "./model/organizationSnapshot";
-import { organizationWorkflows, readWorkflows } from "./model/organizationWorkflows";
+import { effectiveBillingTier } from "./model/billingTiers";
 import { maySeedAdopt, NOT_THE_OWNER, organizationsOwnedBy, signedInAccount } from "./model/organizationOwner";
 import { organizationOfGithubOwner } from "./model/pipelineSessions";
 import { platformAdmins } from "./model/platformRole";
@@ -43,7 +43,7 @@ import { grantableWorkerAuthority } from "./model/workerGrants";
 import { deploymentKey } from "./model/sealing";
 import { decodeActiveKey, signWorkerToken } from "./model/workerSigningKey";
 import { signOrganizationAccessToken } from "./model/organizationAccessToken";
-import { workflowCatalog as workflowCatalogAnswer, type PublishedWorkflowMetadata, type WorkflowResourceBinding } from "./model/workflowCatalog";
+import { workflowCatalog as workflowCatalogAnswer, type PublishedWorkflowMetadata } from "./model/workflowCatalog";
 import {
   ORGANIZATION_REQUIRED_RESOURCES,
   requiredResourceWithName,
@@ -585,6 +585,7 @@ export const insert = internalMutation({
       convexServer,
       createdByAccountId,
       ownerAccountId: createdByAccountId,
+      ...(convexServer.hosting === "managed" ? { billingTier: effectiveBillingTier({ name, maybeBillingTier: Option.none() }) } : {}),
       ...(paidByCreator ? { paidByAccountId: createdByAccountId } : {}),
       ...optionalField("templateBootstrap", Option.as(maybeAwaiting, { status: "queued" as const, url: convexServer.url })),
     });
@@ -876,23 +877,10 @@ const encodeBinding = Schema.encodeSync(
   }),
 );
 
-/** A resource a workflow declares, whether a connection here can hold it, and the instance the organization bound to it. */
-function catalogResourceOf(resource: WorkflowResource, connections: ReadonlyArray<ResourceConnection>, maybeBound: Option.Option<WorkflowResourceBinding>) {
+/** A resource a workflow declares and whether a connection here can hold it. */
+function catalogResourceOf(resource: WorkflowResource, connections: ReadonlyArray<ResourceConnection>) {
   const matching = connections.filter(({ types }) => types.some(({ provider, type }) => provider === resource.provider && type === resource.type));
-  const maybeBinding = Option.flatMap(maybeBound, ({ connection: connectionId, instance }) =>
-    Option.map(
-      Arr.findFirst(matching, ({ connection }) => connection === connectionId),
-      ({ resources }) => ({
-        connectionId,
-        resourceId: instance,
-        resourceName: Option.match(
-          Arr.findFirst(resources, ({ type, id }) => type === resource.type && id === instance),
-          { onNone: () => instance, onSome: ({ name }) => name },
-        ),
-      }),
-    ),
-  );
-  return { ...resource, connectorPresent: matching.length > 0, ...encodeBinding({ binding: maybeBinding }) };
+  return { ...resource, connectorPresent: matching.length > 0, ...encodeBinding({ binding: Option.none() }) };
 }
 
 /** What a package published, once Jive has read it. */
@@ -901,44 +889,18 @@ const publishedBy = (row: Doc<"publicPackageNames">): Option.Option<PublishedWor
 const workflowsPublishedBy = (row: Doc<"publicPackageNames">): ReadonlyArray<Workflow> =>
   Option.match(publishedBy(row), { onNone: () => [], onSome: (metadata) => (metadata.status === "ready" ? metadata.workflows : []) });
 
-/** The resource bindings last read from the organization's current server. */
-const bindingsIn = (maybeSnapshot: Option.Option<Doc<"organizationSnapshots">>, organization: Doc<"organizations">): ReadonlyArray<WorkflowResourceBinding> =>
-  pipe(
-    Option.flatMapNullishOr(maybeSnapshot, (snapshot) => snapshot.workflows),
-    Option.filter(({ target }) => isTargetOf(Option.fromUndefinedOr(organization.convexServer), target)),
-    Option.flatMap(({ value }) => (value.status === "read" ? Option.fromUndefinedOr(value.resourceBindings) : Option.none())),
-    Option.getOrElse(() => []),
-  );
-
 /** Public workflow packages, annotated only with the signed-in member's organization data. */
 export const workflowCatalog = query({
   args: namedOrganization,
   returns: workflowCatalogAnswer,
   handler: async (ctx, named): Promise<Infer<typeof workflowCatalogAnswer>> => {
     const { organization, role } = await readingMember(ctx.db, named);
-    const [packages, maybeSnapshot] = await Promise.all([
-      ctx.db
-        .query("publicPackageNames")
-        .withIndex("by_kind_and_name", (q) => q.eq("kind", "workflow"))
-        .take(1024),
-      snapshotOf(ctx.db, organization._id),
-    ]);
-    const bindings = bindingsIn(maybeSnapshot, organization);
+    const packages = await ctx.db
+      .query("publicPackageNames")
+      .withIndex("by_kind_and_name", (q) => q.eq("kind", "workflow"))
+      .take(1024);
     const declared = packages.flatMap(workflowsPublishedBy);
-    // A name two packages publish says nothing of which one was bound.
-    const isPublishedOnce = (name: string) => declared.filter((workflow) => workflow.name === name).length === 1;
     const connections = declared.some(({ resources }) => resources.length > 0) ? await readWorkflowResourceConnections(ctx, organization) : [];
-    const boundTo = (workflow: Workflow, resource: WorkflowResource) =>
-      !isPublishedOnce(workflow.name)
-        ? Option.none()
-        : Arr.findFirst(
-            bindings,
-            (binding) =>
-              binding.workflow === workflow.name &&
-              binding.resource === resource.name &&
-              binding.provider === resource.provider &&
-              binding.type === resource.type,
-          );
     return {
       canManage: role === "owner",
       packages: packages.map((row) => {
@@ -950,7 +912,7 @@ export const workflowCatalog = query({
           ...encodeVersion({ version: Option.flatMapNullishOr(maybeMetadata, (metadata) => metadata.version) }),
           workflows: workflowsPublishedBy(row).map((workflow) => ({
             name: workflow.name,
-            resources: workflow.resources.map((resource) => catalogResourceOf(resource, connections, boundTo(workflow, resource))),
+            resources: workflow.resources.map((resource) => catalogResourceOf(resource, connections)),
           })),
         };
       }),
@@ -984,25 +946,6 @@ const readableServer = (maybeServer: Option.Option<ConvexServer>): Option.Option
       ({ url }) => ({ url, team, token }),
     ),
   );
-
-/**
- * The workflows installed on the organization's server (`model/organizationWorkflows.ts`), for its members. Membership
- * is decided before the server is asked and again after, and a server recorded meanwhile is answered without the old one's.
- * `unreadable` for a self-hosted server, which Jive doesn't ask.
- */
-export const workflows = action({
-  args: namedOrganization,
-  returns: organizationWorkflows,
-  handler: async (ctx, named): Promise<Infer<typeof organizationWorkflows>> => {
-    const before = await askMemberServer(ctx, named);
-    if (Option.isNone(before.maybeServer)) return { status: "read", workflows: [] };
-    const maybeReadable = readableServer(before.maybeServer);
-    if (Option.isNone(maybeReadable)) return { status: "unreadable" };
-    const read = await readWorkflows(maybeReadable.value);
-    const after = await askMemberServer(ctx, named);
-    return isTargetOf(after.maybeServer, maybeReadable.value) ? read : { status: "unreadable" };
-  },
-});
 
 const billingAnswer = v.union(
   v.object({ hosting: v.literal("none") }),
@@ -1042,23 +985,6 @@ export const billing = action({
     if (after.role !== "owner") return OWNERS_ONLY;
     if (Result.isFailure(read) || !Option.exists(after.maybeServer, (server) => server.url === url)) return UNAVAILABLE_USAGE;
     return { hosting: "managed", usage: billingOf({ usage: read.success, now: Date.now() }) };
-  },
-});
-
-/** Live membership and the current server binding determine what a subscription can see. */
-export const workflowsSnapshot = query({
-  args: namedOrganization,
-  returns: v.union(v.null(), organizationWorkflows),
-  handler: async (ctx, named) => {
-    const { organization } = await readingMember(ctx.db, named);
-    const maybeServer = Option.fromUndefinedOr(organization.convexServer);
-    if (Option.isNone(maybeServer)) return { status: "read" as const, workflows: [] };
-    if (Option.isNone(readableServer(maybeServer))) return { status: "unreadable" as const };
-    const maybeRead = Option.flatMapNullishOr(await snapshotOf(ctx.db, organization._id), (snapshot) => snapshot.workflows);
-    return Option.match(
-      Option.filter(maybeRead, ({ target }) => isTargetOf(maybeServer, target)),
-      { onNone: () => {}, onSome: ({ value }) => value },
-    );
   },
 });
 
