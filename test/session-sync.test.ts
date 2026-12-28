@@ -309,7 +309,7 @@ describe("session push-sync outbox and membership-driven fan-out", () => {
     expect(pushes.length).toBe(countBeforeRenew + 1);
     expect((pushes[pushes.length - 1]!.parsed["event"] as { kind: string }).kind).toBe("upsert");
 
-    // 7. Heartbeat cron enqueues heartbeat when lastConfirmedSyncAt is stale.
+    // 7. Heartbeat cron enqueues heartbeat when lastConfirmedSyncAt is stale (using index range) and respects retry backoff.
     await t.run(async ({ db }) => {
       const state = await db
         .query("orgSessionSyncState")
@@ -321,7 +321,45 @@ describe("session push-sync outbox and membership-driven fan-out", () => {
     await t.finishAllScheduledFunctions(() => {});
     expect((pushes[pushes.length - 1]!.parsed["event"] as { kind: string }).kind).toBe("heartbeat");
 
-    // 8. Deleted endpoints no longer exist on organizations module.
+    // Fresh org is skipped by the index range query.
+    expect(await t.mutation(internal.sessionSync.enqueueHeartbeats, {})).toBe(0);
+
+    // 8. Head-of-line ordering & backoff respect: if seq=N is backing off (`nextAttemptAt > now`) and seq=N+1 is ready,
+    //    `readPendingOutbox` returns [] (never delivers seq=N+1 out of order) and `enqueueHeartbeats` does not bypass backoff.
+    const pushesBeforeHol = pushes.length;
+    await t.run(async ({ db }) => {
+      const state = await db
+        .query("orgSessionSyncState")
+        .withIndex("by_organization", (q) => q.eq("organizationId", setup.orgId))
+        .unique();
+      if (state === null) throw new Error("expected sync state");
+      const baseSeq = state.nextSeq;
+      const future = Date.now() + 60_000;
+      await db.patch(state._id, { nextSeq: baseSeq + 2, lastConfirmedSyncAt: Date.now() - 3 * 60_000 });
+      await db.insert("orgSessionSyncOutbox", {
+        organizationId: setup.orgId,
+        seq: baseSeq,
+        event: { kind: "heartbeat" },
+        attempts: 1,
+        nextAttemptAt: future,
+        createdAt: Date.now(),
+      });
+      await db.insert("orgSessionSyncOutbox", {
+        organizationId: setup.orgId,
+        seq: baseSeq + 1,
+        event: { kind: "heartbeat" },
+        attempts: 0,
+        nextAttemptAt: 0,
+        createdAt: Date.now(),
+      });
+    });
+    const holBatch = await t.query(internal.sessionSync.readPendingOutbox, { organizationId: setup.orgId, now: Date.now() });
+    expect(holBatch?.entries).toEqual([]);
+    expect(await t.mutation(internal.sessionSync.enqueueHeartbeats, {})).toBe(0);
+    await t.finishInProgressScheduledFunctions();
+    expect(pushes.length).toBe(pushesBeforeHol);
+
+    // 9. Deleted endpoints no longer exist on organizations module.
     expect("accessToken" in api.organizations).toBe(false);
     expect("workerToken" in api.organizations).toBe(false);
   });

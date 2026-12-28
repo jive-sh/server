@@ -166,7 +166,12 @@ export const readPendingOutbox = internalQuery({
       .query("orgSessionSyncOutbox")
       .withIndex("by_organization_and_seq", (q) => q.eq("organizationId", organizationId))
       .take(OUTBOX_BATCH_SIZE);
-    const ready = rows.filter((row) => row.nextAttemptAt <= now);
+    // Preserve strict head-of-line seq ordering: if the earliest entry is backing off, hold later entries behind it.
+    const ready: typeof rows = [];
+    for (const row of rows) {
+      if (row.nextAttemptAt > now) break;
+      ready.push(row);
+    }
     return {
       organizationName: maybeOrg.value.name,
       syncUrl: maybeOverrideOnly.value,
@@ -479,12 +484,10 @@ export const enqueueHeartbeats = internalMutation({
     const staleBefore = now - HEARTBEAT_INTERVAL_MS;
     const states = await ctx.db
       .query("orgSessionSyncState")
-      .withIndex("by_last_confirmed_sync_at")
+      .withIndex("by_last_confirmed_sync_at", (q) => q.lt("lastConfirmedSyncAt", staleBefore))
       .take(100);
     let queued = 0;
     for (const state of states) {
-      const lastSync = Option.getOrElse(Option.fromUndefinedOr(state.lastConfirmedSyncAt), () => 0);
-      if (lastSync > staleBefore) continue;
       const maybePending = Option.fromNullOr(
         await ctx.db
           .query("orgSessionSyncOutbox")
@@ -492,7 +495,10 @@ export const enqueueHeartbeats = internalMutation({
           .first(),
       );
       if (Option.isSome(maybePending)) {
-        await ctx.scheduler.runAfter(0, internal.sessionSync.drainOrganization, { organizationId: state.organizationId });
+        // Only schedule an immediate drain when the head-of-line entry's backoff has elapsed.
+        if (maybePending.value.nextAttemptAt <= now) {
+          await ctx.scheduler.runAfter(0, internal.sessionSync.drainOrganization, { organizationId: state.organizationId });
+        }
         continue;
       }
       if (await enqueueOutboxEvent(ctx, state.organizationId, { kind: "heartbeat" })) queued += 1;
