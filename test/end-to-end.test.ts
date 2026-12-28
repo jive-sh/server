@@ -64,7 +64,8 @@ test(
     await Bun.sleep(1_500);
     const renamedAt = Date.now();
     await client.mutation(api.keychain.renamePasskey, { sessionToken: program, passkeyId, name: "Work" });
-    expect(firstOf((await client.query(api.keychain.list, { sessionToken: browser.sessionToken })).passkeys).name).toBe("Work");
+    const renamed = await client.query(api.keychain.list, { sessionToken: browser.sessionToken });
+    expect(Option.fromUndefinedOr(firstOf(renamed.passkeys).name)).toEqual(Option.some("Work"));
     const extendedTo = (await present(client.query(api.accounts.me, { sessionToken: program }))).sessionExpiresAt;
     expect(extendedTo).toBeGreaterThan(claimed.expiresAt);
     expect(extendedTo).toBeGreaterThanOrEqual(renamedAt + SESSION_MS);
