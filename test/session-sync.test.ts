@@ -105,13 +105,12 @@ describe("session push-sync outbox and membership-driven fan-out", () => {
   test("pushes upsert (strictly without role or raw sessionToken), revoke on sign-out, member add/remove, heartbeat, and retries on failure", async () => {
     const t = convexTest(schema, modules);
     const pushes: Array<RecordedPush> = [];
-    let failNext = false;
+    let failPushes = false;
 
     restores.push(
       answerRequests(async (request) => {
         const rawBody = await request.text();
-        if (failNext) {
-          failNext = false;
+        if (failPushes) {
           return new Response("upstream down", { status: 503 });
         }
         pushes.push({
@@ -257,10 +256,9 @@ describe("session push-sync outbox and membership-driven fan-out", () => {
     });
 
     // 4. Sign-out revokes immediately; failed delivery stays in outbox and succeeds on retry.
-    failNext = true;
+    failPushes = true;
     await t.mutation(api.sessions.signOut, { sessionToken: secondOwnerToken });
     await t.finishInProgressScheduledFunctions();
-    // Manually invoke drain while `failNext` is true (or inspect if scheduled run already recorded failure).
     const afterFailure = await t.run(async ({ db }) =>
       db
         .query("orgSessionSyncOutbox")
@@ -273,7 +271,8 @@ describe("session push-sync outbox and membership-driven fan-out", () => {
     }
     expect(pushes).toHaveLength(3);
 
-    // Move nextAttemptAt to now and retry drain.
+    // Restore upstream, move nextAttemptAt to now, and retry drain.
+    failPushes = false;
     await t.run(async ({ db }) => {
       const pending = await db
         .query("orgSessionSyncOutbox")
