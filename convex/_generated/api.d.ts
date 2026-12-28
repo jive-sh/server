@@ -293,12 +293,6 @@ export declare const api: {
     >;
   };
   connections: {
-    completeNpmConnection: FunctionReference<
-      "action",
-      "public",
-      { requestId: string; token: string },
-      null
-    >;
     connect: FunctionReference<
       "action",
       "public",
@@ -388,17 +382,6 @@ export declare const api: {
         }
       | { status: "completed"; step: { connectionId: string; kind: "done" } }
       | { reason: string; status: "refused" }
-    >;
-  };
-  connectorCredentials: {
-    issue: FunctionReference<
-      "action",
-      "public",
-      { sessionToken: string; variables: Array<string> },
-      {
-        issued: Record<string, string>;
-        refused: Array<{ reason: string; variable: string }>;
-      }
     >;
   };
   feedback: {
@@ -771,41 +754,6 @@ export declare const api: {
       null
     >;
   };
-  npmSessions: {
-    markPasskeyRegistered: FunctionReference<
-      "action",
-      "public",
-      { repositoryName: string; repositoryOwner: string; sessionToken: string },
-      null
-    >;
-    status: FunctionReference<
-      "query",
-      "public",
-      { repositoryName: string; repositoryOwner: string; sessionToken: string },
-      { hasToken: boolean; passkeyRegistered: boolean }
-    >;
-  };
-  organizationBuildPlan: {
-    authenticatedConnections: FunctionReference<
-      "query",
-      "public",
-      { name: string },
-      null | {
-        connections: Array<{
-          connection: string;
-          system: string;
-          types: Array<{ provider: string; type: string }>;
-        }>;
-        url: string;
-      }
-    >;
-    authenticatedUrl: FunctionReference<
-      "query",
-      "public",
-      { name: string },
-      null | string
-    >;
-  };
   organizationMemberships: {
     add: FunctionReference<
       "mutation",
@@ -1170,56 +1118,6 @@ export declare const api: {
       }>
     >;
   };
-  packages: {
-    provision: FunctionReference<
-      "action",
-      "public",
-      { packageName: string; registry: "npm"; sessionToken: string },
-      | { status: "ready" }
-      | { status: "inProgress" }
-      | { reason: string; status: "refused" }
-    >;
-  };
-  pipelineSessions: {
-    signIn: FunctionReference<
-      "action",
-      "public",
-      {},
-      | { expiresAt: number; sessionToken: string; status: "signedIn" }
-      | { reason: string; status: "refused" }
-    >;
-  };
-  provision: {
-    default: FunctionReference<
-      "action",
-      "public",
-      {
-        instance: any;
-        kind: string;
-        pipeline?: {
-          environment?: string;
-          repository: { name: string; owner: string };
-        };
-        sessionToken: string;
-      },
-      | {
-          instance: any;
-          instanceId: string;
-          outputs?: Record<string, string>;
-          status: "ready";
-        }
-      | { retryAfterSeconds: number; status: "inProgress" }
-      | { reason: string; status: "personNeeded"; url: string }
-      | {
-          passkeyId?: string;
-          reason: string;
-          rpId: string;
-          status: "passkeyApproval";
-          url: string;
-        }
-      | { reason: string; status: "refused" }
-    >;
-  };
   sessions: {
     passkeyProviders: FunctionReference<
       "query",
@@ -1377,11 +1275,7 @@ export declare const internal: {
       "action",
       "internal",
       { environment: string; sourceCommitSha: string },
-      {
-        checkedProvisioningRows: number;
-        invalidProvisioningRows: number;
-        sshKeyCommentsRewritten: number;
-      }
+      { sshKeyCommentsRewritten: number }
     >;
   };
   appCrashReports: {
@@ -1641,37 +1535,11 @@ export declare const internal: {
         }
       | { reason: string; status: "refused" }
     >;
-    openNpmConnectionRequest: FunctionReference<
-      "action",
-      "internal",
-      { organizationName: string },
-      { deploymentUrl: string; requestId: string }
-    >;
     ownedOrganization: FunctionReference<
       "query",
       "internal",
       { organizationName: string; sessionToken: string },
       Id<"organizations"> | null
-    >;
-    redeemNpmConnectionRequest: FunctionReference<
-      "mutation",
-      "internal",
-      { requestHash: string },
-      null | Id<"organizations">
-    >;
-    storeNpmConnectionRequest: FunctionReference<
-      "mutation",
-      "internal",
-      { organizationName: string; requestHash: string },
-      null
-    >;
-  };
-  connectorCredentials: {
-    organizationName: FunctionReference<
-      "query",
-      "internal",
-      { organizationId: Id<"organizations"> },
-      string
     >;
   };
   connectorSignIns: {
@@ -1741,48 +1609,6 @@ export declare const internal: {
         verifier: { keyVersion: number; sealed: string };
       },
       any
-    >;
-  };
-  deploys: {
-    afterDeploy: FunctionReference<
-      "action",
-      "internal",
-      { environment: string; sourceCommitSha: string },
-      {
-        accounts: number;
-        convexServers: number;
-        created: number;
-        devices: {
-          approvalDevices: number;
-          machines: number;
-          sessions: number;
-        };
-        memberships: {
-          organizations: number;
-          registeredWithOwner: number;
-          withoutOwner: number;
-        };
-        npmConnections: number;
-        ownersRecorded: number;
-        phoneCheckIns: {
-          lastAt?: number;
-          phones: number;
-          running: Array<{
-            lastAt: number;
-            phones: number;
-            running: {
-              app?: {
-                channel?: string;
-                runtime: string;
-                update?: { id: string; publishedAt: number };
-                updateCheck?: string;
-              };
-              release: string;
-            };
-          }>;
-        };
-        repositories: number;
-      }
     >;
   };
   feedback: {
@@ -2013,20 +1839,6 @@ export declare const internal: {
       Id<"linkedDevices">
     >;
   };
-  npmSessions: {
-    callerForRepository: FunctionReference<
-      "query",
-      "internal",
-      { repositoryName: string; repositoryOwner: string; sessionToken: string },
-      null | { accountId: string; organizationId: string }
-    >;
-    markForRepository: FunctionReference<
-      "mutation",
-      "internal",
-      { repositoryName: string; repositoryOwner: string; sessionToken: string },
-      null
-    >;
-  };
   organizationBootstraps: {
     claim: FunctionReference<
       "mutation",
@@ -2139,58 +1951,6 @@ export declare const internal: {
         workerDeployment?: string;
       }
     >;
-    bindConvexServer: FunctionReference<
-      "mutation",
-      "internal",
-      {
-        askedByAccountId?: Id<"accounts">;
-        codeRepositoryId: Id<"codeRepositories">;
-        organizationId: Id<"organizations">;
-      },
-      | {
-          convexServer:
-            | {
-                codeRepositoryId?: Id<"codeRepositories">;
-                hosting: "managed";
-                team: number;
-                url: string;
-              }
-            | {
-                codeRepositoryId?: Id<"codeRepositories">;
-                hosting: "selfHosted";
-                url: string;
-              };
-          mayManageEnvironment: boolean;
-          status: "allowed";
-        }
-      | { reason: string; status: "refused" }
-    >;
-    bindConvexServerToRegistered: FunctionReference<
-      "mutation",
-      "internal",
-      { githubRepositoryId: string; organizationId: Id<"organizations"> },
-      null
-    >;
-    convexServerOf: FunctionReference<
-      "query",
-      "internal",
-      { organizationId: Id<"organizations"> },
-      null | {
-        convexServer?:
-          | {
-              codeRepositoryId?: Id<"codeRepositories">;
-              hosting: "managed";
-              team: number;
-              url: string;
-            }
-          | {
-              codeRepositoryId?: Id<"codeRepositories">;
-              hosting: "selfHosted";
-              url: string;
-            };
-        name: string;
-      }
-    >;
     creator: FunctionReference<
       "query",
       "internal",
@@ -2201,32 +1961,6 @@ export declare const internal: {
           status: "signedIn";
         }
       | { status: "notSignedIn" }
-    >;
-    deployTarget: FunctionReference<
-      "query",
-      "internal",
-      {
-        askedByAccountId?: Id<"accounts">;
-        codeRepositoryId: Id<"codeRepositories">;
-        organizationId: Id<"organizations">;
-      },
-      | {
-          convexServer:
-            | {
-                codeRepositoryId?: Id<"codeRepositories">;
-                hosting: "managed";
-                team: number;
-                url: string;
-              }
-            | {
-                codeRepositoryId?: Id<"codeRepositories">;
-                hosting: "selfHosted";
-                url: string;
-              };
-          mayManageEnvironment: boolean;
-          status: "allowed";
-        }
-      | { reason: string; status: "refused" }
     >;
     initializeMemberships: FunctionReference<"mutation", "internal", {}, null>;
     insert: FunctionReference<
@@ -2492,100 +2226,6 @@ export declare const internal: {
       Array<string>
     >;
   };
-  pipelineSessions: {
-    deleteSession: FunctionReference<
-      "mutation",
-      "internal",
-      { id: Id<"pipelineSessions"> },
-      null
-    >;
-    open: FunctionReference<
-      "mutation",
-      "internal",
-      {
-        caller: {
-          environment: string;
-          job: {
-            eventName: "push" | "workflow_dispatch";
-            jobWorkflowRef: string;
-            ref: string;
-            refProtected: boolean;
-          };
-          repository: { name: string; owner: string };
-          repositoryId: string;
-          repositoryOwnerId: string;
-          workflowFile: string;
-        };
-        tokenHash: string;
-      },
-      | { expiresAt: number; joinedOrganization: boolean; status: "opened" }
-      | { reason: string; status: "unregistered" }
-    >;
-    pipeline: FunctionReference<
-      "query",
-      "internal",
-      { sessionToken: string },
-      null | {
-        codeRepositoryId: Id<"codeRepositories">;
-        environment: string;
-        job: {
-          eventName: "push" | "workflow_dispatch";
-          jobWorkflowRef: string;
-          ref: string;
-          refProtected: boolean;
-        };
-        organizationId: Id<"organizations">;
-        repository: { name: string; owner: string };
-        workflowFile: string;
-      }
-    >;
-  };
-  provision: {
-    configuredImplementation: FunctionReference<
-      "query",
-      "internal",
-      { kind: string; organizationId: Id<"organizations"> },
-      { implementation: null | string; organizationName: string }
-    >;
-    personCaller: FunctionReference<
-      "mutation",
-      "internal",
-      {
-        pipeline?: {
-          environment?: string;
-          repository: { name: string; owner: string };
-        };
-        sessionToken: string;
-      },
-      | {
-          accountId: Id<"accounts">;
-          codeRepositoryId: Id<"codeRepositories">;
-          environment?: string;
-          organizationId: Id<"organizations">;
-          repository: { name: string; owner: string };
-          status: "allowed";
-        }
-      | { reason: string; status: "refused" }
-    >;
-  };
-  provisioningAudit: {
-    afterDeploy: FunctionReference<
-      "action",
-      "internal",
-      { environment: string; sourceCommitSha: string },
-      { checkedProvisioningRows: number; invalidProvisioningRows: number }
-    >;
-    inspectPage: FunctionReference<
-      "query",
-      "internal",
-      { cursor: string | null },
-      {
-        checked: number;
-        cursor: string | null;
-        invalid: Array<{ implementation: string; kind: string }>;
-      }
-    >;
-  };
   seed: {
     accountWithPasskey: FunctionReference<
       "mutation",
@@ -2620,12 +2260,6 @@ export declare const internal: {
         codeRepositoryId: Id<"codeRepositories">;
         organizationId: Id<"organizations">;
       }
-    >;
-    resourceImplementation: FunctionReference<
-      "mutation",
-      "internal",
-      { implementation: string; kind: string; organizationName: string },
-      null
     >;
   };
   signInRequests: {

@@ -89,40 +89,6 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
-  npmConnections: {
-    document: {
-      connector: "npm";
-      createdAt: number;
-      keyVersion: number;
-      organizationId: string;
-      passkeyId?: string;
-      passkeyRegistered: boolean;
-      sealedToken: string;
-      _id: Id<"npmConnections">;
-      _creationTime: number;
-    };
-    fieldPaths:
-      | "_creationTime"
-      | "_id"
-      | "connector"
-      | "createdAt"
-      | "keyVersion"
-      | "organizationId"
-      | "passkeyId"
-      | "passkeyRegistered"
-      | "sealedToken";
-    indexes: {
-      by_id: ["_id"];
-      by_creation_time: ["_creationTime"];
-      by_organization_and_connector: [
-        "organizationId",
-        "connector",
-        "_creationTime",
-      ];
-    };
-    searchIndexes: {};
-    vectorIndexes: {};
-  };
   sshKeys: {
     document: {
       accountId: string;

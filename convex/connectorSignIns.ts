@@ -2,7 +2,7 @@ import { makeFunctionReference } from "convex/server";
 import { v, type Infer, type ObjectType } from "convex/values";
 import { Option } from "effect";
 import { openCredential, sealCredential, type SealedCredential } from "jive-abstract-connector";
-import { components, internal } from "./_generated/api";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type ActionCtx, type DatabaseReader } from "./_generated/server";
 import { managedServerOf } from "./model/convexServers";

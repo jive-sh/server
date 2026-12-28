@@ -36,7 +36,6 @@ import { isRegisteredName } from "./model/registrations";
 import { liveSession, notSignedIn } from "./model/sessions";
 import {
   initializeOwnerMembership,
-  isOwnerOf,
   membershipIn,
   NOT_A_MEMBER,
   organizationNamed,
@@ -48,12 +47,7 @@ import { deploymentKey } from "./model/sealing";
 import { decodeActiveKey, signWorkerToken } from "./model/workerSigningKey";
 import { signOrganizationAccessToken } from "./model/organizationAccessToken";
 import { workflowCatalog as workflowCatalogAnswer, type PublishedWorkflowMetadata, type WorkflowResourceBinding } from "./model/workflowCatalog";
-import {
-  ORGANIZATION_REQUIRED_RESOURCES,
-  requiredResourceWithName,
-  verifiedRepository,
-  verifyRequiredRepository,
-} from "./model/requiredResources";
+import { ORGANIZATION_REQUIRED_RESOURCES, requiredResourceWithName, verifiedRepository, verifyRequiredRepository } from "./model/requiredResources";
 
 const workerGrantArgs = {
   organization: v.literal("jive-sh"),

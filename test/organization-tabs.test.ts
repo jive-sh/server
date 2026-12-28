@@ -266,7 +266,7 @@ describe("connectors", () => {
       table: "connections",
       row: {
         organization: a,
-        shared: false,
+        shared: true,
         system: "npm",
         account: { id: "npm-user", name: "acme-npm" },
         reach: ["*"],

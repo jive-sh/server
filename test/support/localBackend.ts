@@ -67,11 +67,9 @@ export function localSiteUrl(directory: string = SERVER_DIR): string {
 }
 
 /**
- * Creates (or reuses) the anonymous deployment and sets the given environment variables on it. Every test file
- * passes `GITHUB_ACTIONS_JWKS`, because `auth.config.ts` reads it and Convex refuses to push while it is unset, and
- * a file may run first on a fresh deployment.
+ * Creates (or reuses) the anonymous deployment and sets the given environment variables on it.
  */
-export async function initLocalDeployment(environmentVariables: Readonly<Record<string, string>> & { readonly GITHUB_ACTIONS_JWKS: string }): Promise<void> {
+export async function initLocalDeployment(environmentVariables: Readonly<Record<string, string>>): Promise<void> {
   await convex(["init"]);
   localDeploymentUrl();
   for (const [name, value] of Object.entries(environmentVariables)) await convex(["env", "set", name, value]);

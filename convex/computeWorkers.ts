@@ -28,8 +28,7 @@ const refusal = v.object({ status: v.literal("refused"), reason: v.string() });
 const callerArgs = { sessionToken: v.string(), organizationName: v.string() };
 /** What `callerOf` answers. It declares no `returns`, so the generated `internal` types its answer as any, and `resolved` names it with this type instead. */
 type CallerAnswer =
-  | { readonly status: "allowed"; readonly kind: "owner"; readonly organization: Id<"organizations">; readonly holder: string }
-  | Infer<typeof refusal>;
+  { readonly status: "allowed"; readonly kind: "owner"; readonly organization: Id<"organizations">; readonly holder: string } | Infer<typeof refusal>;
 const askCaller = makeFunctionReference<"query", ObjectType<typeof callerArgs>, CallerAnswer>("computeWorkers:callerOf");
 
 /** Who is calling: the organization's owner, as the holder its grants name. */

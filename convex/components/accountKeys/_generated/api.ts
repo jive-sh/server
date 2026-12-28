@@ -81,32 +81,6 @@ export const api: {
       null
     >;
   };
-  npmConnection: {
-    markRegistered: FunctionReference<
-      "mutation",
-      "public",
-      { organizationId: string },
-      null
-    >;
-    save: FunctionReference<
-      "action",
-      "public",
-      { organizationId: string; token: string },
-      null
-    >;
-    status: FunctionReference<
-      "query",
-      "public",
-      { organizationId: string },
-      { hasToken: boolean; passkeyRegistered: boolean }
-    >;
-    token: FunctionReference<
-      "action",
-      "public",
-      { organizationId: string },
-      null | { token: string }
-    >;
-  };
   ssh: {
     createKey: FunctionReference<
       "action",
@@ -210,20 +184,6 @@ export const internal: {
       "mutation",
       "internal",
       { keyVersion: number; organizationId: string; sealedCredential: string },
-      null
-    >;
-  };
-  npmConnection: {
-    sealedToken: FunctionReference<
-      "query",
-      "internal",
-      { organizationId: string },
-      null | { keyVersion: number; sealedToken: string }
-    >;
-    store: FunctionReference<
-      "mutation",
-      "internal",
-      { keyVersion: number; organizationId: string; sealedToken: string },
       null
     >;
   };

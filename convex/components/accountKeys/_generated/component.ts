@@ -88,36 +88,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
     };
-    npmConnection: {
-      markRegistered: FunctionReference<
-        "mutation",
-        "internal",
-        { organizationId: string },
-        null,
-        Name
-      >;
-      save: FunctionReference<
-        "action",
-        "internal",
-        { organizationId: string; token: string },
-        null,
-        Name
-      >;
-      status: FunctionReference<
-        "query",
-        "internal",
-        { organizationId: string },
-        { hasToken: boolean; passkeyRegistered: boolean },
-        Name
-      >;
-      token: FunctionReference<
-        "action",
-        "internal",
-        { organizationId: string },
-        null | { token: string },
-        Name
-      >;
-    };
     ssh: {
       createKey: FunctionReference<
         "action",

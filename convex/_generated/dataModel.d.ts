@@ -129,30 +129,6 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
-  connectionRequests: {
-    document: {
-      connector: "npm";
-      expiresAt: number;
-      organizationId: Id<"organizations">;
-      requestHash: string;
-      _id: Id<"connectionRequests">;
-      _creationTime: number;
-    };
-    fieldPaths:
-      | "_creationTime"
-      | "_id"
-      | "connector"
-      | "expiresAt"
-      | "organizationId"
-      | "requestHash";
-    indexes: {
-      by_id: ["_id"];
-      by_creation_time: ["_creationTime"];
-      by_request_hash: ["requestHash", "_creationTime"];
-    };
-    searchIndexes: {};
-    vectorIndexes: {};
-  };
   connectorOAuthRequests: {
     document: {
       authorization: { keyVersion: number; sealed: string };
@@ -783,49 +759,6 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
-  pipelineSessions: {
-    document: {
-      codeRepositoryId: Id<"codeRepositories">;
-      createdAt: number;
-      environment: string;
-      expiresAt: number;
-      job?: {
-        eventName: "push" | "workflow_dispatch";
-        jobWorkflowRef: string;
-        ref: string;
-        refProtected: boolean;
-      };
-      repository: { name: string; owner: string };
-      tokenHash: string;
-      workflowFile: string;
-      _id: Id<"pipelineSessions">;
-      _creationTime: number;
-    };
-    fieldPaths:
-      | "_creationTime"
-      | "_id"
-      | "codeRepositoryId"
-      | "createdAt"
-      | "environment"
-      | "expiresAt"
-      | "job"
-      | "job.eventName"
-      | "job.jobWorkflowRef"
-      | "job.ref"
-      | "job.refProtected"
-      | "repository"
-      | "repository.name"
-      | "repository.owner"
-      | "tokenHash"
-      | "workflowFile";
-    indexes: {
-      by_id: ["_id"];
-      by_creation_time: ["_creationTime"];
-      by_token_hash: ["tokenHash", "_creationTime"];
-    };
-    searchIndexes: {};
-    vectorIndexes: {};
-  };
   platformSettings: {
     document: {
       managedOrganizationsNeedBilling?: boolean;
@@ -882,24 +815,6 @@ export type DataModel = {
       by_creation_time: ["_creationTime"];
       by_kind_and_name: ["kind", "name", "_creationTime"];
       by_name: ["name", "_creationTime"];
-    };
-    searchIndexes: {};
-    vectorIndexes: {};
-  };
-  resourceImplementations: {
-    document: {
-      implementation: string;
-      kind: string;
-      organizationId: Id<"organizations">;
-      _id: Id<"resourceImplementations">;
-      _creationTime: number;
-    };
-    fieldPaths:
-      "_creationTime" | "_id" | "implementation" | "kind" | "organizationId";
-    indexes: {
-      by_id: ["_id"];
-      by_creation_time: ["_creationTime"];
-      by_organization_and_kind: ["organizationId", "kind", "_creationTime"];
     };
     searchIndexes: {};
     vectorIndexes: {};
