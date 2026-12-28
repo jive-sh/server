@@ -1,8 +1,8 @@
 import { ConvexError } from "convex/values";
-import { Array as Arr, Option, pipe } from "effect";
+import { Array as Arr, Option, Schema, pipe } from "effect";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
-import { documentOf } from "./documents";
+import { documentOf, everyDocument } from "./documents";
 import { optionalField } from "./optionalField";
 import { sha256Hex } from "./tokens";
 
@@ -64,6 +64,53 @@ export const permissionToAddPasskey = (session: Pick<Doc<"sessions">, "addsPassk
 
 /** Whether the session was signed out, with its device or by itself. */
 export const isRevoked = (session: Pick<Doc<"sessions">, "revokedAt">): boolean => Option.isSome(Option.fromUndefinedOr(session.revokedAt));
+
+/** The index range of the sessions nobody revoked. */
+const encodeNotRevoked = Schema.encodeSync(Schema.Tuple([Schema.Literal("revokedAt"), Schema.OptionFromUndefinedOr(Schema.Never)]));
+
+/** Every live session of the account, the first to expire first. */
+export const liveSessionsOfAccount = (db: DatabaseReader, accountId: Id<"accounts">): Promise<ReadonlyArray<Doc<"sessions">>> =>
+  everyDocument(
+    db.query("sessions").withIndex("by_account_revocation_and_expiry", (q) =>
+      q
+        .eq("accountId", accountId)
+        .eq(...encodeNotRevoked(["revokedAt", Option.none()]))
+        .gt("expiresAt", Date.now()),
+    ),
+    "live sessions on this account",
+  );
+
+const DeviceId = Schema.declare((value: unknown): value is Id<"linkedDevices"> => typeof value === "string");
+const encodeDevice = Schema.encodeSync(Schema.Tuple([Schema.Literal("deviceId"), Schema.OptionFromUndefinedOr(DeviceId)]));
+
+/** The live sessions on a device, or for none, those on no device. A session leaves the range as soon as it is revoked. */
+export const liveSessionsOnDevice = (db: DatabaseReader, maybeDeviceId: Option.Option<Id<"linkedDevices">>) =>
+  db.query("sessions").withIndex("by_device_revocation_and_expiry", (q) =>
+    q
+      .eq(...encodeDevice(["deviceId", maybeDeviceId]))
+      .eq(...encodeNotRevoked(["revokedAt", Option.none()]))
+      .gt("expiresAt", Date.now()),
+  );
+
+/** Whether the device has a live session. */
+export const isSignedIn = async (db: DatabaseReader, deviceId: Id<"linkedDevices">): Promise<boolean> =>
+  Option.isSome(Option.fromNullOr(await liveSessionsOnDevice(db, Option.some(deviceId)).first()));
+
+/** These sessions under the device each is on; one on no device is left out. */
+export function sessionsByDevice(sessions: ReadonlyArray<Doc<"sessions">>): ReadonlyMap<Id<"linkedDevices">, ReadonlyArray<Doc<"sessions">>> {
+  const byDevice = new Map<Id<"linkedDevices">, Array<Doc<"sessions">>>();
+  for (const session of sessions) {
+    const maybeDeviceId = Option.fromUndefinedOr(session.deviceId);
+    if (Option.isNone(maybeDeviceId)) continue;
+    const maybeOnIt = Option.fromUndefinedOr(byDevice.get(maybeDeviceId.value));
+    if (Option.isSome(maybeOnIt)) maybeOnIt.value.push(session);
+    else byDevice.set(maybeDeviceId.value, [session]);
+  }
+  return byDevice;
+}
+
+/** The devices of these sessions, each once. */
+export const devicesOf = (sessions: ReadonlyArray<Doc<"sessions">>): ReadonlyArray<Id<"linkedDevices">> => [...sessionsByDevice(sessions).keys()];
 
 /** Whether this is the device the session is on. */
 export const isOnDevice = (session: Pick<Doc<"sessions">, "deviceId">, deviceId: Id<"linkedDevices">): boolean =>

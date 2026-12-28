@@ -29,7 +29,7 @@ import {
   forgetDevice,
   joinDevices,
   lastUseOf,
-  liveSessionsOf,
+  lastingDevicesOf,
   shownNameOf,
   signOutDevice,
   signedOutSince,
@@ -41,15 +41,19 @@ import { OPEN_SIGNATURE_WINDOW_MS, checkInMessage, verifyMachineSignature } from
 import { typedNickname } from "./model/machines";
 import { machineKeyNameOf } from "./model/naming";
 import { optionalField } from "./model/optionalField";
+import { passkeysOf } from "./model/passkeys";
 import {
   NOT_SIGNED_IN,
   extendLiveSession,
   extendedSession,
   isOnDevice,
-  isRevoked,
+  isSignedIn,
   liveSession,
+  liveSessionsOfAccount,
+  liveSessionsOnDevice,
   newestPasskeyProviderReport,
   notSignedIn,
+  sessionsByDevice,
 } from "./model/sessions";
 import { sha256Hex } from "./model/tokens";
 import { coarseLocation, deviceEventKind, deviceEventOutcome, deviceKind, runningVersion } from "./schema";
@@ -94,12 +98,13 @@ const deviceShown = v.object({
   passkeyProviderUpdatedAt: v.optional(v.number()),
 });
 
-/** The device as the caller's list shows it; none for one that has left the list. */
-async function showDevice(db: DatabaseReader, device: Doc<"linkedDevices">, caller: Doc<"sessions">) {
-  const live = await liveSessionsOf(db, device._id);
+/** The device as the caller's list shows it, with the live sessions it has. */
+async function showDevice(
+  db: DatabaseReader,
+  input: { readonly device: Doc<"linkedDevices">; readonly live: ReadonlyArray<Doc<"sessions">>; readonly caller: Doc<"sessions"> },
+) {
+  const { device, live, caller } = input;
   const signedIn = live.length > 0;
-  // One nothing can recognise again will never sign in again: it leaves the list with its session.
-  if (!signedIn && !isSessionAdmin(device) && !isRecognisable(device)) return Option.none();
   const thisDevice = isOnDevice(caller, device._id);
   const maybeStartedAt = thisDevice
     ? Option.some(caller.createdAt)
@@ -109,7 +114,7 @@ async function showDevice(db: DatabaseReader, device: Doc<"linkedDevices">, call
   const maybeActiveAt = await lastUseOf(db, device);
   const maybePublicKey = Option.fromUndefinedOr(device.publicKey);
   const maybeKeyName = Option.isNone(maybePublicKey) ? Option.none() : Option.some(await machineKeyNameOf(maybePublicKey.value));
-  return Option.some({
+  return {
     // One never used comes last among the others.
     lastActiveAt: Option.getOrElse(maybeActiveAt, () => 0),
     shown: {
@@ -132,20 +137,27 @@ async function showDevice(db: DatabaseReader, device: Doc<"linkedDevices">, call
         onSome: ({ enabled, maybeUpdatedAt }) => ({ passkeyProviderEnabled: enabled, ...optionalField("passkeyProviderUpdatedAt", maybeUpdatedAt) }),
       }),
     },
-  });
+  };
 }
 
-/** The account's devices, the caller's own first, then the last active. A query, so asking does not extend the session. */
+/**
+ * The account's devices, the caller's own first, then the last active. A query, so asking does not extend the session.
+ * One nothing can recognise again will never sign in again: it leaves the list with its session.
+ */
 export const list = query({
   args: { sessionToken: v.string() },
   returns: v.object({ activeWithinMs: v.number(), devices: v.array(deviceShown) }),
   handler: async (ctx, { sessionToken }) => {
     const session = Option.getOrThrowWith(await liveSession(ctx.db, sessionToken), notSignedIn);
-    const devices = await ctx.db
-      .query("linkedDevices")
-      .withIndex("by_account", (q) => q.eq("accountId", session.accountId))
-      .take(256);
-    const listed = Arr.getSomes(await Promise.all(devices.map((device) => showDevice(ctx.db, device, session))));
+    const { accountId } = session;
+    const live = await liveSessionsOfAccount(ctx.db, accountId);
+    const devices = await lastingDevicesOf(ctx.db, { accountId, live });
+    const liveOn = sessionsByDevice(live);
+    const listed = await Promise.all(
+      devices.map((device) =>
+        showDevice(ctx.db, { device, live: Option.getOrElse(Option.fromUndefinedOr(liveOn.get(device._id)), () => []), caller: session }),
+      ),
+    );
     return {
       activeWithinMs: ACTIVE_WITHIN_MS,
       devices: listed.sort((a, b) => Number(b.shown.thisDevice) - Number(a.shown.thisDevice) || b.lastActiveAt - a.lastActiveAt).map(({ shown }) => shown),
@@ -631,7 +643,6 @@ async function takeApproval(
   if (Option.isNone(maybeSession)) await db.delete(before._id);
 }
 
-const isDeviceless = (row: Pick<Doc<"sessions">, "deviceId">): boolean => Option.isNone(Option.fromUndefinedOr(row.deviceId));
 const encodeNoDevice = Schema.encodeSync(Schema.Tuple([Schema.Literal("deviceId"), Schema.OptionFromUndefinedOr(Schema.Never)]));
 const encodeNoSessionAdmin = Schema.encodeSync(Schema.Tuple([Schema.Literal("sessionAdmin"), Schema.OptionFromUndefinedOr(Schema.Never)]));
 
@@ -643,33 +654,31 @@ export const backfill = internalMutation({
   args: {},
   returns: v.object({ sessions: v.number(), machines: v.number(), approvalDevices: v.number() }),
   handler: async (ctx) => {
-    const unexpired = await ctx.db
-      .query("sessions")
-      .withIndex("by_expiry", (q) => q.gt("expiresAt", Date.now()))
-      .take(1024);
-    const sessions = unexpired.filter((session) => !isRevoked(session) && isDeviceless(session));
-    for (const session of sessions) {
-      const deviceId = await insertDevice(ctx.db, {
-        accountId: session.accountId,
-        kind: "unknown",
-        trusted: false,
-        firstSeenAt: session.createdAt,
-        lastSignedInAt: session.createdAt,
-      });
-      // No passkey had ever been removed, so when the account had one when the session opened, that one opened it.
-      const passkeys = await ctx.db
-        .query("passkeys")
-        .withIndex("by_account", (q) => q.eq("accountId", session.accountId))
-        .take(256);
-      const candidates = passkeys.filter(({ createdAt }) => createdAt <= session.createdAt);
-      const maybeOnly = candidates.length === 1 ? Arr.head(candidates) : Option.none();
-      await ctx.db.patch(session._id, {
-        deviceId,
-        ...optionalField(
-          "passkeyId",
-          Option.map(maybeOnly, ({ _id }) => _id),
-        ),
-      });
+    let sessionCount = 0;
+    for (;;) {
+      const sessions = await liveSessionsOnDevice(ctx.db, Option.none()).take(256);
+      if (sessions.length === 0) break;
+      for (const session of sessions) {
+        const deviceId = await insertDevice(ctx.db, {
+          accountId: session.accountId,
+          kind: "unknown",
+          trusted: false,
+          firstSeenAt: session.createdAt,
+          lastSignedInAt: session.createdAt,
+        });
+        // No passkey had ever been removed, so when the account had one when the session opened, that one opened it.
+        const passkeys = await passkeysOf(ctx.db, session.accountId);
+        const candidates = passkeys.filter(({ createdAt }) => createdAt <= session.createdAt);
+        const maybeOnly = candidates.length === 1 ? Arr.head(candidates) : Option.none();
+        await ctx.db.patch(session._id, {
+          deviceId,
+          ...optionalField(
+            "passkeyId",
+            Option.map(maybeOnly, ({ _id }) => _id),
+          ),
+        });
+      }
+      sessionCount += sessions.length;
     }
     let machineCount = 0;
     for (;;) {
@@ -716,7 +725,7 @@ export const backfill = internalMutation({
       for (const approval of approvals) await giveApprovalDevice(ctx.db, approval);
       approvalCount += approvals.length;
     }
-    return { sessions: sessions.length, machines: machineCount, approvalDevices: approvalCount };
+    return { sessions: sessionCount, machines: machineCount, approvalDevices: approvalCount };
   },
 });
 
@@ -871,7 +880,7 @@ export const prune = internalMutation({
     }
     for (const device of page.page) {
       if (isRecognisable(device) || Option.isSome(Option.fromUndefinedOr(device.nickname))) continue;
-      if (Option.exists(await lastUseOf(ctx.db, device), (at) => at >= before) || (await liveSessionsOf(ctx.db, device._id)).length > 0) continue;
+      if (Option.exists(await lastUseOf(ctx.db, device), (at) => at >= before) || (await isSignedIn(ctx.db, device._id))) continue;
       if (
         Option.isSome(
           Option.fromNullOr(

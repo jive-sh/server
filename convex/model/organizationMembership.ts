@@ -1,6 +1,7 @@
 import { Array as Arr, Option } from "effect";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
+import { everyDocument } from "./documents";
 
 export const NOT_A_MEMBER = "This organization is unavailable to this account.";
 
@@ -30,10 +31,10 @@ export const isOwnerOf = async (db: DatabaseReader, organizationId: Id<"organiza
   Option.exists(await membershipIn(db, organizationId, accountId), ({ role }) => role === "owner");
 
 export async function organizationsForMember(db: DatabaseReader, accountId: Id<"accounts">, ownerOnly = false): Promise<ReadonlyArray<Doc<"organizations">>> {
-  const memberships = await db
-    .query("organizationMemberships")
-    .withIndex("by_account", (q) => q.eq("accountId", accountId))
-    .take(256);
+  const memberships = await everyDocument(
+    db.query("organizationMemberships").withIndex("by_account", (q) => q.eq("accountId", accountId)),
+    "organizations with this account",
+  );
   const organizations = await Promise.all(
     memberships.filter(({ role }) => !ownerOnly || role === "owner").map(async ({ organizationId }) => Option.fromNullOr(await db.get(organizationId))),
   );

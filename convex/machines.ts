@@ -3,7 +3,7 @@ import { Array as Arr, Option, Struct } from "effect";
 import type { Doc } from "./_generated/dataModel";
 import { mutation, query, type DatabaseWriter } from "./_generated/server";
 import { documentOf } from "./model/documents";
-import { changeNickname, shownNameOf } from "./model/linkedDevices";
+import { changeNickname, computersOf, shownNameOf } from "./model/linkedDevices";
 import { typedNickname } from "./model/machines";
 import { machineKeyNameOf } from "./model/naming";
 import { optionalField } from "./model/optionalField";
@@ -37,10 +37,7 @@ export const list = query({
   returns: v.array(machineShown),
   handler: async (ctx, { sessionToken }) => {
     const { accountId } = Option.getOrThrowWith(await liveSession(ctx.db, sessionToken), notSignedIn);
-    const devices = await ctx.db
-      .query("linkedDevices")
-      .withIndex("by_account", (q) => q.eq("accountId", accountId))
-      .take(256);
+    const devices = await computersOf(ctx.db, accountId);
     const machines = Arr.getSomes(devices.map((device) => Option.map(Option.fromUndefinedOr(device.publicKey), (publicKey) => ({ device, publicKey }))));
     const shown = await Promise.all(
       machines.map(async ({ device, publicKey }) => ({

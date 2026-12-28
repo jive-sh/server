@@ -6,10 +6,11 @@ import { action, internalMutation, internalQuery, mutation, query, type ActionCt
 import { allowedOrigins } from "./model/androidApps";
 import { relyingParty, run } from "./model/ceremony";
 import { documentOf } from "./model/documents";
-import { isSessionAdmin, liveSessionsOf, shownNameOf, turnOffApproval } from "./model/linkedDevices";
+import { sessionAdminsOf, shownNameOf, turnOffApproval } from "./model/linkedDevices";
 import { typedNickname } from "./model/machines";
 import { optionalField } from "./model/optionalField";
-import { extendedSession, isOnDevice, isRevoked, liveSession, notSignedIn, permissionToAddPasskey } from "./model/sessions";
+import { passkeysOf } from "./model/passkeys";
+import { devicesOf, extendedSession, isOnDevice, isSignedIn, liveSession, liveSessionsOfAccount, notSignedIn, permissionToAddPasskey } from "./model/sessions";
 import { SIGN_IN_REQUEST_MS } from "./model/signInRequests";
 import { CLAIM_SECRET_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
 import { authenticationOptions, claimedCredentialId, registrationOptions, verifyAuthentication } from "./model/webAuthn";
@@ -237,17 +238,12 @@ async function sessionsEndingWith(
   input: { readonly passkey: Doc<"passkeys">; readonly caller: Doc<"sessions"> },
 ): Promise<ReadonlyArray<Doc<"sessions">>> {
   const { passkey, caller } = input;
-  const passkeys = await db
-    .query("passkeys")
-    .withIndex("by_account", (q) => q.eq("accountId", passkey.accountId))
-    .take(256);
-  const staying = new Set(passkeys.filter(({ _id }) => _id !== passkey._id).map(({ _id }) => _id));
-  const unexpired = await db
-    .query("sessions")
-    .withIndex("by_account_and_expiry", (q) => q.eq("accountId", passkey.accountId).gt("expiresAt", Date.now()))
-    .take(512);
+  const live = await liveSessionsOfAccount(db, passkey.accountId);
+  const named = new Set(Arr.getSomes(live.map((session) => Option.fromUndefinedOr(session.passkeyId))));
+  const existing = Arr.getSomes(await Promise.all([...named].map((passkeyId) => documentOf(db, Option.some(passkeyId)))));
+  const staying = new Set(existing.filter(({ _id, accountId }) => _id !== passkey._id && accountId === passkey.accountId).map(({ _id }) => _id));
   const isOfStaying = (session: Doc<"sessions">) => Option.exists(Option.fromUndefinedOr(session.passkeyId), (passkeyId) => staying.has(passkeyId));
-  return unexpired.filter((session) => !isRevoked(session) && session._id !== caller._id && !isOfStaying(session));
+  return live.filter((session) => session._id !== caller._id && !isOfStaying(session));
 }
 
 /** The account's passkey `passkeyId` names, refusing another account's as an unknown one. */
@@ -269,11 +265,6 @@ async function removablePasskey(db: DatabaseReader, input: { readonly accountId:
   if (passkeys.length < 2) throw new ConvexError(LAST_PASSKEY);
   return passkey;
 }
-
-/** The devices of these sessions, each once. */
-const devicesOf = (sessions: ReadonlyArray<Doc<"sessions">>): ReadonlyArray<Id<"linkedDevices">> => [
-  ...new Set(Arr.getSomes(sessions.map((session) => Option.fromUndefinedOr(session.deviceId)))),
-];
 
 const endingDevice = v.object({ deviceId: v.string(), name: v.optional(v.string()), thisDevice: v.boolean() });
 const removal = v.object({ passkeyId: v.id("passkeys"), credentialId: v.string(), endsSessions: v.array(endingDevice) });
@@ -343,21 +334,16 @@ export const detachPasskey = internalMutation({
     const now = Date.now();
     const ending = await sessionsEndingWith(ctx.db, { passkey, caller });
     for (const session of ending) await ctx.db.patch(session._id, { revokedAt: now });
-    const isSignedOut = async (deviceId: Id<"linkedDevices">) => (await liveSessionsOf(ctx.db, deviceId)).length === 0;
     const endApproval = async (deviceId: Id<"linkedDevices">) => {
       await turnOffApproval(ctx.db, deviceId);
       await ctx.db.patch(deviceId, { sessionAdmin: false });
     };
     for (const deviceId of devicesOf(ending)) {
-      if (Option.isSome(Option.fromNullOr(await ctx.db.get(deviceId))) && (await isSignedOut(deviceId))) await endApproval(deviceId);
+      if (Option.isSome(Option.fromNullOr(await ctx.db.get(deviceId))) && !(await isSignedIn(ctx.db, deviceId))) await endApproval(deviceId);
     }
     // An admin with no remaining live session loses the role if its last session used the removed passkey.
-    const devices = await ctx.db
-      .query("linkedDevices")
-      .withIndex("by_account", (q) => q.eq("accountId", caller.accountId))
-      .take(256);
-    for (const device of devices) {
-      if (!isSessionAdmin(device) || !(await isSignedOut(device._id))) continue;
+    for (const device of await sessionAdminsOf(ctx.db, caller.accountId)) {
+      if (await isSignedIn(ctx.db, device._id)) continue;
       const maybeLast = Option.fromNullOr(
         await ctx.db
           .query("sessions")
@@ -399,13 +385,10 @@ export const list = query({
   }),
   handler: async (ctx, { sessionToken }) => {
     const session = Option.getOrThrowWith(await liveSession(ctx.db, sessionToken), notSignedIn);
-    const passkeys = await ctx.db
-      .query("passkeys")
-      .withIndex("by_account", (q) => q.eq("accountId", session.accountId))
-      .take(256);
+    const passkeys = await passkeysOf(ctx.db, session.accountId);
     return {
       passkeys: passkeys
-        .sort((a, b) => a.createdAt - b.createdAt)
+        .toSorted((a, b) => a.createdAt - b.createdAt)
         .map((passkey) => ({
           passkeyId: passkey._id,
           ...Struct.pick(passkey, ["name", "lastUsedAt"]),

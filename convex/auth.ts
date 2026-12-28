@@ -11,6 +11,7 @@ import { isUsernameTaken, usernameOf } from "./model/usernames";
 import { recordEvent } from "./model/deviceEvents";
 import { insertDevice } from "./model/linkedDevices";
 import { optionalField } from "./model/optionalField";
+import { passkeysOf } from "./model/passkeys";
 import { accountOf, extendedSession, insertAccountSession, liveSession, permissionToAddPasskey } from "./model/sessions";
 import { approveSignInRequest } from "./model/signInRequests";
 import { UPDATE_FOR_SESSIONS } from "./model/sessionAdmins";
@@ -217,10 +218,7 @@ export const accountOfSession = internalMutation({
     const maybeAccount = await accountOf(ctx.db, maybeSession);
     if (Option.isNone(maybeSession) || Option.isNone(maybeAccount)) return;
     const account = maybeAccount.value;
-    const passkeys = await ctx.db
-      .query("passkeys")
-      .withIndex("by_account", (q) => q.eq("accountId", account._id))
-      .take(256);
+    const passkeys = await passkeysOf(ctx.db, account._id);
     return {
       accountId: account._id,
       sessionId: maybeSession.value._id,

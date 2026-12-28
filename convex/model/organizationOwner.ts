@@ -1,6 +1,7 @@
 import { Array as Arr, Option } from "effect";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader } from "../_generated/server";
+import { codeRepositoriesOf } from "./codeRepositories";
 import { accountOf, liveSession } from "./sessions";
 import { organizationsForMember } from "./organizationMembership";
 
@@ -48,10 +49,7 @@ export async function ownedRepositoryNamed(
   const found = (
     await Promise.all(
       owned.map(async (organization) => {
-        const repositories = await db
-          .query("codeRepositories")
-          .withIndex("by_organization", (q) => q.eq("organizationId", organization._id))
-          .take(512);
+        const repositories = await codeRepositoriesOf(db, organization._id);
         return repositories
           .filter(({ owner, name }) => owner === input.owner && name === input.name)
           .map((repository) => ({ status: "found" as const, organization, repository }));

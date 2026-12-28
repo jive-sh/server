@@ -17,7 +17,7 @@ import {
 } from "./model/convexServers";
 import { currentMonthUsage, readCurrentMonthUsage, usageReader } from "./model/convexDeploymentUsage";
 import { deployTargetOf } from "./model/deployTarget";
-import { documentOf } from "./model/documents";
+import { documentOf, everyDocument } from "./model/documents";
 import { linkedComputerOf } from "./model/linkedDevices";
 import { memberOf } from "./model/memberOrganization";
 import { optionalField } from "./model/optionalField";
@@ -383,10 +383,10 @@ export const bindConvexServerToRegistered = internalMutation({
       if (Option.exists(await documentOf(ctx.db, Option.fromUndefinedOr(server.codeRepositoryId)), isRegistered)) return;
       throw new Error(`the Convex server of ${maybeOrganization.value.name} is bound to a repository other than the one its registration names`);
     }
-    const repositories = await ctx.db
-      .query("codeRepositories")
-      .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
-      .take(512);
+    const repositories = await everyDocument(
+      ctx.db.query("codeRepositories").withIndex("by_github_ids", (q) => q.eq("repositoryId", githubRepositoryId)),
+      "rows of one GitHub repository",
+    );
     const maybeRegistered = Arr.findFirst(repositories, isRegistered);
     if (Option.isSome(maybeRegistered)) await ctx.db.patch(organizationId, { convexServer: { ...server, codeRepositoryId: maybeRegistered.value._id } });
   },

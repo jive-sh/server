@@ -5,6 +5,7 @@ import { mutation, query, type DatabaseReader, type DatabaseWriter } from "./_ge
 import { accountPreferenceFields, accountPreferences } from "./model/accountPreferences";
 import { signedInAccount } from "./model/organizationOwner";
 import { optionalField } from "./model/optionalField";
+import { passkeysOf } from "./model/passkeys";
 import { accountOf, extendedSession, liveSession, notSignedIn } from "./model/sessions";
 import { setUsername as storeUsername, usernameOf } from "./model/usernames";
 
@@ -37,10 +38,7 @@ export const me = query({
     const maybeAccount = await accountOf(ctx.db, maybeSession);
     if (Option.isNone(maybeSession) || Option.isNone(maybeAccount)) return;
     const account = maybeAccount.value;
-    const passkeys = await ctx.db
-      .query("passkeys")
-      .withIndex("by_account", (q) => q.eq("accountId", account._id))
-      .take(256);
+    const passkeys = await passkeysOf(ctx.db, account._id);
     return {
       username: usernameOf(account),
       createdAt: account.createdAt,

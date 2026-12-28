@@ -35,7 +35,7 @@ const membershipsOf = (db: DatabaseReader, organizationId: Id<"organizations">) 
     .withIndex("by_organization_and_account", (q) => q.eq("organizationId", organizationId))
     .take(512);
 
-/** The membership of the user named, in the caller's organization. Owner rows are read here, so two owners can't both leave. */
+/** The membership of the user named, in the caller's organization. */
 async function userNamed(
   db: DatabaseReader,
   input: { readonly organization: Doc<"organizations">; readonly typed: string },
@@ -46,9 +46,12 @@ async function userNamed(
   return Option.getOrThrowWith(await membershipIn(db, input.organization._id, account._id), notAUser);
 }
 
-/** Refuses when `without` is the only owner the organization has. */
+/** Refuses when `without` is the only owner the organization has. Two owner rows show whether there is another, and reading them keeps two owners from both leaving at once. */
 async function keepsAnOwner(db: DatabaseReader, without: Doc<"organizationMemberships">): Promise<void> {
-  const owners = (await membershipsOf(db, without.organizationId)).filter((membership) => membership.role === "owner");
+  const owners = await db
+    .query("organizationMemberships")
+    .withIndex("by_organization_and_role", (q) => q.eq("organizationId", without.organizationId).eq("role", "owner"))
+    .take(2);
   if (owners.length === 1 && owners.some(({ _id }) => _id === without._id)) throw new ConvexError(LAST_OWNER);
 }
 

@@ -2,9 +2,10 @@ import { ConvexError } from "convex/values";
 import { Option, Struct } from "effect";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
-import { documentOf } from "./documents";
-import { isRecognisable, isSessionAdmin, liveSessionsOf } from "./linkedDevices";
+import { documentOf, everyDocument } from "./documents";
+import { isRecognisable, isSessionAdmin } from "./linkedDevices";
 import { optionalField } from "./optionalField";
+import { isSignedIn } from "./sessions";
 
 const EXPO_PUSH_TOKEN = /^(Exponent|Expo)PushToken\[[A-Za-z0-9_-]+\]$/;
 const ANOTHER_ACCOUNT = "This phone already gets another account's sign-in requests. Turn session admin off on that account's device first.";
@@ -27,7 +28,7 @@ export async function isHeldByAnother(
   },
 ): Promise<boolean> {
   const maybeHolder = await documentOf(db, otherDeviceOf(input.approval, input.maybeDeviceId));
-  return Option.isSome(maybeHolder) && (isRecognisable(maybeHolder.value) || (await liveSessionsOf(db, maybeHolder.value._id)).length > 0);
+  return Option.isSome(maybeHolder) && (isRecognisable(maybeHolder.value) || (await isSignedIn(db, maybeHolder.value._id)));
 }
 
 export const registrationWithToken = async (db: DatabaseReader, expoPushToken: string): Promise<Option.Option<Doc<"approvalDevices">>> =>
@@ -85,10 +86,10 @@ export async function registerApproval(
 
 /** Only the registered clients of devices with the role can receive requests. */
 export async function approvalRegistrations(db: DatabaseReader, accountId: Id<"accounts">): Promise<Doc<"approvalDevices">[]> {
-  const registrations = await db
-    .query("approvalDevices")
-    .withIndex("by_account", (q) => q.eq("accountId", accountId))
-    .take(128);
+  const registrations = await everyDocument(
+    db.query("approvalDevices").withIndex("by_account", (q) => q.eq("accountId", accountId)),
+    "approval registrations on this account",
+  );
   const selected: Doc<"approvalDevices">[] = [];
   for (const registration of registrations) {
     const maybeDevice = await documentOf(db, Option.fromUndefinedOr(registration.deviceId));

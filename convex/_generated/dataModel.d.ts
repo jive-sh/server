@@ -466,6 +466,11 @@ export type DataModel = {
       by_account: ["accountId", "_creationTime"];
       by_account_and_public_key: ["accountId", "publicKey", "_creationTime"];
       by_account_and_secret_hash: ["accountId", "secretHash", "_creationTime"];
+      by_account_and_session_admin: [
+        "accountId",
+        "sessionAdmin",
+        "_creationTime",
+      ];
       by_kind: ["kind", "_creationTime"];
       by_session_admin: ["sessionAdmin", "_creationTime"];
     };
@@ -568,6 +573,7 @@ export type DataModel = {
         "accountId",
         "_creationTime",
       ];
+      by_organization_and_role: ["organizationId", "role", "_creationTime"];
       by_role: ["role", "_creationTime"];
     };
     searchIndexes: {};
@@ -943,7 +949,19 @@ export type DataModel = {
       by_creation_time: ["_creationTime"];
       by_account: ["accountId", "_creationTime"];
       by_account_and_expiry: ["accountId", "expiresAt", "_creationTime"];
+      by_account_revocation_and_expiry: [
+        "accountId",
+        "revokedAt",
+        "expiresAt",
+        "_creationTime",
+      ];
       by_device_and_expiry: ["deviceId", "expiresAt", "_creationTime"];
+      by_device_revocation_and_expiry: [
+        "deviceId",
+        "revokedAt",
+        "expiresAt",
+        "_creationTime",
+      ];
       by_expiry: ["expiresAt", "_creationTime"];
       by_token_hash: ["tokenHash", "_creationTime"];
     };

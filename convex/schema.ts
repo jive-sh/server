@@ -239,6 +239,8 @@ export default defineSchema({
     .index("by_account", ["accountId"])
     .index("by_account_and_expiry", ["accountId", "expiresAt"])
     .index("by_device_and_expiry", ["deviceId", "expiresAt"])
+    .index("by_account_revocation_and_expiry", ["accountId", "revokedAt", "expiresAt"])
+    .index("by_device_revocation_and_expiry", ["deviceId", "revokedAt", "expiresAt"])
     .index("by_expiry", ["expiresAt"]),
 
   /**
@@ -279,6 +281,7 @@ export default defineSchema({
     .index("by_account", ["accountId"])
     .index("by_account_and_public_key", ["accountId", "publicKey"])
     .index("by_account_and_secret_hash", ["accountId", "secretHash"])
+    .index("by_account_and_session_admin", ["accountId", "sessionAdmin"])
     .index("by_kind", ["kind"])
     .index("by_session_admin", ["sessionAdmin"]),
 
@@ -436,6 +439,7 @@ export default defineSchema({
   })
     .index("by_account", ["accountId"])
     .index("by_organization_and_account", ["organizationId", "accountId"])
+    .index("by_organization_and_role", ["organizationId", "role"])
     .index("by_role", ["role"]),
 
   organizations: defineTable({

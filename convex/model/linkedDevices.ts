@@ -3,9 +3,9 @@ import type { WithoutSystemFields } from "convex/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
 import { trimEveryOutcome } from "./deviceEvents";
-import { documentOf } from "./documents";
+import { documentOf, everyDocument } from "./documents";
 import { optionalField } from "./optionalField";
-import { SESSION_MS, isRevoked } from "./sessions";
+import { SESSION_MS, devicesOf, isRevoked, liveSessionsOnDevice } from "./sessions";
 
 /**
  * The devices signed in to an account: one row per device, however many sessions it opens. A device is recognised again
@@ -83,13 +83,45 @@ export const deviceHoldingSecret = async (
       .unique(),
   );
 
-/** The sessions of the device that are live now. */
-export async function liveSessionsOf(db: DatabaseReader, deviceId: Id<"linkedDevices">): Promise<ReadonlyArray<Doc<"sessions">>> {
-  const unexpired = await db
-    .query("sessions")
-    .withIndex("by_device_and_expiry", (q) => q.eq("deviceId", deviceId).gt("expiresAt", Date.now()))
-    .take(256);
-  return unexpired.filter((session) => !isRevoked(session));
+/** Every computer of the account that has proved its key. */
+export const computersOf = (db: DatabaseReader, accountId: Id<"accounts">): Promise<ReadonlyArray<Device>> =>
+  everyDocument(
+    db.query("linkedDevices").withIndex("by_account_and_public_key", (q) => q.eq("accountId", accountId).gte("publicKey", "")),
+    "computers on this account",
+  );
+
+/** Every session admin of the account. */
+export const sessionAdminsOf = (db: DatabaseReader, accountId: Id<"accounts">): Promise<ReadonlyArray<Device>> =>
+  everyDocument(
+    db.query("linkedDevices").withIndex("by_account_and_session_admin", (q) => q.eq("accountId", accountId).eq("sessionAdmin", true)),
+    "session admins on this account",
+  );
+
+/**
+ * Every device of the account that is signed in, that a later sign-in can be recognised as, or that is a session admin,
+ * given the account's live sessions. What is left out, a row of each sign-in that never checked in, isn't read.
+ */
+export async function lastingDevicesOf(
+  db: DatabaseReader,
+  input: { readonly accountId: Id<"accounts">; readonly live: ReadonlyArray<Doc<"sessions">> },
+): Promise<ReadonlyArray<Device>> {
+  const { accountId, live } = input;
+  const found = [
+    await computersOf(db, accountId),
+    await everyDocument(
+      db.query("linkedDevices").withIndex("by_account_and_secret_hash", (q) => q.eq("accountId", accountId).gte("secretHash", "")),
+      "phones and browsers on this account",
+    ),
+    await sessionAdminsOf(db, accountId),
+  ].flat();
+  const devices = new Map(found.map((device) => [device._id, device]));
+  const others = await Promise.all(
+    devicesOf(live)
+      .filter((deviceId) => !devices.has(deviceId))
+      .map((deviceId) => documentOf(db, Option.some(deviceId))),
+  );
+  for (const device of Arr.getSomes(others)) if (device.accountId === accountId) devices.set(device._id, device);
+  return [...devices.values()];
 }
 
 /** The latest of the times that are known; none when none is. */
@@ -115,15 +147,22 @@ export async function lastUseOf(db: DatabaseReader, device: Device): Promise<Opt
 
 /**
  * Ends every live session of the device and clears its session admin role, and returns how many sessions that ended. The
- * sessions are revoked one by one, so no call made with any of them after this transaction finds one.
+ * sessions are revoked one by one, so no call made with any of them after this transaction finds one. One transaction
+ * holds about 4,000 of them (4,096 reads, one for each it revokes). Convex refuses the whole call beyond that, so it ends
+ * none and never answers as if it had.
  */
 export async function signOutDevice(db: DatabaseWriter, deviceId: Id<"linkedDevices">): Promise<number> {
   const now = Date.now();
-  const live = await liveSessionsOf(db, deviceId);
-  for (const session of live) await db.patch(session._id, { revokedAt: now });
+  let ended = 0;
+  for (;;) {
+    const live = await liveSessionsOnDevice(db, Option.some(deviceId)).take(256);
+    if (live.length === 0) break;
+    for (const session of live) await db.patch(session._id, { revokedAt: now });
+    ended += live.length;
+  }
   await turnOffApproval(db, deviceId);
   await db.patch(deviceId, { signedOutAt: now, sessionAdmin: false });
-  return live.length;
+  return ended;
 }
 
 /** Delete the device's own records and clear its references in history owned by other devices. */
@@ -133,26 +172,26 @@ export async function forgetDevice(db: DatabaseWriter, device: Device): Promise<
   const approvedForAnother = (request: Doc<"signInRequests">) =>
     Option.exists(Option.fromUndefinedOr(request.approvedAccountId), (accountId) => accountId !== device.accountId);
   const requests = new Map<Id<"signInRequests">, Doc<"signInRequests">>();
-  for (const request of await db
-    .query("signInRequests")
-    .withIndex("by_previous_device", (q) => q.eq("previousDeviceId", deviceId))
-    .take(512)) {
+  const naming = await everyDocument(
+    db.query("signInRequests").withIndex("by_previous_device", (q) => q.eq("previousDeviceId", deviceId)),
+    "sign-in requests from this device",
+  );
+  for (const request of naming) {
     // A direct link may have been approved for another account. Keep that account's approval.
     if (approvedForAnother(request)) await db.replace(request._id, Struct.omit(request, ["previousDeviceId", "previousSignInAt"]));
     else requests.set(request._id, request);
   }
   for (const publicKey of Option.toArray(Option.fromUndefinedOr(device.publicKey))) {
-    for (const request of await db
-      .query("signInRequests")
-      .withIndex("by_asking_machine", (q) => q.eq("forAccountId", device.accountId).eq("machine.publicKey", publicKey))
-      .take(512)) {
-      if (!approvedForAnother(request)) requests.set(request._id, request);
-    }
-    for (const request of await db
-      .query("signInRequests")
-      .withIndex("by_approved_machine", (q) => q.eq("approvedAccountId", device.accountId).eq("machine.publicKey", publicKey))
-      .take(512))
-      requests.set(request._id, request);
+    const asking = await everyDocument(
+      db.query("signInRequests").withIndex("by_asking_machine", (q) => q.eq("forAccountId", device.accountId).eq("machine.publicKey", publicKey)),
+      "sign-in requests from this computer",
+    );
+    for (const request of asking) if (!approvedForAnother(request)) requests.set(request._id, request);
+    const approved = await everyDocument(
+      db.query("signInRequests").withIndex("by_approved_machine", (q) => q.eq("approvedAccountId", device.accountId).eq("machine.publicKey", publicKey)),
+      "approved sign-in requests from this computer",
+    );
+    for (const request of approved) requests.set(request._id, request);
     for (;;) {
       const machines = await db
         .query("machines")
@@ -194,12 +233,11 @@ export async function forgetDevice(db: DatabaseWriter, device: Device): Promise<
       .take(256);
     if (sessions.length === 0) break;
     for (const session of sessions) {
-      for (const request of await db
-        .query("signInRequests")
-        .withIndex("by_opening_session", (q) => q.eq("openedBySessionId", session._id))
-        .take(512)) {
-        requests.set(request._id, request);
-      }
+      const opened = await everyDocument(
+        db.query("signInRequests").withIndex("by_opening_session", (q) => q.eq("openedBySessionId", session._id)),
+        "phone links opened by one session of this device",
+      );
+      for (const request of opened) requests.set(request._id, request);
       for (;;) {
         const challenges = await db
           .query("webAuthnChallenges")
@@ -288,10 +326,10 @@ export async function joinDevices(db: DatabaseWriter, input: { readonly from: De
     }
   }
   await trimEveryOutcome(db, { accountId: into.accountId, deviceId: into._id });
-  const approvals = await db
-    .query("approvalDevices")
-    .withIndex("by_device", (q) => q.eq("deviceId", from._id))
-    .take(256);
+  const approvals = await everyDocument(
+    db.query("approvalDevices").withIndex("by_device", (q) => q.eq("deviceId", from._id)),
+    "approval registrations on this device",
+  );
   // An unidentified legacy admin's registration moves only when a phone check-in presents its token.
   const keepLegacyApproval = isSessionAdmin(from) && approvals.length > 0;
   if (!keepLegacyApproval) {

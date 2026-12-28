@@ -182,6 +182,13 @@ A device may sign itself out. Another device on the same account may sign it out
 calling session belongs to a session admin. Sign-out clears that device's role and push registration. Forgetting
 also deletes its device row, sessions, login history and device-bound requests. A device cannot forget itself.
 
+**Ending access is never done in part.** Signing out a device ends every live session it has, and removing a passkey every
+one it opened, in one transaction. A Convex transaction makes at most 4,096 reads, and each session it ends takes one, so
+one call ends about 4,000 sessions (about 1,000 when each is on a device of its own). A call that would have to end more is
+refused and ends none. `linkedDevices:list` likewise shows every device that is signed in, recognisable or a session admin,
+or is refused, beyond about 4,000 devices (2,000 if none ever checked in) or 8,000 live sessions. Code that is wrong when a
+row is missing reads with `everyDocument` (`convex/model/documents.ts`), which refuses a range it can't answer whole.
+
 Turning on session admin takes a fresh passkey assertion on the calling device. A phone may register its push
 token in that ceremony. The migrated role goes to the devices that already received remote approval. A session
 admin or the device itself can turn off its role. Admins approve incoming requests with a request-bound passkey
@@ -761,6 +768,9 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
 - `test/linked-devices.test.ts`: one row a device, check-ins and what each is refused, active and signed out, history and
   its limits, the backfill, names and trust, remote approval, the keychain, what no answer holds, and a second account
   refused everywhere.
+- `test/complete-reads.test.ts`, in Convex's in-memory test runtime: with hundreds of rows, signing out a device and
+  removing a passkey end every session they should and no other, revoked sessions hide no live one, the device list
+  shows every signed-in device, an organization keeps its only owner, and what can't be done whole is refused.
 - `test/organizations.test.ts`: an account with no memberships reads no organizations; a dead session is refused.
 - `test/organization-access-token.test.ts`: organization access tokens on the local backend, verified by a second local
   backend (`test/support/organizationServer/`) with the `customJwt` provider above: a member's and an owner's token and

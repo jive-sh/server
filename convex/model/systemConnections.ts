@@ -1,6 +1,7 @@
 import { Option, Schema } from "effect";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader } from "../_generated/server";
+import { codeRepositoriesOf } from "./codeRepositories";
 import { organizationsForMember } from "./organizationMembership";
 
 /** What a person's sign-in to a system serves: their organizations there, and how far each reaches. */
@@ -34,10 +35,7 @@ export async function githubUsesOfAccount(db: DatabaseReader, accountId: Id<"acc
   const unbound = owned.filter((organization) => Option.isNone(Option.fromUndefinedOr(organization.githubOwner)));
   const byRepository = await Promise.all(
     unbound.map(async ({ _id }) => {
-      const repositories = await db
-        .query("codeRepositories")
-        .withIndex("by_organization", (q) => q.eq("organizationId", _id))
-        .take(512);
+      const repositories = await codeRepositoriesOf(db, _id);
       return [_id, repositories.map(({ owner }) => owner)] as const;
     }),
   );
