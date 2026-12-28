@@ -35,7 +35,7 @@ const set = async (sessionToken: string, username: string) =>
 const shown = async (sessionToken: string) => (await present(client.query(api.accounts.me, { sessionToken }))).username;
 
 test(
-  "is what the account is shown as everywhere once set, and changes neither its SSH key, its passkeys nor its sign-up name",
+  "is what the account is shown as everywhere once set, and preserves its passkeys and sign-up name",
   async () => {
     const account = await newAccount();
     expect(await present(shown(account.sessionToken))).toBe(account.username);

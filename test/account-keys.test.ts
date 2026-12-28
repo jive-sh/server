@@ -2,15 +2,11 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { ConvexError } from "convex/values";
 import { Effect } from "effect";
-import { api, components } from "../convex/_generated/api";
-import accountKeysSchema from "../convex/components/accountKeys/schema";
+import { api, internal } from "../convex/_generated/api";
 import { allowedOrigins } from "../convex/model/androidApps";
 import { openWithDeploymentKey, sealWithDeploymentKey } from "../convex/model/sealing";
 import schema from "../convex/schema";
 import { challengeIn, createSoftwarePasskey } from "./support/softwareAuthenticator";
-import { present } from "./support/calls";
-
-/** An account's SSH key is the first one stored, and a passkey opens a session only when it verified the person. */
 
 const variables = ["WEBSITE_DOMAIN", "CONNECTION_KEY"];
 const before = Object.fromEntries(Object.entries(process.env).filter(([name]) => variables.includes(name)));
@@ -25,16 +21,12 @@ beforeEach(() => {
 afterEach(restore);
 
 function setUp() {
-  const t = convexTest(schema, {
+  return convexTest(schema, {
     "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
     "../convex/auth.ts": () => import("../convex/auth"),
+    "../convex/keychain.ts": () => import("../convex/keychain"),
+    "../convex/seed.ts": () => import("../convex/seed"),
   });
-  t.registerComponent("accountKeys", accountKeysSchema, {
-    "../convex/components/accountKeys/_generated/server.ts": () => import("../convex/components/accountKeys/_generated/server"),
-    "../convex/components/accountKeys/_generated/api.ts": () => import("../convex/components/accountKeys/_generated/api"),
-    "../convex/components/accountKeys/ssh.ts": () => import("../convex/components/accountKeys/ssh"),
-  });
-  return t;
 }
 
 async function refusal(call: Promise<unknown>): Promise<unknown> {
@@ -43,28 +35,24 @@ async function refusal(call: Promise<unknown>): Promise<unknown> {
   return answer.data;
 }
 
-const key = { accountId: "one", publicKey: "ssh-ed25519 AAAA jive.sh", sealedPrivateKey: "a.b", keyVersion: 1 };
-
-test("an account keeps the first SSH key stored for it, whether made here or copied in", async () => {
+test("sign-up and the keychain need only a passkey, without a key storage component", async () => {
   const t = setUp();
-  const other = { ...key, publicKey: "ssh-ed25519 BBBB jive.sh" };
-  const copy = (copied: typeof key) => t.run((ctx) => ctx.runMutation(components.accountKeys.ssh.importExisting, { ...copied, createdAt: 1 }));
-  expect(await copy(key)).toBe("copied");
-  expect(await copy(key)).toBe("alreadyPresent");
-  expect(await refusal(copy(other))).toBe("This account already has a different SSH key in accountKeys.");
-  expect(await present(t.run((ctx) => ctx.runQuery(components.accountKeys.ssh.publicKey, { accountId: "one" })))).toEqual({ publicKey: key.publicKey });
-  const created = await Promise.all([
-    t.action(components.accountKeys.ssh.createKey, { accountId: "two" }),
-    t.action(components.accountKeys.ssh.createKey, { accountId: "two" }),
-  ]);
-  expect(new Set(created.map(({ publicKey }) => publicKey)).size).toBe(1);
+  delete process.env["CONNECTION_KEY"];
+  const passkey = await createSoftwarePasskey("jive.sh");
+  const { options } = await t.action(api.auth.registrationOptions, {});
+  const { sessionToken } = await t.action(api.auth.register, { challenge: challengeIn(options), response: await passkey.register(options) });
+  const listed = await t.query(api.keychain.list, { sessionToken });
+  expect(Object.keys(listed)).toEqual(["passkeys"]);
+  expect(listed.passkeys).toMatchObject([{ usedByThisDevice: true }]);
 });
 
-test("an account without an SSH key signs nothing", async () => {
-  const data = new TextEncoder().encode("data").buffer;
-  expect(await refusal(setUp().action(components.accountKeys.ssh.sign, { accountId: "none", data }))).toBe(
-    "This account has no SSH key yet. Create one first.",
-  );
+test("seeding a passkey creates the account once and schedules no key generation", async () => {
+  const t = setUp();
+  const seed = { webAuthnUserId: "seed", credentialId: "credential", publicKey: "passkey", passkeyCreatedAt: 1 };
+  const first = await t.mutation(internal.seed.accountWithPasskey, seed);
+  expect(first.created).toBe(true);
+  expect(await t.mutation(internal.seed.accountWithPasskey, seed)).toEqual({ username: first.username, created: false });
+  expect(await t.run(({ db }) => db.system.query("_scheduled_functions").collect())).toEqual([]);
 });
 
 test("a passkey that didn't verify the person makes no account and opens no session", async () => {

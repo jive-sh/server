@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
+import { makeFunctionReference } from "convex/server";
 import { api } from "../convex/_generated/api";
 import { SESSION_MS } from "../convex/model/sessions";
 import { sha256Hex } from "../convex/model/tokens";
@@ -17,18 +18,10 @@ import {
   stopDevServers,
 } from "./support/localBackend";
 import { challengeIn, createSoftwarePasskey } from "./support/softwareAuthenticator";
-import { gitSignedData, text, verifyGitSignature } from "./support/sshSignature";
-import { maybe, present, printedRows, refusal } from "./support/calls";
-import { Array as Arr, Option } from "effect";
+import { firstOf, maybe, present, printedText, refusal } from "./support/calls";
+import { Option } from "effect";
 
-/**
- * The whole path a person and their machine take, on the local backend, through the public API only (except
- * writing a session that is already past its expiry, which no call can make without waiting a day): sign up with a
- * passkey, sign a program in through a sign-in request, fetch the account's SSH key, sign a git commit with it,
- * and the session rule (a day after each use; Alex, 2026-11-06).
- */
-
-/** Where this test writes the files it hands ssh-keygen and convex import; gitignored and deleted afterwards. */
+/** Only the expired session fixture needs a direct import into the local backend. */
 const SCRATCH_DIR = resolve(SERVER_DIR, ".test-end-to-end");
 
 let client: ConvexHttpClient;
@@ -45,13 +38,12 @@ afterAll(async () => {
 });
 
 test(
-  "sign-up makes the SSH key; a program signed in by a passkey fetches it and signs a commit ssh-keygen verifies; each use moves the session's end to a day later, and a session past its end is refused",
+  "a program can read passkeys and extend only its own live session",
   async () => {
-    // Sign-up: the account has its key the moment register returns.
     const passkey = await createSoftwarePasskey("jive.sh");
     const browser = await registerAccount(client, passkey);
-    const { publicKey } = await client.query(api.ssh.publicKey, { sessionToken: browser.sessionToken });
-    expect(publicKey).toMatch(new RegExp(`^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI\\S+ jive\\.sh$`));
+    const listed = await client.query(api.keychain.list, { sessionToken: browser.sessionToken });
+    const { passkeyId } = firstOf(listed.passkeys);
 
     // A program (jive login) opens a sign-in request; the person approves it with the passkey; the program claims it.
     const request = await client.action(api.signInRequests.open, {});
@@ -65,28 +57,28 @@ test(
     expect(claimed.expiresAt).toBeLessThanOrEqual(Date.now() + SESSION_MS);
     const program = claimed.sessionToken;
 
-    // The program fetches the same key; asking is a query and moves nothing.
-    expect(await client.query(api.ssh.publicKey, { sessionToken: program })).toEqual({ publicKey });
+    const current = await client.query(api.keychain.list, { sessionToken: program });
+    expect(current.passkeys.map((key) => key.passkeyId)).toEqual([passkeyId]);
     expect((await present(client.query(api.accounts.me, { sessionToken: program }))).sessionExpiresAt).toBe(claimed.expiresAt);
 
-    // Signing is a use: the commit verifies with ssh-keygen, and the session now ends a day after the signature.
     await Bun.sleep(1_500);
-    const commit = text("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor Jive <a@jive.sh> 1793522489 +0000\n\nsigned end to end\n");
-    const signedAt = Date.now();
-    const { signature } = await client.action(api.ssh.sign, { sessionToken: program, data: (await gitSignedData(commit)).slice().buffer });
-    const verified = await verifyGitSignature({ directory: SCRATCH_DIR, publicKey, signature: new Uint8Array(signature), message: commit });
-    expect(verified.exitCode, verified.output).toBe(0);
-    expect(verified.output).toContain('Good "git" signature for alex@jive.sh');
+    const renamedAt = Date.now();
+    await client.mutation(api.keychain.renamePasskey, { sessionToken: program, passkeyId, name: "Work" });
+    const renamed = await client.query(api.keychain.list, { sessionToken: browser.sessionToken });
+    expect(Option.fromUndefinedOr(firstOf(renamed.passkeys).name)).toEqual(Option.some("Work"));
     const extendedTo = (await present(client.query(api.accounts.me, { sessionToken: program }))).sessionExpiresAt;
     expect(extendedTo).toBeGreaterThan(claimed.expiresAt);
-    expect(extendedTo).toBeGreaterThanOrEqual(signedAt + SESSION_MS);
+    expect(extendedTo).toBeGreaterThanOrEqual(renamedAt + SESSION_MS);
     expect(extendedTo).toBeLessThanOrEqual(Date.now() + SESSION_MS);
-    // Only the session that signed moved: the browser's is where sign-up left it.
     expect((await present(client.query(api.accounts.me, { sessionToken: browser.sessionToken }))).sessionExpiresAt).toBe(browser.expiresAt);
 
-    // A session of the same account whose end has passed signs nothing and reads nothing, and isn't revived.
-    const accounts = printedRows(await convex(["run", "ssh:accounts", "{}"]));
-    const { accountId } = Option.getOrThrow(Arr.findFirst(accounts, (account) => account["username"] === browser.username));
+    const accountId = printedText(
+      await convex([
+        "run",
+        "--inline-query",
+        `return (await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", ${JSON.stringify(browser.username)})).unique())._id`,
+      ]),
+    );
     const ended = `jive_ended-${crypto.randomUUID()}`;
     const now = Date.now();
     const rows = resolve(SCRATCH_DIR, "ended-session.jsonl");
@@ -95,9 +87,21 @@ test(
       `${JSON.stringify({ accountId, tokenHash: await sha256Hex(ended), origin: "signInRequest", createdAt: now - 2 * SESSION_MS, expiresAt: now - 1_000 })}\n`,
     );
     await convex(["import", "--table", "sessions", "--append", "--yes", rows]);
-    expect(await refusal(client.action(api.ssh.sign, { sessionToken: ended, data: text("anything").slice().buffer }))).toContain("no live session");
-    expect(await refusal(client.query(api.ssh.publicKey, { sessionToken: ended }))).toContain("no live session");
+    expect(await refusal(client.mutation(api.keychain.renamePasskey, { sessionToken: ended, passkeyId, name: "Expired" }))).toContain("no live session");
+    expect(await refusal(client.query(api.keychain.list, { sessionToken: ended }))).toContain("no live session");
     expect(await maybe(client.query(api.accounts.me, { sessionToken: ended }))).toEqual(Option.none());
+  },
+  TIMEOUT,
+);
+
+test(
+  "a live session has no personal SSH key lookup or signing endpoint",
+  async () => {
+    const { sessionToken } = await registerAccount(client, await createSoftwarePasskey("jive.sh"));
+    await expect(client.query(makeFunctionReference<"query">("ssh:publicKey"), { sessionToken })).rejects.toThrow("Could not find public function");
+    await expect(client.action(makeFunctionReference<"action">("ssh:sign"), { sessionToken, data: new ArrayBuffer(1) })).rejects.toThrow(
+      "Could not find public function",
+    );
   },
   TIMEOUT,
 );

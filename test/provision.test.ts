@@ -552,7 +552,7 @@ describe("signing a pipeline in", () => {
     "a pipeline's session token opens no person's session",
     async () => {
       const client = new ConvexHttpClient(convexUrl);
-      expect(await refusal(client.query(api.ssh.publicKey, { sessionToken: await signedIn({}) }))).toContain("no live session");
+      expect(await refusal(client.query(api.keychain.list, { sessionToken: await signedIn({}) }))).toContain("no live session");
     },
     TIMEOUT,
   );
@@ -1774,7 +1774,6 @@ describe("organizations and their Convex servers", () => {
       expect(convexCloud.deploymentCreates).toBe(deploymentCreates);
       expect(second).toEqual({
         ...first,
-        created: 0,
         convexServers: 0,
         ownersRecorded: 0,
         devices: { sessions: 0, machines: 0, approvalDevices: 0 },

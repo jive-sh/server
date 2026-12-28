@@ -6,10 +6,7 @@ package.schema.json
 .convex
 .env.local
 
-# Files the SSH signing test hands ssh-keygen; deleted after each run
-.test-ssh
-
-# Files the end-to-end test hands ssh-keygen and convex import; deleted after each run
+# Files the end-to-end test imports into Convex
 .test-end-to-end
 
 # HOME for test and CLI runs on a developer machine, so nothing reaches their real home folder

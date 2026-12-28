@@ -562,7 +562,6 @@ export declare const api: {
           passkeyId: string;
           usedByThisDevice: boolean;
         }>;
-        sshPublicKey: string;
       }
     >;
     openPhoneLink: FunctionReference<
@@ -1339,20 +1338,6 @@ export declare const api: {
       null
     >;
   };
-  ssh: {
-    publicKey: FunctionReference<
-      "query",
-      "public",
-      { sessionToken: string },
-      { publicKey: string }
-    >;
-    sign: FunctionReference<
-      "action",
-      "public",
-      { data: ArrayBuffer; sessionToken: string },
-      { signature: ArrayBuffer }
-    >;
-  };
   workflows: {
     list: FunctionReference<
       "query",
@@ -1377,11 +1362,7 @@ export declare const internal: {
       "action",
       "internal",
       { environment: string; sourceCommitSha: string },
-      {
-        checkedProvisioningRows: number;
-        invalidProvisioningRows: number;
-        sshKeyCommentsRewritten: number;
-      }
+      { checkedProvisioningRows: number; invalidProvisioningRows: number }
     >;
   };
   appCrashReports: {
@@ -1749,9 +1730,7 @@ export declare const internal: {
       "internal",
       { environment: string; sourceCommitSha: string },
       {
-        accounts: number;
         convexServers: number;
-        created: number;
         devices: {
           approvalDevices: number;
           machines: number;
@@ -2732,38 +2711,6 @@ export declare const internal: {
         previousSessionTokenHash?: string;
       },
       { approvalDevices: number; expiresAt: number; requestId: string }
-    >;
-  };
-  ssh: {
-    accounts: FunctionReference<
-      "query",
-      "internal",
-      {},
-      Array<{ accountId: Id<"accounts">; username: string }>
-    >;
-    afterDeploy: FunctionReference<
-      "action",
-      "internal",
-      { environment: string; sourceCommitSha: string },
-      { accounts: number; created: number }
-    >;
-    caller: FunctionReference<
-      "mutation",
-      "internal",
-      { sessionToken: string },
-      null | { accountId: Id<"accounts">; username: string }
-    >;
-    ensureKey: FunctionReference<
-      "action",
-      "internal",
-      { accountId: Id<"accounts"> },
-      null
-    >;
-    sealedKey: FunctionReference<
-      "query",
-      "internal",
-      { sessionToken: string },
-      null | { sealed: null | { keyVersion: number; sealedPrivateKey: string } }
     >;
   };
   workflowCatalogIndex: {

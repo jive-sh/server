@@ -35,7 +35,6 @@ const setUp = () =>
     "../convex/organizations.ts": () => import("../convex/organizations"),
     "../convex/packageIndex.ts": () => import("../convex/packageIndex"),
     "../convex/seed.ts": () => import("../convex/seed"),
-    "../convex/ssh.ts": () => import("../convex/ssh"),
     "../convex/workflowCatalogIndex.ts": () => import("../convex/workflowCatalogIndex"),
   });
 

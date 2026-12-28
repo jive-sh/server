@@ -44,18 +44,6 @@ export default defineSchema({
     createdAt: v.number(),
   }),
   /**
-   * One ed25519 SSH key per account. `sealedPrivateKey` is the PKCS#8, AES-256-GCM sealed under `CONNECTION_KEY`
-   * version `keyVersion`. `publicKey` is the OpenSSH line.
-   */
-  sshKeys: defineTable({
-    accountId: v.string(),
-    publicKey: v.string(),
-    sealedPrivateKey: v.string(),
-    keyVersion: v.number(),
-    createdAt: v.number(),
-  }).index("by_account", ["accountId"]),
-
-  /**
    * The admin key of the organization's self-hosted Convex server (`convexServer.ts`), sealed like a key. One per
    * organization; a managed server has none stored.
    */
