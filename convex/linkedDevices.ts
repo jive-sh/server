@@ -51,6 +51,7 @@ import {
   newestPasskeyProviderReport,
   notSignedIn,
 } from "./model/sessions";
+import { enqueueAccountSessionRevoke } from "./model/sessionSync";
 import { sha256Hex } from "./model/tokens";
 import { coarseLocation, deviceEventKind, deviceEventOutcome, deviceKind, runningVersion } from "./schema";
 
@@ -247,7 +248,7 @@ export const signOut = mutation({
   returns: v.object({ sessionsEnded: v.number() }),
   handler: async (ctx, args) => {
     const device = await managedDevice(ctx.db, args);
-    return { sessionsEnded: await signOutDevice(ctx.db, device._id) };
+    return { sessionsEnded: await signOutDevice(ctx.db, device._id, ctx.scheduler) };
   },
 });
 
@@ -268,7 +269,7 @@ export const forget = mutation({
     const session = Option.getOrThrowWith(await liveSession(ctx.db, args.sessionToken), notSignedIn);
     if (Option.exists(Option.fromUndefinedOr(session.deviceId), (own) => own === args.deviceId))
       throw new ConvexError("Sign out of this device to end its own session.");
-    await forgetDevice(ctx.db, await managedDevice(ctx.db, args));
+    await forgetDevice(ctx.db, await managedDevice(ctx.db, args), ctx.scheduler);
   },
 });
 
@@ -540,14 +541,15 @@ export const checkIn = internalMutation({
     const maybeSignedOut = Option.filter(maybeKnown, (known) => !isOnDevice(session, known._id) && signedOutSince(known, session.createdAt));
     if (Option.isSome(maybeSignedOut)) {
       await ctx.db.patch(session._id, { deviceId: maybeSignedOut.value._id, revokedAt: now });
-      if (Option.isSome(maybeJoining)) await joinDevices(ctx.db, maybeJoining.value);
+      await enqueueAccountSessionRevoke(ctx, { accountId: session.accountId, sessionId: session._id, revokedAt: now });
+      if (Option.isSome(maybeJoining)) await joinDevices(ctx.db, { ...maybeJoining.value, scheduler: ctx.scheduler });
       return NO_LIVE_SESSION;
     }
     const maybeRow = Option.orElse(maybeKnown, () => maybeCurrent);
     const deviceId = Option.isSome(maybeRow)
       ? maybeRow.value._id
       : await insertDevice(ctx.db, { accountId, kind: device.kind, trusted: false, firstSeenAt: session.createdAt, lastSignedInAt: session.createdAt });
-    if (Option.isSome(maybeJoining)) await joinDevices(ctx.db, maybeJoining.value);
+    if (Option.isSome(maybeJoining)) await joinDevices(ctx.db, { ...maybeJoining.value, scheduler: ctx.scheduler });
     if (!isOnDevice(session, deviceId)) await ctx.db.patch(session._id, { deviceId });
     await recordCheckIn(ctx.db, { deviceId, device, from, now });
     await placeSignIn(ctx.db, session._id, from);
@@ -555,7 +557,7 @@ export const checkIn = internalMutation({
       const maybeToken = Option.fromUndefinedOr(device.expoPushToken);
       if (Option.isSome(maybeToken)) await takeApproval(ctx.db, { accountId, deviceId, expoPushToken: maybeToken.value });
     }
-    await extendLiveSession(ctx.db, session);
+    await extendLiveSession(ctx.db, session, ctx.scheduler);
     return { status: "recorded" };
   },
 });

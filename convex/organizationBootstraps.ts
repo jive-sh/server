@@ -20,7 +20,7 @@ const unboundServerOf = (row: Doc<"organizations">): Option.Option<ManagedConvex
 
 export const claim = internalMutation({
   args: organization,
-  returns: v.union(v.null(), v.object({ name: v.string(), url: v.string(), team: v.number() })),
+  returns: v.union(v.null(), v.object({ name: v.string(), url: v.string(), team: v.number(), creatorAccountId: v.optional(v.id("accounts")) })),
   handler: async (ctx, { organizationId }) => {
     const maybeRow = Option.fromNullOr(await ctx.db.get(organizationId));
     const maybeQueued = Option.flatMap(Option.flatMap(maybeRow, bootstrapOf), (bootstrap) =>
@@ -34,7 +34,12 @@ export const claim = internalMutation({
     }
     const { url, team } = maybeServer.value;
     await ctx.db.patch(organizationId, { templateBootstrap: { status: "claimed", url, claimedAt: Date.now() } });
-    return { name: maybeRow.value.name, url, team };
+    return {
+      name: maybeRow.value.name,
+      url,
+      team,
+      ...(maybeRow.value.createdByAccountId !== undefined ? { creatorAccountId: maybeRow.value.createdByAccountId } : {}),
+    };
   },
 });
 
@@ -80,6 +85,7 @@ interface Target {
   readonly name: string;
   readonly url: string;
   readonly team: number;
+  readonly creatorAccountId?: Id<"accounts">;
 }
 
 /** A deploy key for the claimed server, once it is verified and empty, or the outcome that ends the bootstrap. */
@@ -109,15 +115,18 @@ async function bootstrap(ctx: ActionCtx, target: Target): Promise<Outcome> {
   if (Option.isNone(maybeCompute)) return { status: "blocked", reason: "computeConfiguration" };
   const minted = await deployKeyFor(target);
   if (minted.status === "ended") return minted.outcome;
-  const { organizationId, name, url, team } = target;
+  const { organizationId, name, url, team, creatorAccountId } = target;
   if (!(await ctx.runQuery(internal.organizationBootstraps.targetMatches, { organizationId, url, team })))
     return { status: "refused", reason: "targetChanged" };
   try {
+    const { syncSecret } = await ctx.runAction(internal.sessionSync.configureOrganization, { organizationId, deferInitialSync: true });
     const result = await invokeOrganizationBootstrap(ctx, {
       organizationId,
       organizationName: name,
       deploymentUrl: url,
       deployKey: minted.deployKey,
+      sessionSyncSecret: syncSecret,
+      ...(creatorAccountId !== undefined ? { creatorAccountId } : {}),
       compute: maybeCompute.value,
     });
     return result.status === "ready" ? { status: "submitted", workerId: result.resource.id } : { status: "refused", reason: "workerRefused" };

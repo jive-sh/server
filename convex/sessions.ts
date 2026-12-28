@@ -6,6 +6,7 @@ import { shownNameOf, signOutDevice } from "./model/linkedDevices";
 import { optionalField } from "./model/optionalField";
 import { deviceOfSession } from "./model/sessionAdmins";
 import { accountOf, extendLiveSession, isOnDevice, isRevoked, liveSession, notSignedIn } from "./model/sessions";
+import { enqueueAccountSessionRevoke } from "./model/sessionSync";
 import { usernameOf } from "./model/usernames";
 import { deviceKind } from "./schema";
 
@@ -17,7 +18,7 @@ export const renew = mutation({
     const maybeSession = await liveSession(ctx.db, sessionToken);
     const maybeAccount = await accountOf(ctx.db, maybeSession);
     if (Option.isNone(maybeSession) || Option.isNone(maybeAccount)) return;
-    const renewed = await extendLiveSession(ctx.db, maybeSession.value);
+    const renewed = await extendLiveSession(ctx.db, maybeSession.value, ctx.scheduler);
     return { username: usernameOf(maybeAccount.value), sessionExpiresAt: renewed.expiresAt };
   },
 });
@@ -40,7 +41,7 @@ export const reportPasskeyProvider = mutation({
     const session = await sessionWithAccount(ctx.db, sessionToken);
     const report = { passkeyProviderEnabled: enabled, passkeyProviderUpdatedAt: Date.now() };
     await ctx.db.patch(session._id, report);
-    await extendLiveSession(ctx.db, session);
+    await extendLiveSession(ctx.db, session, ctx.scheduler);
     return report;
   },
 });
@@ -115,8 +116,10 @@ export const signOut = mutation({
   handler: async (ctx, { sessionToken }) => {
     const maybeSession = await liveSession(ctx.db, sessionToken);
     if (Option.isNone(maybeSession)) return;
-    await ctx.db.patch(maybeSession.value._id, { revokedAt: Date.now() });
+    const now = Date.now();
+    await ctx.db.patch(maybeSession.value._id, { revokedAt: now });
+    await enqueueAccountSessionRevoke(ctx, { accountId: maybeSession.value.accountId, sessionId: maybeSession.value._id, revokedAt: now });
     const maybeDevice = await documentOf(ctx.db, Option.fromUndefinedOr(maybeSession.value.deviceId));
-    if (Option.isSome(maybeDevice)) await signOutDevice(ctx.db, maybeDevice.value._id);
+    if (Option.isSome(maybeDevice)) await signOutDevice(ctx.db, maybeDevice.value._id, ctx.scheduler);
   },
 });

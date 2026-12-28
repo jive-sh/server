@@ -48,6 +48,7 @@ async function fixture(situation = USUAL) {
     "../convex/organizations.ts": () => import("../convex/organizations"),
     "../convex/organizationCreations.ts": () => import("../convex/organizationCreations"),
     "../convex/organizationBootstraps.ts": () => import("../convex/organizationBootstraps"),
+    "../convex/sessionSync.ts": () => import("../convex/sessionSync"),
   });
   const component = "../node_modules/jive-connector-digitalocean/dist/component";
   t.registerComponent("computeDigitalOcean", computeSchema, {
@@ -194,7 +195,7 @@ async function fixture(situation = USUAL) {
 }
 
 test("managed create schedules one scoped worker despite concurrent bootstrap and organization creation retries", async () => {
-  const { t, writes, userData, rowOf, createManaged, bootstrap } = await fixture();
+  const { t, accountId, writes, userData, rowOf, createManaged, bootstrap } = await fixture();
   const created = await createManaged();
   const row = await rowOf(created.name);
   await Promise.all([bootstrap(row._id), bootstrap(row._id), createManaged()]);
@@ -209,6 +210,8 @@ test("managed create schedules one scoped worker despite concurrent bootstrap an
   expect(environment).toContain(`CONVEX_DEPLOY_KEY=${MANAGED_KEY}`);
   expect(environment).toContain("JIVE_BOOTSTRAP_ABSTRACT_VERSION=0.25.0");
   expect(environment).toContain("JIVE_BOOTSTRAP_REQUIRE_EMPTY_DEPLOYMENT=1");
+  expect(environment).toContain("JIVE_SESSION_SYNC_SECRET=jive_sync_");
+  expect(environment).toContain(`JIVE_BOOTSTRAP_CREATOR_ACCOUNT_ID=${accountId}`);
   expect(environment).not.toContain(TOKEN);
 
   await t.run((ctx) => ctx.db.delete(row._id));

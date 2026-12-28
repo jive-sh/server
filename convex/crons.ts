@@ -17,4 +17,7 @@ crons.interval("refresh organization workflows", { minutes: 1 }, internal.organi
 crons.interval("refresh organization billing", { minutes: 5 }, internal.organizationSnapshots.refresh, { kind: "billing" });
 crons.monthly("roll over organization billing", { day: 1, hourUTC: 0, minuteUTC: 0 }, internal.organizationSnapshots.refresh, { kind: "billing" });
 
+crons.interval("heartbeat organization session sync", { minutes: 2 }, internal.sessionSync.enqueueHeartbeats, {});
+crons.interval("retry pending organization session sync", { minutes: 1 }, internal.sessionSync.drainDueRetries, {});
+
 export default crons;

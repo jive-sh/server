@@ -1,0 +1,329 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { convexTest } from "convex-test";
+import { Effect, Option } from "effect";
+import { api, internal } from "../convex/_generated/api";
+import {
+  deriveOrgMaster,
+  deriveOrgSessionToken,
+  deriveOrgSessionTokenFromMaster,
+  ORG_SESSION_TOKEN_PREFIX,
+  orgSessionTokenHashFromMaster,
+  SESSION_SYNC_SIGNATURE_HEADER,
+  SESSION_SYNC_TIMESTAMP_HEADER,
+  signSessionSyncPush,
+  verifySessionSyncPush,
+} from "../convex/model/orgSessionToken";
+import { sealWithDeploymentKey } from "../convex/model/sealing";
+import { liveSession, SESSION_MS } from "../convex/model/sessions";
+import { COARSE_RENEWAL_SYNC_MS } from "../convex/model/sessionSync";
+import { sha256Hex } from "../convex/model/tokens";
+import schema from "../convex/schema";
+import { answerRequests, rememberVariables } from "./support/calls";
+
+const SEALING_KEY = `1:${btoa(String.fromCharCode(...new Uint8Array(32).fill(5)))}`;
+const restores: Array<() => void> = [];
+
+beforeEach(() => {
+  restores.push(rememberVariables(["CONNECTION_KEY"]));
+  process.env["CONNECTION_KEY"] = SEALING_KEY;
+});
+
+afterEach(() => {
+  for (const restore of restores.splice(0).reverse()) restore();
+});
+
+const modules = {
+  "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
+  "../convex/auth.ts": () => import("../convex/auth"),
+  "../convex/sessions.ts": () => import("../convex/sessions"),
+  "../convex/linkedDevices.ts": () => import("../convex/linkedDevices"),
+  "../convex/organizationMemberships.ts": () => import("../convex/organizationMemberships"),
+  "../convex/organizations.ts": () => import("../convex/organizations"),
+  "../convex/sessionSync.ts": () => import("../convex/sessionSync"),
+};
+
+interface RecordedPush {
+  readonly url: string;
+  readonly timestamp: number;
+  readonly signature: string;
+  readonly rawBody: string;
+  readonly parsed: Record<string, unknown>;
+}
+
+describe("per-organization derived session credentials", () => {
+  test("two-stage HMAC derivation is deterministic, domain-separated per org, and cannot replay against @jive-sh/server or another org", async () => {
+    const sessionToken = "jive_test_raw_session_token_value";
+    const orgMaster = await deriveOrgMaster(sessionToken);
+    const orgA = await deriveOrgSessionToken(sessionToken, "org-alpha");
+    const orgAFromMaster = await deriveOrgSessionTokenFromMaster(orgMaster, "org-alpha");
+    const orgB = await deriveOrgSessionToken(sessionToken, "org-beta");
+
+    expect(orgA.startsWith(ORG_SESSION_TOKEN_PREFIX)).toBe(true);
+    expect(orgA).toBe(orgAFromMaster);
+    expect(orgA).not.toBe(orgB);
+    expect(orgA).not.toBe(sessionToken);
+    expect(orgA).not.toBe(orgMaster);
+    expect(await sha256Hex(orgA)).toBe(await orgSessionTokenHashFromMaster(orgMaster, "org-alpha"));
+    expect(await sha256Hex(orgA)).not.toBe(await sha256Hex(orgB));
+    expect(await sha256Hex(orgA)).not.toBe(await sha256Hex(sessionToken));
+
+    // Prove Org A's derived token is rejected by @jive-sh/server's `liveSession`.
+    const t = convexTest(schema, modules);
+    await t.run(async ({ db }) => {
+      const accountId = await db.insert("accounts", { username: "alice", webAuthnUserId: "alice", createdAt: 1 });
+      await db.insert("sessions", {
+        accountId,
+        tokenHash: await sha256Hex(sessionToken),
+        origin: "browser",
+        createdAt: 1,
+        expiresAt: Date.now() + SESSION_MS,
+      });
+    });
+    const centralCheck = await t.run(async ({ db }) => ({
+      withRaw: Option.isSome(await liveSession(db, sessionToken)),
+      withOrgA: Option.isSome(await liveSession(db, orgA)),
+      withOrgMaster: Option.isSome(await liveSession(db, orgMaster)),
+    }));
+    expect(centralCheck).toEqual({ withRaw: true, withOrgA: false, withOrgMaster: false });
+  });
+
+  test("signed push verification enforces secret, body integrity, and 5-minute replay window", async () => {
+    const secret = "jive_sync_test_secret_1234567890";
+    const now = 1_700_000_000_000;
+    const rawBody = JSON.stringify({ organization: "org-alpha", seq: 1, sentAt: now, event: { kind: "heartbeat" } });
+    const signature = await signSessionSyncPush({ secret, timestamp: now, rawBody });
+
+    expect(await verifySessionSyncPush({ secret, timestamp: now, rawBody, signature, now })).toBe(true);
+    expect(await verifySessionSyncPush({ secret: "wrong-secret", timestamp: now, rawBody, signature, now })).toBe(false);
+    expect(await verifySessionSyncPush({ secret, timestamp: now, rawBody: rawBody + " ", signature, now })).toBe(false);
+    expect(await verifySessionSyncPush({ secret, timestamp: now - 6 * 60_000, rawBody, signature, now })).toBe(false);
+    expect(await verifySessionSyncPush({ secret, timestamp: now + 6 * 60_000, rawBody, signature, now })).toBe(false);
+  });
+});
+
+describe("session push-sync outbox and membership-driven fan-out", () => {
+  test("pushes upsert (strictly without role or raw sessionToken), revoke on sign-out, member add/remove, heartbeat, and retries on failure", async () => {
+    const t = convexTest(schema, modules);
+    const pushes: Array<RecordedPush> = [];
+    let failNext = false;
+
+    restores.push(
+      answerRequests(async (request) => {
+        const rawBody = await request.text();
+        if (failNext) {
+          failNext = false;
+          return new Response("upstream down", { status: 503 });
+        }
+        pushes.push({
+          url: request.url,
+          timestamp: Number(request.headers.get(SESSION_SYNC_TIMESTAMP_HEADER)),
+          signature: request.headers.get(SESSION_SYNC_SIGNATURE_HEADER) ?? "",
+          rawBody,
+          parsed: JSON.parse(rawBody),
+        });
+        return Response.json({ ok: true });
+      }),
+    );
+
+    const ownerToken = "jive_owner_session_token";
+    const memberToken = "jive_member_session_token";
+    const now = Date.now();
+    const ownerSealedMaster = await Effect.runPromise(sealWithDeploymentKey(await deriveOrgMaster(ownerToken)));
+    const memberSealedMaster = await Effect.runPromise(sealWithDeploymentKey(await deriveOrgMaster(memberToken)));
+
+    const setup = await t.run(async ({ db }) => {
+      const ownerId = await db.insert("accounts", { username: "owner", webAuthnUserId: "owner", createdAt: now });
+      const memberId = await db.insert("accounts", { username: "member", webAuthnUserId: "member", createdAt: now });
+      const passkeyId = await db.insert("passkeys", { accountId: ownerId, credentialId: "cred-owner", publicKey: "pk", createdAt: now });
+      const ownerDeviceId = await db.insert("linkedDevices", { accountId: ownerId, kind: "browser", trusted: false, firstSeenAt: now });
+      const memberDeviceId = await db.insert("linkedDevices", { accountId: memberId, kind: "computer", trusted: true, firstSeenAt: now });
+      const ownerSessionId = await db.insert("sessions", {
+        accountId: ownerId,
+        tokenHash: await sha256Hex(ownerToken),
+        origin: "browser",
+        deviceId: ownerDeviceId,
+        passkeyId,
+        createdAt: now,
+        expiresAt: now + SESSION_MS,
+        sealedOrgMaster: ownerSealedMaster.sealed,
+        orgMasterKeyVersion: ownerSealedMaster.keyVersion,
+        lastSyncedExpiresAt: now + SESSION_MS,
+      });
+      const memberSessionId = await db.insert("sessions", {
+        accountId: memberId,
+        tokenHash: await sha256Hex(memberToken),
+        origin: "signInRequest",
+        deviceId: memberDeviceId,
+        createdAt: now,
+        expiresAt: now + SESSION_MS,
+        sealedOrgMaster: memberSealedMaster.sealed,
+        orgMasterKeyVersion: memberSealedMaster.keyVersion,
+        lastSyncedExpiresAt: now + SESSION_MS,
+      });
+      const orgId = await db.insert("organizations", {
+        name: "acme-org",
+        membershipsInitialized: true,
+        convexServer: { hosting: "managed", team: 1, url: "https://acme-org.convex.cloud" },
+      });
+      await db.insert("organizationMemberships", { organizationId: orgId, accountId: ownerId, role: "owner" });
+      return { ownerId, memberId, passkeyId, ownerDeviceId, memberDeviceId, ownerSessionId, memberSessionId, orgId };
+    });
+
+    // 1. Configure org sync -> enqueues snapshot with owner's live session (auto-drained by scheduled action).
+    const { syncSecret } = await t.action(internal.sessionSync.configureOrganization, { organizationId: setup.orgId });
+    await t.finishAllScheduledFunctions(() => {});
+
+    expect(pushes).toHaveLength(1);
+    const firstPush = pushes[0]!;
+    expect(firstPush.url).toBe("https://acme-org.convex.site/jive/session-sync");
+    expect(
+      await verifySessionSyncPush({
+        secret: syncSecret,
+        timestamp: firstPush.timestamp,
+        rawBody: firstPush.rawBody,
+        signature: firstPush.signature,
+        now: firstPush.timestamp,
+      }),
+    ).toBe(true);
+    expect(firstPush.rawBody).not.toContain(ownerToken);
+    expect(firstPush.rawBody).not.toContain('"role"');
+    expect(firstPush.parsed).toEqual({
+      organization: "acme-org",
+      seq: 1,
+      sentAt: firstPush.timestamp,
+      event: {
+        kind: "snapshot",
+        sessions: [
+          {
+            sessionId: setup.ownerSessionId,
+            accountId: setup.ownerId,
+            orgTokenHash: await sha256Hex(await deriveOrgSessionToken(ownerToken, "acme-org")),
+            deviceId: setup.ownerDeviceId,
+            expiresAt: expect.any(Number),
+          },
+        ],
+      },
+    });
+
+    // 2. Adding member via `organizationMemberships:add` pushes member's live session (no `role`!).
+    await t.mutation(api.organizationMemberships.add, { sessionToken: ownerToken, name: "acme-org", username: "member", role: "member" });
+    await t.finishAllScheduledFunctions(() => {});
+    expect(pushes).toHaveLength(2);
+    const addPush = pushes[1]!;
+    expect(addPush.rawBody).not.toContain('"role"');
+    expect(addPush.rawBody).not.toContain(memberToken);
+    expect(addPush.parsed).toMatchObject({
+      organization: "acme-org",
+      seq: 2,
+      event: {
+        kind: "upsert",
+        session: {
+          sessionId: setup.memberSessionId,
+          accountId: setup.memberId,
+          orgTokenHash: await sha256Hex(await deriveOrgSessionToken(memberToken, "acme-org")),
+          deviceId: setup.memberDeviceId,
+        },
+      },
+    });
+    expect(Object.keys((addPush.parsed["event"] as { session: Record<string, unknown> }).session).sort()).toEqual([
+      "accountId",
+      "deviceId",
+      "expiresAt",
+      "orgTokenHash",
+      "sessionId",
+    ]);
+
+    // 3. New sign-in via `auth:openSession` enqueues upsert for every org in `organizationMemberships`.
+    const secondOwnerToken = "jive_owner_second_session";
+    const secondMaster = await Effect.runPromise(sealWithDeploymentKey(await deriveOrgMaster(secondOwnerToken)));
+    await t.mutation(internal.auth.openSession, {
+      accountId: setup.ownerId,
+      passkeyId: setup.passkeyId,
+      tokenHash: await sha256Hex(secondOwnerToken),
+      sealedOrgMaster: secondMaster.sealed,
+      orgMasterKeyVersion: secondMaster.keyVersion,
+    });
+    await t.finishAllScheduledFunctions(() => {});
+    expect(pushes).toHaveLength(3);
+    expect(pushes[2]!.parsed).toMatchObject({
+      seq: 3,
+      event: {
+        kind: "upsert",
+        session: {
+          accountId: setup.ownerId,
+          orgTokenHash: await sha256Hex(await deriveOrgSessionToken(secondOwnerToken, "acme-org")),
+        },
+      },
+    });
+
+    // 4. Sign-out revokes immediately; failed delivery stays in outbox and succeeds on retry.
+    failNext = true;
+    await t.mutation(api.sessions.signOut, { sessionToken: secondOwnerToken });
+    await t.finishInProgressScheduledFunctions();
+    // Manually invoke drain while `failNext` is true (or inspect if scheduled run already recorded failure).
+    const afterFailure = await t.run(async ({ db }) =>
+      db
+        .query("orgSessionSyncOutbox")
+        .withIndex("by_organization_and_seq", (q) => q.eq("organizationId", setup.orgId))
+        .take(10),
+    );
+    if (afterFailure.length > 0 && afterFailure[0]!.attempts === 0) {
+      const failedDrain = await t.action(internal.sessionSync.drainOrganization, { organizationId: setup.orgId });
+      expect(failedDrain).toEqual({ delivered: 0, failed: true });
+    }
+    expect(pushes).toHaveLength(3);
+
+    // Move nextAttemptAt to now and retry drain.
+    await t.run(async ({ db }) => {
+      const pending = await db
+        .query("orgSessionSyncOutbox")
+        .withIndex("by_organization_and_seq", (q) => q.eq("organizationId", setup.orgId))
+        .take(10);
+      expect(pending.length).toBeGreaterThanOrEqual(1);
+      for (const row of pending) await db.patch(row._id, { nextAttemptAt: 0 });
+    });
+    const retryDrain = await t.action(internal.sessionSync.drainOrganization, { organizationId: setup.orgId });
+    expect(retryDrain.failed).toBe(false);
+    expect(pushes.some((p) => (p.parsed["event"] as { kind: string }).kind === "revoke")).toBe(true);
+
+    // 5. Removing member from org pushes `revokeAccount`.
+    await t.mutation(api.organizationMemberships.remove, { sessionToken: ownerToken, name: "acme-org", username: "member" });
+    await t.finishAllScheduledFunctions(() => {});
+    const lastPush = pushes[pushes.length - 1]!;
+    expect(lastPush.parsed).toMatchObject({
+      organization: "acme-org",
+      event: {
+        kind: "revokeAccount",
+        accountId: setup.memberId,
+      },
+    });
+
+    // 6. Coarse 6h renewal sync: renewing within 6h does not enqueue, renewing after >=6h does.
+    const countBeforeRenew = pushes.length;
+    await t.mutation(api.sessions.renew, { sessionToken: ownerToken });
+    await t.finishAllScheduledFunctions(() => {});
+    expect(pushes.length).toBe(countBeforeRenew);
+
+    await t.run(({ db }) => db.patch(setup.ownerSessionId, { lastSyncedExpiresAt: Date.now() + SESSION_MS - COARSE_RENEWAL_SYNC_MS - 1_000 }));
+    await t.mutation(api.sessions.renew, { sessionToken: ownerToken });
+    await t.finishAllScheduledFunctions(() => {});
+    expect(pushes.length).toBe(countBeforeRenew + 1);
+    expect((pushes[pushes.length - 1]!.parsed["event"] as { kind: string }).kind).toBe("upsert");
+
+    // 7. Heartbeat cron enqueues heartbeat when lastConfirmedSyncAt is stale.
+    await t.run(async ({ db }) => {
+      const state = await db
+        .query("orgSessionSyncState")
+        .withIndex("by_organization", (q) => q.eq("organizationId", setup.orgId))
+        .unique();
+      if (state !== null) await db.patch(state._id, { lastConfirmedSyncAt: Date.now() - 3 * 60_000 });
+    });
+    expect(await t.mutation(internal.sessionSync.enqueueHeartbeats, {})).toBe(1);
+    await t.finishAllScheduledFunctions(() => {});
+    expect((pushes[pushes.length - 1]!.parsed["event"] as { kind: string }).kind).toBe("heartbeat");
+
+    // 8. Deleted endpoints no longer exist on organizations module.
+    expect("accessToken" in api.organizations).toBe(false);
+    expect("workerToken" in api.organizations).toBe(false);
+  });
+});

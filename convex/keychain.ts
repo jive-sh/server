@@ -10,6 +10,7 @@ import { isSessionAdmin, liveSessionsOf, shownNameOf, turnOffApproval } from "./
 import { typedNickname } from "./model/machines";
 import { optionalField } from "./model/optionalField";
 import { extendedSession, isOnDevice, isRevoked, liveSession, notSignedIn, permissionToAddPasskey } from "./model/sessions";
+import { enqueueAccountSessionRevoke } from "./model/sessionSync";
 import { SIGN_IN_REQUEST_MS } from "./model/signInRequests";
 import { CLAIM_SECRET_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
 import { authenticationOptions, claimedCredentialId, registrationOptions, verifyAuthentication } from "./model/webAuthn";
@@ -343,7 +344,10 @@ export const detachPasskey = internalMutation({
     );
     const now = Date.now();
     const ending = await sessionsEndingWith(ctx.db, { passkey, caller });
-    for (const session of ending) await ctx.db.patch(session._id, { revokedAt: now });
+    for (const session of ending) {
+      await ctx.db.patch(session._id, { revokedAt: now });
+      await enqueueAccountSessionRevoke(ctx, { accountId: session.accountId, sessionId: session._id, revokedAt: now });
+    }
     const isSignedOut = async (deviceId: Id<"linkedDevices">) => (await liveSessionsOf(ctx.db, deviceId)).length === 0;
     const endApproval = async (deviceId: Id<"linkedDevices">) => {
       await turnOffApproval(ctx.db, deviceId);

@@ -164,16 +164,15 @@ http.route({
 });
 
 /**
- * `GET /.well-known/jwks.json`: jive-sh's worker key, as before, and Jive's access token key, which an organization's own
- * server trusts for the tokens `organizations:accessToken` signs. Each appears once it exists.
+ * `GET /.well-known/jwks.json`: Jive's access token signing key, which Jive's billing organization server trusts for
+ * `billing:accessToken`. Organization person/worker auth uses session push-sync (`convex/sessionSync.ts`), not JWTs.
  */
 http.route({
   path: "/.well-known/jwks.json",
   method: "GET",
   handler: httpAction(async (ctx) => {
-    const workerKeys = await ctx.runQuery(internal.organizations.workerPublicKeys, {});
     const maybeAccessTokenKey = Option.fromNullOr(await ctx.runQuery(components.accountKeys.accessTokenSigningKey.active, {}));
-    const keys = [...workerKeys, ...Option.toArray(Option.map(maybeAccessTokenKey, ({ publicKey }) => publicKey))];
+    const keys = Option.toArray(Option.map(maybeAccessTokenKey, ({ publicKey }) => publicKey));
     return Response.json({ keys }, { headers: { "cache-control": "no-store" } });
   }),
 });

@@ -1,9 +1,12 @@
+import type { Scheduler } from "convex/server";
 import { ConvexError } from "convex/values";
 import { Array as Arr, Option, pipe } from "effect";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
 import { documentOf } from "./documents";
 import { optionalField } from "./optionalField";
+import type { SealedValue } from "./sealing";
+import { enqueueAccountSessionUpsert, needsCoarseRenewalSync } from "./sessionSync";
 import { sha256Hex } from "./tokens";
 
 /**
@@ -43,15 +46,20 @@ export async function insertAccountSession(
     readonly maybePasskeyId: Option.Option<Id<"passkeys">>;
     /** Only for a session a phone link opened: what lets it add one passkey. */
     readonly maybeAddsPasskey: Option.Option<PermissionToAddPasskey>;
+    readonly maybeSealedOrgMaster?: Option.Option<SealedValue>;
   },
 ): Promise<{ readonly sessionId: Id<"sessions">; readonly expiresAt: number }> {
-  const { maybePasskeyId, maybeAddsPasskey, ...named } = input;
+  const { maybePasskeyId, maybeAddsPasskey, maybeSealedOrgMaster = Option.none(), ...named } = input;
   const now = Date.now();
   const expiresAt = now + SESSION_MS;
   const sessionId = await db.insert("sessions", {
     ...named,
     ...optionalField("passkeyId", maybePasskeyId),
     ...optionalField("addsPasskey", maybeAddsPasskey),
+    ...Option.match(maybeSealedOrgMaster, {
+      onNone: () => ({}),
+      onSome: ({ sealed, keyVersion }) => ({ sealedOrgMaster: sealed, orgMasterKeyVersion: keyVersion, lastSyncedExpiresAt: expiresAt }),
+    }),
     createdAt: now,
     expiresAt,
   });
@@ -108,10 +116,18 @@ export const accountOf = (db: DatabaseReader, maybeSession: Option.Option<Doc<"s
   );
 
 /** Call after resolving the live session and checking any device proof in this transaction. */
-export async function extendLiveSession(db: DatabaseWriter, session: Doc<"sessions">): Promise<Doc<"sessions">> {
+export async function extendLiveSession(
+  db: DatabaseWriter,
+  session: Doc<"sessions">,
+  scheduler?: Scheduler,
+): Promise<Doc<"sessions">> {
   const expiresAt = Date.now() + SESSION_MS;
-  await db.patch(session._id, { expiresAt });
-  return { ...session, expiresAt };
+  const shouldSync = Option.isSome(Option.fromUndefinedOr(session.sealedOrgMaster)) && needsCoarseRenewalSync(session, expiresAt);
+  await db.patch(session._id, { expiresAt, ...(shouldSync ? { lastSyncedExpiresAt: expiresAt } : {}) });
+  if (shouldSync) {
+    await enqueueAccountSessionUpsert({ db, ...(scheduler !== undefined ? { scheduler } : {}) }, { accountId: session.accountId, sessionId: session._id });
+  }
+  return { ...session, expiresAt, ...(shouldSync ? { lastSyncedExpiresAt: expiresAt } : {}) };
 }
 
 export interface PasskeyProviderReport {

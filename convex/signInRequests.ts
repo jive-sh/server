@@ -3,7 +3,7 @@ import { approvalRegistrations } from "./model/approvalDevices";
 import { adminSession } from "./model/sessionAdmins";
 import { challengeFor, authorize } from "./keychain";
 import { ConvexError, v, type Infer } from "convex/values";
-import { Option, Struct } from "effect";
+import { Effect, Option, Result, Struct } from "effect";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
@@ -24,7 +24,10 @@ import { changeEvent, expireRequestEvents, entryOfRequest, recordEvent } from ".
 import { documentOf } from "./model/documents";
 import { computerWithKey, insertDevice, isUnnamedComputer, joinDevices, signedOutSince } from "./model/linkedDevices";
 import { optionalField } from "./model/optionalField";
+import { deriveOrgMaster } from "./model/orgSessionToken";
+import { sealWithDeploymentKey } from "./model/sealing";
 import { extendLiveSession, insertAccountSession, isLive, isRevoked } from "./model/sessions";
+import { enqueueAccountSessionUpsert } from "./model/sessionSync";
 import {
   approveSignInRequest,
   awaitsApproval,
@@ -375,10 +378,12 @@ export const claim = action({
       if (!isProven) return { status: "gone" } as const;
     }
     const sessionToken = mintSecret(SESSION_TOKEN_PREFIX);
+    const sealed = await Effect.runPromise(Effect.result(sealWithDeploymentKey(await deriveOrgMaster(sessionToken))));
     const outcome = await ctx.runMutation(internal.signInRequests.claimWithToken, {
       requestId,
       claimSecretHash: await sha256Hex(claimSecret),
       tokenHash: await sha256Hex(sessionToken),
+      ...(Result.isSuccess(sealed) ? { sealedOrgMaster: sealed.success.sealed, orgMasterKeyVersion: sealed.success.keyVersion } : {}),
     });
     return outcome.status === "approved" ? ({ status: "approved", sessionToken, expiresAt: outcome.expiresAt } as const) : outcome;
   },
@@ -400,13 +405,19 @@ async function isApprovalUndone(db: DatabaseReader, request: Doc<"signInRequests
 
 /** Marks the request claimed and opens the program's session in one transaction, so a request yields one session. */
 export const claimWithToken = internalMutation({
-  args: { requestId: v.string(), claimSecretHash: v.string(), tokenHash: v.string() },
+  args: {
+    requestId: v.string(),
+    claimSecretHash: v.string(),
+    tokenHash: v.string(),
+    sealedOrgMaster: v.optional(v.string()),
+    orgMasterKeyVersion: v.optional(v.number()),
+  },
   returns: v.union(
     v.object({ status: v.literal("pending") }),
     v.object({ status: v.literal("approved"), expiresAt: v.number() }),
     v.object({ status: v.literal("gone") }),
   ),
-  handler: async (ctx, { requestId, claimSecretHash, tokenHash }) => {
+  handler: async (ctx, { requestId, claimSecretHash, tokenHash, sealedOrgMaster, orgMasterKeyVersion }) => {
     const gone = { status: "gone" } as const;
     const maybeRequest = await claimableRequest(ctx.db, { requestId, claimSecretHash });
     const now = Date.now();
@@ -435,7 +446,12 @@ export const claimWithToken = internalMutation({
       deviceId,
       maybePasskeyId,
       maybeAddsPasskey: Option.map(maybeLinkPasskeyId, (authorizedBy) => ({ authorizedBy, until: now + ADD_PASSKEY_MS })),
+      maybeSealedOrgMaster: Option.map(
+        Option.all({ sealed: Option.fromUndefinedOr(sealedOrgMaster), keyVersion: Option.fromUndefinedOr(orgMasterKeyVersion) }),
+        ({ sealed, keyVersion }) => ({ sealed, keyVersion }),
+      ),
     });
+    await enqueueAccountSessionUpsert(ctx, { accountId, sessionId });
     if (Option.isSome(maybeLinkPasskeyId)) {
       await recordEvent(ctx.db, {
         accountId,

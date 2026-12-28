@@ -851,12 +851,6 @@ export declare const api: {
     >;
   };
   organizations: {
-    accessToken: FunctionReference<
-      "action",
-      "public",
-      { deviceBound?: true; organization: string; sessionToken: string },
-      { expiresAt: number; token: string; workerDeployment?: string }
-    >;
     billing: FunctionReference<
       "action",
       "public",
@@ -1068,18 +1062,6 @@ export declare const api: {
             }
           | { reason: string; status: "unavailable" };
       }>
-    >;
-    workerToken: FunctionReference<
-      "action",
-      "public",
-      {
-        organization: "jive-sh";
-        purpose: "work" | "intake";
-        sessionToken: string;
-        signature: string;
-        signedAt: number;
-      },
-      { deployment: string; expiresAt: number; token: string }
     >;
     workflowCatalog: FunctionReference<
       "query",
@@ -1467,7 +1449,9 @@ export declare const internal: {
       {
         approvalLinkSecret?: string;
         credentialId: string;
+        orgMasterKeyVersion?: number;
         publicKey: string;
+        sealedOrgMaster?: string;
         signInRequestId?: string;
         tokenHash: string;
         trustedMachineName?: string;
@@ -1488,7 +1472,9 @@ export declare const internal: {
       {
         accountId: Id<"accounts">;
         approvalLinkSecret?: string;
+        orgMasterKeyVersion?: number;
         passkeyId: Id<"passkeys">;
+        sealedOrgMaster?: string;
         signInRequestId?: string;
         tokenHash: string;
         trustedMachineName?: string;
@@ -2032,7 +2018,12 @@ export declare const internal: {
       "mutation",
       "internal",
       { organizationId: Id<"organizations"> },
-      null | { name: string; team: number; url: string }
+      null | {
+        creatorAccountId?: Id<"accounts">;
+        name: string;
+        team: number;
+        url: string;
+      }
     >;
     record: FunctionReference<
       "mutation",
@@ -2126,19 +2117,6 @@ export declare const internal: {
     >;
   };
   organizations: {
-    accessTokenAuthority: FunctionReference<
-      "query",
-      "internal",
-      { deviceBound?: true; organization: string; sessionToken: string },
-      {
-        account: Id<"accounts">;
-        device?: { id: Id<"linkedDevices">; name: string; publicKey: string };
-        organizationId: Id<"organizations">;
-        role: "owner" | "member";
-        sessionExpiresAt: number;
-        workerDeployment?: string;
-      }
-    >;
     bindConvexServer: FunctionReference<
       "mutation",
       "internal",
@@ -2369,39 +2347,6 @@ export declare const internal: {
           url: string;
         }
     >;
-    workerAuthority: FunctionReference<
-      "query",
-      "internal",
-      {
-        organization: "jive-sh";
-        purpose: "work" | "intake";
-        sessionToken: string;
-        signature: string;
-        signedAt: number;
-      },
-      null | {
-        account: Id<"accounts">;
-        deployment: string;
-        device: Id<"linkedDevices">;
-        deviceName: string;
-        organizationId: Id<"organizations">;
-        sessionExpiresAt: number;
-      }
-    >;
-    workerPublicKeys: FunctionReference<
-      "query",
-      "internal",
-      {},
-      Array<{
-        alg: "ES256";
-        crv: "P-256";
-        kid: string;
-        kty: "EC";
-        use: "sig";
-        x: string;
-        y: string;
-      }>
-    >;
   };
   organizationSnapshots: {
     publish: FunctionReference<
@@ -2628,6 +2573,116 @@ export declare const internal: {
       null
     >;
   };
+  sessionSync: {
+    configureOrganization: FunctionReference<
+      "action",
+      "internal",
+      {
+        deferInitialSync?: boolean;
+        organizationId: Id<"organizations">;
+        syncSecret?: string;
+        syncUrlOverride?: string;
+      },
+      { syncSecret: string }
+    >;
+    drainDueRetries: FunctionReference<"mutation", "internal", {}, number>;
+    drainOrganization: FunctionReference<
+      "action",
+      "internal",
+      { organizationId: Id<"organizations"> },
+      { delivered: number; failed: boolean }
+    >;
+    enqueueHeartbeats: FunctionReference<"mutation", "internal", {}, number>;
+    markOutboxDelivered: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        deliveredAt: number;
+        organizationId: Id<"organizations">;
+        outboxId: Id<"orgSessionSyncOutbox">;
+        seq: number;
+      },
+      null
+    >;
+    markOutboxFailed: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        now: number;
+        organizationId: Id<"organizations">;
+        outboxId: Id<"orgSessionSyncOutbox">;
+      },
+      null
+    >;
+    readPendingOutbox: FunctionReference<
+      "query",
+      "internal",
+      { now: number; organizationId: Id<"organizations"> },
+      null | {
+        entries: Array<{
+          attempts: number;
+          event:
+            | { kind: "upsert"; sessionId: Id<"sessions"> }
+            | { kind: "revoke"; revokedAt: number; sessionId: Id<"sessions"> }
+            | {
+                accountId: Id<"accounts">;
+                kind: "revokeAccount";
+                revokedAt: number;
+              }
+            | { kind: "heartbeat" }
+            | { kind: "snapshot" };
+          nextAttemptAt: number;
+          outboxId: Id<"orgSessionSyncOutbox">;
+          seq: number;
+        }>;
+        organizationName: string;
+        sealedSyncSecret: string;
+        syncSecretKeyVersion: number;
+        syncUrl: string;
+      }
+    >;
+    readSessionForUpsert: FunctionReference<
+      "query",
+      "internal",
+      { organizationId: Id<"organizations">; sessionId: Id<"sessions"> },
+      | {
+          accountId: Id<"accounts">;
+          deviceId?: Id<"linkedDevices">;
+          expiresAt: number;
+          orgMasterKeyVersion: number;
+          sealedOrgMaster: string;
+          sessionId: Id<"sessions">;
+          status: "live";
+        }
+      | { revokedAt: number; status: "revoked" }
+      | { status: "skip" }
+    >;
+    readSnapshotSessions: FunctionReference<
+      "query",
+      "internal",
+      { now: number; organizationId: Id<"organizations"> },
+      Array<{
+        accountId: Id<"accounts">;
+        deviceId?: Id<"linkedDevices">;
+        expiresAt: number;
+        orgMasterKeyVersion: number;
+        sealedOrgMaster: string;
+        sessionId: Id<"sessions">;
+      }>
+    >;
+    recordConfiguration: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        deferInitialSync?: boolean;
+        organizationId: Id<"organizations">;
+        sealedSyncSecret: string;
+        syncSecretKeyVersion: number;
+        syncUrlOverride?: string;
+      },
+      null
+    >;
+  };
   signInRequests: {
     appendCaller: FunctionReference<
       "mutation",
@@ -2660,7 +2715,13 @@ export declare const internal: {
     claimWithToken: FunctionReference<
       "mutation",
       "internal",
-      { claimSecretHash: string; requestId: string; tokenHash: string },
+      {
+        claimSecretHash: string;
+        orgMasterKeyVersion?: number;
+        requestId: string;
+        sealedOrgMaster?: string;
+        tokenHash: string;
+      },
       | { status: "pending" }
       | { expiresAt: number; status: "approved" }
       | { status: "gone" }

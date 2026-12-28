@@ -353,8 +353,12 @@ test("Jive verifies the repository at the recorded production deployment without
     }
     if (url.href !== `${verifiedServer.url}/api/action`) throw new Error("Unexpected test request");
     expect(request.redirect).toBe("error");
-    expect(Option.fromNullOr(request.headers.get("authorization"))).toEqual(Option.some("Bearer fake-owner-token"));
-    expect(await request.json()).toEqual({ path: "connectors:verifyRepositoryChoice", args: choice, format: "json" });
+    expect(Option.fromNullOr(request.headers.get("authorization"))).toEqual(Option.none());
+    expect(await request.json()).toEqual({
+      path: "connectors:verifyRepositoryChoice",
+      args: { ...choice, sessionToken: "fake-owner-token" },
+      format: "json",
+    });
     checkedChoices++;
     return Response.json({ status: "success", value: { status: "verified", repository: verifiedRepository } });
   });

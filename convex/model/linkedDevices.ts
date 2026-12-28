@@ -1,11 +1,12 @@
 import { Array as Arr, Option, Struct } from "effect";
-import type { WithoutSystemFields } from "convex/server";
+import type { Scheduler, WithoutSystemFields } from "convex/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
 import { trimEveryOutcome } from "./deviceEvents";
 import { documentOf } from "./documents";
 import { optionalField } from "./optionalField";
 import { SESSION_MS, isRevoked } from "./sessions";
+import { enqueueAccountSessionRevoke } from "./sessionSync";
 
 /**
  * The devices signed in to an account: one row per device, however many sessions it opens. A device is recognised again
@@ -117,18 +118,25 @@ export async function lastUseOf(db: DatabaseReader, device: Device): Promise<Opt
  * Ends every live session of the device and clears its session admin role, and returns how many sessions that ended. The
  * sessions are revoked one by one, so no call made with any of them after this transaction finds one.
  */
-export async function signOutDevice(db: DatabaseWriter, deviceId: Id<"linkedDevices">): Promise<number> {
+export async function signOutDevice(db: DatabaseWriter, deviceId: Id<"linkedDevices">, scheduler?: Scheduler): Promise<number> {
   const now = Date.now();
   const live = await liveSessionsOf(db, deviceId);
-  for (const session of live) await db.patch(session._id, { revokedAt: now });
+  for (const session of live) {
+    await db.patch(session._id, { revokedAt: now });
+    await enqueueAccountSessionRevoke({ db, ...(scheduler !== undefined ? { scheduler } : {}) }, { accountId: session.accountId, sessionId: session._id, revokedAt: now });
+  }
   await turnOffApproval(db, deviceId);
   await db.patch(deviceId, { signedOutAt: now, sessionAdmin: false });
   return live.length;
 }
 
 /** Delete the device's own records and clear its references in history owned by other devices. */
-export async function forgetDevice(db: DatabaseWriter, device: Device): Promise<void> {
+export async function forgetDevice(db: DatabaseWriter, device: Device, scheduler?: Scheduler): Promise<void> {
   const deviceId = device._id;
+  const now = Date.now();
+  for (const session of await liveSessionsOf(db, deviceId)) {
+    await enqueueAccountSessionRevoke({ db, ...(scheduler !== undefined ? { scheduler } : {}) }, { accountId: session.accountId, sessionId: session._id, revokedAt: now });
+  }
   await turnOffApproval(db, deviceId);
   const approvedForAnother = (request: Doc<"signInRequests">) =>
     Option.exists(Option.fromUndefinedOr(request.approvedAccountId), (accountId) => accountId !== device.accountId);
@@ -240,15 +248,22 @@ export const signedOutSince = (device: Device, at: number): boolean =>
  * sessions move under another's name. A session opened before the device was last signed out ends as it moves: that
  * sign-out would have ended it, had it been known to be the device's.
  */
-export async function joinDevices(db: DatabaseWriter, input: { readonly from: Device; readonly into: Device }): Promise<void> {
-  const { from, into } = input;
+export async function joinDevices(
+  db: DatabaseWriter,
+  input: { readonly from: Device; readonly into: Device; readonly scheduler?: Scheduler },
+): Promise<void> {
+  const { from, into, scheduler } = input;
   if (from._id === into._id || from.accountId !== into.accountId || isRecognisable(from)) return;
   for (const session of await db
     .query("sessions")
     .withIndex("by_device_and_expiry", (q) => q.eq("deviceId", from._id))
     .collect()) {
     const ended = !isRevoked(session) && signedOutSince(into, session.createdAt);
-    await db.patch(session._id, { deviceId: into._id, ...(ended ? { revokedAt: Date.now() } : {}) });
+    const revokedAt = Date.now();
+    await db.patch(session._id, { deviceId: into._id, ...(ended ? { revokedAt } : {}) });
+    if (ended) {
+      await enqueueAccountSessionRevoke({ db, ...(scheduler !== undefined ? { scheduler } : {}) }, { accountId: session.accountId, sessionId: session._id, revokedAt });
+    }
   }
   for (const event of await db
     .query("deviceEvents")

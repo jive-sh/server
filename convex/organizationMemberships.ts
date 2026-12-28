@@ -5,6 +5,7 @@ import { internalMutation, mutation, query, type DatabaseReader, type DatabaseWr
 import { memberOf, type Membership } from "./model/memberOrganization";
 import { membershipIn } from "./model/organizationMembership";
 import { extendedSession, liveSession } from "./model/sessions";
+import { enqueueMemberAdded, enqueueMemberRemoved } from "./model/sessionSync";
 import { accountShowing, usernameOf } from "./model/usernames";
 
 /**
@@ -83,6 +84,7 @@ export const add = mutation({
     const account = Option.getOrThrowWith(await accountShowing(ctx.db, username), () => new ConvexError(`No account has the username ${username}.`));
     if (Option.isSome(await membershipIn(ctx.db, organization._id, account._id))) throw new ConvexError(`${username} is already a user of this organization.`);
     await ctx.db.insert("organizationMemberships", { organizationId: organization._id, accountId: account._id, role });
+    await enqueueMemberAdded(ctx, { organizationId: organization._id, accountId: account._id });
     return { accountId: account._id, username };
   },
 });
@@ -108,6 +110,7 @@ export const remove = mutation({
     const membership = await userNamed(ctx.db, { organization, typed: username });
     await keepsAnOwner(ctx.db, membership);
     await ctx.db.delete(membership._id);
+    await enqueueMemberRemoved(ctx, { organizationId: organization._id, accountId: membership.accountId, revokedAt: Date.now() });
   },
 });
 
@@ -121,9 +124,14 @@ export const set = internalMutation({
     const maybeRole = Option.fromNullOr(asked.role);
     const maybeExisting = await membershipIn(ctx.db, organizationId, accountId);
     if (Option.isNone(maybeRole)) {
-      if (Option.isSome(maybeExisting)) await ctx.db.delete(maybeExisting.value._id);
-    } else if (Option.isNone(maybeExisting)) await ctx.db.insert("organizationMemberships", { organizationId, accountId, role: maybeRole.value });
-    else await ctx.db.patch(maybeExisting.value._id, { role: maybeRole.value });
+      if (Option.isSome(maybeExisting)) {
+        await ctx.db.delete(maybeExisting.value._id);
+        await enqueueMemberRemoved(ctx, { organizationId, accountId, revokedAt: Date.now() });
+      }
+    } else if (Option.isNone(maybeExisting)) {
+      await ctx.db.insert("organizationMemberships", { organizationId, accountId, role: maybeRole.value });
+      await enqueueMemberAdded(ctx, { organizationId, accountId });
+    } else await ctx.db.patch(maybeExisting.value._id, { role: maybeRole.value });
     await ctx.db.patch(organizationId, { membershipsInitialized: true });
   },
 });

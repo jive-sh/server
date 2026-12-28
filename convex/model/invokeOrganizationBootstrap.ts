@@ -22,6 +22,8 @@ interface BootstrapInvocation {
   readonly organizationName: string;
   readonly deploymentUrl: string;
   readonly deployKey: string;
+  readonly sessionSyncSecret?: string;
+  readonly creatorAccountId?: Id<"accounts">;
   readonly compute: BootstrapCompute;
 }
 
@@ -31,7 +33,7 @@ interface BootstrapInvocation {
  * The connector passes this environment in user-data, so this accepts only a short-lived managed deploy key.
  */
 export function invokeOrganizationBootstrap(ctx: Pick<ActionCtx, "runAction">, input: BootstrapInvocation) {
-  const { compute, organizationId, organizationName, deploymentUrl, deployKey } = input;
+  const { compute, organizationId, organizationName, deploymentUrl, deployKey, sessionSyncSecret, creatorAccountId } = input;
   return ctx.runAction(components.computeDigitalOcean.workers.create, {
     connection: compute.connection,
     caller: { organization: compute.organization, holder: compute.holder },
@@ -54,6 +56,8 @@ export function invokeOrganizationBootstrap(ctx: Pick<ActionCtx, "runAction">, i
         JIVE_BOOTSTRAP_ORGANIZATION_NAME: organizationName,
         JIVE_BOOTSTRAP_ABSTRACT_VERSION: compute.abstractVersion,
         JIVE_BOOTSTRAP_REQUIRE_EMPTY_DEPLOYMENT: "1",
+        ...(sessionSyncSecret !== undefined ? { JIVE_SESSION_SYNC_SECRET: sessionSyncSecret } : {}),
+        ...(creatorAccountId !== undefined ? { JIVE_BOOTSTRAP_CREATOR_ACCOUNT_ID: creatorAccountId } : {}),
         CONVEX_URL: deploymentUrl,
         CONVEX_DEPLOY_KEY: deployKey,
       },

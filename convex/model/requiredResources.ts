@@ -61,8 +61,8 @@ export async function verifyRequiredRepository(input: {
       method: "POST",
       redirect: "error",
       signal: AbortSignal.timeout(15_000),
-      headers: { authorization: `Bearer ${input.ownerToken}`, "content-type": "application/json" },
-      body: JSON.stringify({ path: "connectors:verifyRepositoryChoice", args: input.choice, format: "json" }),
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: "connectors:verifyRepositoryChoice", args: { ...input.choice, sessionToken: input.ownerToken }, format: "json" }),
     });
     if (!response.ok) return refused("The organization server could not verify the repository.");
     const { value: answer } = Schema.decodeUnknownSync(Verification)(await response.text());
