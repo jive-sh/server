@@ -977,6 +977,29 @@ export declare const api: {
             | { status: "ownersOnly" };
         }
     >;
+    bindRepository: FunctionReference<
+      "mutation",
+      "public",
+      {
+        organization: string;
+        repository: {
+          immutableId: string;
+          name: string;
+          owner: string;
+          ownerImmutableId: string;
+        };
+        sessionToken: string;
+      },
+      {
+        organization: string;
+        repository: {
+          immutableId: string;
+          name: string;
+          owner: string;
+          ownerImmutableId: string;
+        };
+      }
+    >;
     chooseRequiredResource: FunctionReference<
       "action",
       "public",
@@ -1074,6 +1097,12 @@ export declare const api: {
           | { hosting: "managed" }
           | { adminKey: string; hosting: "selfHosted"; url: string };
         name: string;
+        repository?: {
+          immutableId: string;
+          name: string;
+          owner: string;
+          ownerImmutableId: string;
+        };
         sessionToken: string;
       },
       {
@@ -1081,6 +1110,7 @@ export declare const api: {
           | { hosting: "managed"; url: string }
           | { hosting: "selfHosted"; url: string };
         name: string;
+        repository?: { name: string; owner: string };
       }
     >;
     list: FunctionReference<
@@ -2154,7 +2184,16 @@ export declare const internal: {
     managed: FunctionReference<
       "action",
       "internal",
-      { name: string; sessionToken: string },
+      {
+        name: string;
+        repository?: {
+          immutableId: string;
+          name: string;
+          owner: string;
+          ownerImmutableId: string;
+        };
+        sessionToken: string;
+      },
       | { hosting: "managed"; url: string }
       | { hosting: "selfHosted"; url: string }
     >;
@@ -2170,7 +2209,16 @@ export declare const internal: {
     reserve: FunctionReference<
       "mutation",
       "internal",
-      { name: string; sessionToken: string },
+      {
+        name: string;
+        repository?: {
+          immutableId: string;
+          name: string;
+          owner: string;
+          ownerImmutableId: string;
+        };
+        sessionToken: string;
+      },
       | {
           server:
             | { hosting: "managed"; url: string }
@@ -2321,6 +2369,12 @@ export declare const internal: {
             };
         createdByAccountId: Id<"accounts">;
         name: string;
+        repository?: {
+          immutableId: string;
+          name: string;
+          owner: string;
+          ownerImmutableId: string;
+        };
         sessionToken?: string;
       },
       Id<"organizations">

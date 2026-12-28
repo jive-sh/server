@@ -6,6 +6,8 @@ import { internalAction, internalMutation, type ActionCtx } from "./_generated/s
 import { organizationNamed } from "./model/organizationMembership";
 import { organizationsOwnedBy, signedInAccount } from "./model/organizationOwner";
 import { managedCreationOf, refusalOfManagedCreation, reservationOf } from "./model/billing";
+import { deployingRepository, deployingRepositoryConflict, repositoryMatchesDeploying, validateDeployingRepository } from "./model/codeRepositories";
+import { documentOf } from "./model/documents";
 import { notSignedIn } from "./model/sessions";
 import {
   jiveTeam,
@@ -53,12 +55,17 @@ export function awaitsTemplate(input: { readonly reservation: Doc<"organizationC
 
 /** Reserve the name for this account before any action can claim an external write. */
 export const reserve = internalMutation({
-  args: { sessionToken: v.string(), name: v.string() },
+  args: { sessionToken: v.string(), name: v.string(), repository: v.optional(deployingRepository) },
   returns: v.union(v.object({ status: v.literal("ready"), server: publicConvexServer }), pendingReservation),
-  handler: async (ctx, { sessionToken, name }) => {
+  handler: async (ctx, { sessionToken, name, ...asked }) => {
     const account = Option.getOrThrowWith(await signedInAccount(ctx.db, sessionToken), notSignedIn);
     const maybeRefusal = await refusalOfManagedCreation(ctx.db, { account, name });
     if (Option.isSome(maybeRefusal)) throw new ConvexError(maybeRefusal.value);
+    const maybeRepository = Option.fromUndefinedOr(asked.repository);
+    if (Option.isSome(maybeRepository)) {
+      const maybeInvalid = validateDeployingRepository(maybeRepository.value);
+      if (Option.isSome(maybeInvalid)) throw new ConvexError(maybeInvalid.value);
+    }
     const maybeReservation = await reservationOf(ctx.db, name);
     const maybeOrganization = await organizationNamed(ctx.db, name);
     if (Option.exists(maybeReservation, ({ accountId }) => accountId !== account._id)) throw new ConvexError("This account may not create this organization.");
@@ -71,12 +78,23 @@ export const reserve = internalMutation({
       if (Option.isNone(maybeReservation) || !isOwnCreation || Option.isNone(maybeServer))
         throw new ConvexError(`An organization named ${name} already exists.`);
       const [reservation, server] = [maybeReservation.value, maybeServer.value];
+      if (Option.isSome(maybeRepository)) {
+        const maybeBound = await documentOf(ctx.db, Option.fromUndefinedOr(server.codeRepositoryId));
+        if (!Option.exists(maybeBound, (row) => repositoryMatchesDeploying(row, maybeRepository.value))) {
+          throw new ConvexError(`An organization named ${name} already exists.`);
+        }
+        return { status: "ready" as const, server: publicConvexServerOf(server) };
+      }
       if (Option.isNone(Option.fromUndefinedOr(organization.templateBootstrap)) && awaitsTemplate({ reservation, server })) {
         await ctx.db.patch(organization._id, { templateBootstrap: { status: "queued", url: server.url } });
         await ctx.db.patch(reservation._id, { bootstrapQueued: true });
         await ctx.scheduler.runAfter(0, internal.organizationBootstraps.run, { organizationId: organization._id });
       }
       return { status: "ready" as const, server: publicConvexServerOf(server) };
+    }
+    if (Option.isSome(maybeRepository)) {
+      const maybeConflict = await deployingRepositoryConflict(ctx.db, { maybeOrganization: Option.none(), repository: maybeRepository.value });
+      if (Option.isSome(maybeConflict)) throw new ConvexError(maybeConflict.value);
     }
     const id = Option.isSome(maybeReservation)
       ? maybeReservation.value._id
@@ -172,10 +190,15 @@ async function deploymentFor(ctx: ActionCtx, api: ManagementApi, { sessionToken,
 
 /** Allocation and recovery share the same fence; an unknown outcome never results in a second create request. */
 export const managed = internalAction({
-  args: { sessionToken: v.string(), name: v.string() },
+  args: { sessionToken: v.string(), name: v.string(), repository: v.optional(deployingRepository) },
   returns: publicConvexServer,
-  handler: async (ctx, { sessionToken, name }) => {
-    const reserved = await ctx.runMutation(internal.organizationCreations.reserve, { sessionToken, name });
+  handler: async (ctx, { sessionToken, name, ...asked }) => {
+    const maybeRepository = Option.fromUndefinedOr(asked.repository);
+    const reserved = await ctx.runMutation(internal.organizationCreations.reserve, {
+      sessionToken,
+      name,
+      ...optionalField("repository", maybeRepository),
+    });
     if (reserved.status === "ready") return reserved.server;
     const api = jiveTeamApi();
     const team = jiveTeam();
@@ -184,7 +207,11 @@ export const managed = internalAction({
     const project = await projectFor(ctx, api, creation);
     const deployment = await deploymentFor(ctx, api, { ...creation, project });
     // Finalization authenticates again and uses the existing insert path, including its owner membership.
-    const final = await ctx.runMutation(internal.organizationCreations.reserve, { sessionToken, name });
+    const final = await ctx.runMutation(internal.organizationCreations.reserve, {
+      sessionToken,
+      name,
+      ...optionalField("repository", maybeRepository),
+    });
     if (final.status === "ready") return final.server;
     const server = { hosting: "managed" as const, url: deployment.deploymentUrl, team };
     const organizationId = await ctx.runMutation(internal.organizations.insert, {
@@ -192,7 +219,8 @@ export const managed = internalAction({
       convexServer: server,
       createdByAccountId: reserved.accountId,
       sessionToken,
-      bootstrapTemplate: true,
+      bootstrapTemplate: Option.isNone(maybeRepository),
+      ...optionalField("repository", maybeRepository),
     });
     await ctx.runAction(internal.billing.syncOrganizationLimits, { organizationId });
     return publicConvexServerOf(server);

@@ -200,7 +200,7 @@ its ID, when it was added, whether it opened or approved this session, and its n
 Use `keychain:renamePasskey` to name one.
 
 **Organizations.** An organization is a Convex server: the Convex app its organization package
-(`jive-abstract-organization`) deploys. `organizations:create({ sessionToken, name, convexServer })` creates one for a
+(`jive-abstract-organization`) deploys. `organizations:create({ sessionToken, name, convexServer, repository? })` creates one for a
 signed-in person, who chooses how its server is hosted (`convex/model/convexServers.ts`):
 
 - `{ hosting: "managed" }`: Jive creates the server in its own Convex team (Alex, 2026-11-29: "for now the managed orgs
@@ -215,8 +215,16 @@ created in, read with Convex's `GET /token_details`) or `{ hosting: "selfHosted"
 `accountKeys` (`convexServer.ts`), never on the record; a managed server has no stored key. The record also names the one
 code repository that deploys to it (`convex/model/deployTarget.ts`). A name already taken, a name that isn't
 3 to 64 lowercase letters, digits and inner hyphens, or a self-hosted address that isn't an http or https URL is
-refused before anything is created in Convex. A created organization is bound to no GitHub account, so no repository
-joins it yet.
+refused before anything is created in Convex.
+
+When `repository: { owner, name, immutableId, ownerImmutableId }` is passed to `organizations:create` (repo-creates-org),
+the server atomically creates the organization's `codeRepositories` row, binds `convexServer.codeRepositoryId` and
+`githubOwner`, and skips `organizationBootstraps` — the deploying repository's GitHub Actions OIDC token is accepted by
+`organizationBuildPlan:authenticatedUrl`, `pipelineSessions:signIn`, and `provision` (`convex-deployment`, with
+`mayManageEnvironment: true`) immediately. For an already-created unbound organization, an owner can call
+`organizations:bindRepository({ sessionToken, organization, repository })` to bind its deploying repository once (refusing
+non-owners, registered organizations, already-bound servers, conflicting rows/owners, and non-numeric or invalid GitHub
+identities). Without `repository`, a created organization starts unbound.
 
 `organizations:list` returns only the organizations the account is a member of, with their registered repositories and
 `convexServer` (`{ hosting, url }`) when present. `organizations:convexServerUrl({ name, sessionToken })` reads a member's
