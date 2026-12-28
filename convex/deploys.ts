@@ -9,18 +9,13 @@ import { optionalField } from "./model/optionalField";
 import { REGISTRATIONS } from "./model/registrations";
 
 /**
- * Run by the deploy after the push (`backend-convex.afterDeploy`), with the commit and the environment the hook
- * passes: gives every account without an SSH key one (`ssh:afterDeploy`) and every session, machine and phone from before linked devices a row (`linkedDevices:backfill`), then registers `REGISTRATIONS`, storing each
- * organization's npm connection from the deployment variable its registration names, and checking each registered
- * organization's existing Convex server without allocating a replacement, and binding
- * it to the repository its registration names, and recording the owner of each one that has none
- * (`organizations:recordRegisteredOwner`). Running it again creates nothing.
+ * Backfills linked devices and registers the organizations and repositories in `REGISTRATIONS`.
+ * Each registration can supply an npm connection and bind an existing Convex server to a repository.
+ * Repeating the registration never allocates a replacement server or changes an existing owner.
  */
 export const afterDeploy = internalAction({
   args: { sourceCommitSha: v.string(), environment: v.string() },
   returns: v.object({
-    accounts: v.number(),
-    created: v.number(),
     repositories: v.number(),
     npmConnections: v.number(),
     convexServers: v.number(),
@@ -29,9 +24,8 @@ export const afterDeploy = internalAction({
     phoneCheckIns: phoneCheckInsSummary,
     memberships: v.object({ organizations: v.number(), withoutOwner: v.number(), registeredWithOwner: v.number() }),
   }),
-  handler: async (ctx, args) => {
+  handler: async (ctx) => {
     await ctx.runMutation(internal.organizations.initializeMemberships, {});
-    const keys = await ctx.runAction(internal.ssh.afterDeploy, args);
     const devices = await ctx.runMutation(internal.linkedDevices.backfill, {});
     const phoneCheckIns = await ctx.runQuery(internal.linkedDevices.phoneCheckIns, {});
     let repositories = 0;
@@ -73,6 +67,6 @@ export const afterDeploy = internalAction({
       }
     }
     const memberships = await ctx.runQuery(internal.organizations.membershipCounts, {});
-    return { ...keys, repositories, npmConnections, convexServers, ownersRecorded, devices, phoneCheckIns, memberships };
+    return { repositories, npmConnections, convexServers, ownersRecorded, devices, phoneCheckIns, memberships };
   },
 });

@@ -13,7 +13,6 @@ import { extendedSession, isOnDevice, isRevoked, liveSession, notSignedIn, permi
 import { SIGN_IN_REQUEST_MS } from "./model/signInRequests";
 import { CLAIM_SECRET_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
 import { authenticationOptions, claimedCredentialId, registrationOptions, verifyAuthentication } from "./model/webAuthn";
-import { publicKeyOf } from "./ssh";
 
 /**
  * Changing which passkeys open the account. A session alone changes none of them: each change takes a fresh assertion
@@ -381,11 +380,10 @@ export const detachPasskey = internalMutation({
   },
 });
 
-/** The account's SSH public key and passkeys, the oldest first. A query, so asking does not extend the session. */
+/** The account's passkeys, oldest first. Reading the list does not extend the session. */
 export const list = query({
   args: { sessionToken: v.string() },
   returns: v.object({
-    sshPublicKey: v.string(),
     passkeys: v.array(
       v.object({
         passkeyId: v.string(),
@@ -401,13 +399,11 @@ export const list = query({
   }),
   handler: async (ctx, { sessionToken }) => {
     const session = Option.getOrThrowWith(await liveSession(ctx.db, sessionToken), notSignedIn);
-    const key = await publicKeyOf(ctx, session.accountId);
     const passkeys = await ctx.db
       .query("passkeys")
       .withIndex("by_account", (q) => q.eq("accountId", session.accountId))
       .collect();
     return {
-      sshPublicKey: key.publicKey,
       passkeys: passkeys
         .sort((a, b) => a.createdAt - b.createdAt)
         .map((passkey) => ({

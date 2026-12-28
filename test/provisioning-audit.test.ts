@@ -7,6 +7,7 @@ import { Array as Arr, Option } from "effect";
 
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
+  "../convex/afterDeploy.ts": () => import("../convex/afterDeploy"),
   "../convex/provisioningAudit.ts": () => import("../convex/provisioningAudit"),
 };
 
@@ -24,9 +25,9 @@ async function fixture(rows: ReadonlyArray<{ kind: string; implementation: strin
   return t;
 }
 
-test("the deploy audit reports zero stray rows when all provisioning settings are installed for their kinds", async () => {
+test("the deploy hook audits provisioning without accessing account keys", async () => {
   const t = await fixture(installed);
-  expect(await t.action(internal.provisioningAudit.afterDeploy, deploy)).toEqual({
+  expect(await t.action(internal.afterDeploy.run, deploy)).toEqual({
     checkedProvisioningRows: installed.length,
     invalidProvisioningRows: 0,
   });

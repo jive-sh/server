@@ -13,7 +13,6 @@ import { insertDevice } from "./model/linkedDevices";
 import { optionalField } from "./model/optionalField";
 import { accountOf, extendedSession, insertAccountSession, liveSession, permissionToAddPasskey } from "./model/sessions";
 import { approveSignInRequest } from "./model/signInRequests";
-import { ensureAccountKey } from "./ssh";
 import { UPDATE_FOR_SESSIONS } from "./model/sessionAdmins";
 import { challengePurpose } from "./schema";
 import { SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
@@ -86,14 +85,12 @@ export const register = action({
     const expectedOrigins = await run(allowedOrigins({ relyingParty: party, response }));
     const passkey = await run(verifyRegistration({ relyingParty: party, expectedOrigins, challenge, response }));
     const sessionToken = mintSecret(SESSION_TOKEN_PREFIX);
-    const { expiresAt, accountId } = await ctx.runMutation(internal.auth.createAccount, {
+    const { expiresAt } = await ctx.runMutation(internal.auth.createAccount, {
       ...registration,
       ...passkey,
       tokenHash: await sha256Hex(sessionToken),
       ...request,
     });
-    // Every account has its SSH key from sign-up; nobody creates one later (Alex, 2026-11-01).
-    await ensureAccountKey(ctx, { accountId });
     return { sessionToken, expiresAt, username: registration.username };
   },
 });

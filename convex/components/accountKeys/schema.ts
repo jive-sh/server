@@ -43,10 +43,7 @@ export default defineSchema({
     }),
     createdAt: v.number(),
   }),
-  /**
-   * One ed25519 SSH key per account. `sealedPrivateKey` is the PKCS#8, AES-256-GCM sealed under `CONNECTION_KEY`
-   * version `keyVersion`. `publicKey` is the OpenSSH line.
-   */
+  /** Preserve existing encrypted rows until retirement. No function reads or writes this table. */
   sshKeys: defineTable({
     accountId: v.string(),
     publicKey: v.string(),
