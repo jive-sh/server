@@ -240,12 +240,12 @@ async function sessionsEndingWith(
   const passkeys = await db
     .query("passkeys")
     .withIndex("by_account", (q) => q.eq("accountId", passkey.accountId))
-    .collect();
+    .take(256);
   const staying = new Set(passkeys.filter(({ _id }) => _id !== passkey._id).map(({ _id }) => _id));
   const unexpired = await db
     .query("sessions")
     .withIndex("by_account_and_expiry", (q) => q.eq("accountId", passkey.accountId).gt("expiresAt", Date.now()))
-    .collect();
+    .take(512);
   const isOfStaying = (session: Doc<"sessions">) => Option.exists(Option.fromUndefinedOr(session.passkeyId), (passkeyId) => staying.has(passkeyId));
   return unexpired.filter((session) => !isRevoked(session) && session._id !== caller._id && !isOfStaying(session));
 }
@@ -355,7 +355,7 @@ export const detachPasskey = internalMutation({
     const devices = await ctx.db
       .query("linkedDevices")
       .withIndex("by_account", (q) => q.eq("accountId", caller.accountId))
-      .collect();
+      .take(256);
     for (const device of devices) {
       if (!isSessionAdmin(device) || !(await isSignedOut(device._id))) continue;
       const maybeLast = Option.fromNullOr(
@@ -402,7 +402,7 @@ export const list = query({
     const passkeys = await ctx.db
       .query("passkeys")
       .withIndex("by_account", (q) => q.eq("accountId", session.accountId))
-      .collect();
+      .take(256);
     return {
       passkeys: passkeys
         .sort((a, b) => a.createdAt - b.createdAt)

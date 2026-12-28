@@ -40,7 +40,7 @@ export const list = query({
     const devices = await ctx.db
       .query("linkedDevices")
       .withIndex("by_account", (q) => q.eq("accountId", accountId))
-      .collect();
+      .take(256);
     const machines = Arr.getSomes(devices.map((device) => Option.map(Option.fromUndefinedOr(device.publicKey), (publicKey) => ({ device, publicKey }))));
     const shown = await Promise.all(
       machines.map(async ({ device, publicKey }) => ({

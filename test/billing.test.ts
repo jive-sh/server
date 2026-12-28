@@ -127,7 +127,7 @@ describe("the managed creation gate", () => {
           sessionToken: person.sessionToken,
         }),
       ).rejects.toThrow(message);
-      expect(await t.run((ctx) => ctx.db.query("organizationCreations").collect())).toEqual([]);
+      expect(await t.run((ctx) => ctx.db.query("organizationCreations").withIndex("by_creation_time").take(256))).toEqual([]);
     };
     await refusedEverywhere(MANAGED_REFUSALS.needsBilling);
     expect(await t.query(api.billing.mine, { sessionToken: person.sessionToken })).toEqual({

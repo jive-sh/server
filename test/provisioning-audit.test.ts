@@ -46,7 +46,7 @@ test("the deploy audit counts and names all stray rows across pages without chan
     unknownPackage,
   ];
   const t = await fixture(rows);
-  const stored = () => t.run(({ db }) => db.query("resourceImplementations").collect());
+  const stored = () => t.run(({ db }) => db.query("resourceImplementations").withIndex("by_creation_time").take(256));
   const before = await stored();
   await expect(t.action(internal.provisioningAudit.afterDeploy, deploy)).rejects.toThrow(
     [

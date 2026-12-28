@@ -35,10 +35,12 @@ export const packageKindNamed = (value: string): Option.Option<PackageKind> => A
 
 /** The indexed packages in name order, of one kind or of every kind. */
 export async function readPackageNames({ db, maybeKind }: { readonly db: DatabaseReader; readonly maybeKind: Option.Option<PackageKind> }) {
-  const names = db.query("publicPackageNames");
   const entries = Option.isNone(maybeKind)
-    ? await names.withIndex("by_name").collect()
-    : await names.withIndex("by_kind_and_name", (q) => q.eq("kind", maybeKind.value)).collect();
+    ? await db.query("publicPackageNames").withIndex("by_name").take(2048)
+    : await db
+        .query("publicPackageNames")
+        .withIndex("by_kind_and_name", (q) => q.eq("kind", maybeKind.value))
+        .take(2048);
   return entries.map(({ name, kind, firstSeenAt }) => ({
     name,
     kind,
@@ -132,9 +134,25 @@ export const removeNamesNoLongerListed = internalMutation({
   returns: v.array(v.string()),
   handler: async (ctx, { listed }) => {
     const stillListed = new Set(listed);
-    const gone = (await ctx.db.query("publicPackageNames").withIndex("by_name").collect()).filter(({ name }) => !stillListed.has(name));
-    for (const row of gone) await ctx.db.delete(row._id);
-    return gone.map(({ name }) => name);
+    const removed: Array<string> = [];
+    let maybeAfter = Option.none<string>();
+    for (;;) {
+      const page = await ctx.db
+        .query("publicPackageNames")
+        .withIndex("by_name", (q) => Option.match(maybeAfter, { onNone: () => q, onSome: (after) => q.gt("name", after) }))
+        .take(512);
+      if (page.length === 0) break;
+      for (const row of page) {
+        if (!stillListed.has(row.name)) {
+          await ctx.db.delete(row._id);
+          removed.push(row.name);
+        }
+      }
+      const maybeLast = Arr.last(page);
+      if (Option.isNone(maybeLast) || page.length < 512) break;
+      maybeAfter = Option.some(maybeLast.value.name);
+    }
+    return removed;
   },
 });
 

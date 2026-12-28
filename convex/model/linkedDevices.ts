@@ -88,7 +88,7 @@ export async function liveSessionsOf(db: DatabaseReader, deviceId: Id<"linkedDev
   const unexpired = await db
     .query("sessions")
     .withIndex("by_device_and_expiry", (q) => q.eq("deviceId", deviceId).gt("expiresAt", Date.now()))
-    .collect();
+    .take(256);
   return unexpired.filter((session) => !isRevoked(session));
 }
 
@@ -136,7 +136,7 @@ export async function forgetDevice(db: DatabaseWriter, device: Device): Promise<
   for (const request of await db
     .query("signInRequests")
     .withIndex("by_previous_device", (q) => q.eq("previousDeviceId", deviceId))
-    .collect()) {
+    .take(512)) {
     // A direct link may have been approved for another account. Keep that account's approval.
     if (approvedForAnother(request)) await db.replace(request._id, Struct.omit(request, ["previousDeviceId", "previousSignInAt"]));
     else requests.set(request._id, request);
@@ -145,75 +145,96 @@ export async function forgetDevice(db: DatabaseWriter, device: Device): Promise<
     for (const request of await db
       .query("signInRequests")
       .withIndex("by_asking_machine", (q) => q.eq("forAccountId", device.accountId).eq("machine.publicKey", publicKey))
-      .collect()) {
+      .take(512)) {
       if (!approvedForAnother(request)) requests.set(request._id, request);
     }
     for (const request of await db
       .query("signInRequests")
       .withIndex("by_approved_machine", (q) => q.eq("approvedAccountId", device.accountId).eq("machine.publicKey", publicKey))
-      .collect())
+      .take(512))
       requests.set(request._id, request);
-    for (const machine of await db
-      .query("machines")
-      .withIndex("by_account_and_public_key", (q) => q.eq("accountId", device.accountId).eq("publicKey", publicKey))
-      .collect())
-      await db.delete(machine._id);
-  }
-  for (const event of await db
-    .query("deviceEvents")
-    .withIndex("by_device", (q) => q.eq("deviceId", deviceId))
-    .collect()) {
-    for (const requestId of Option.toArray(Option.fromUndefinedOr(event.requestId))) {
-      const maybeRequest = Option.filter(Option.fromNullOr(await db.get(requestId)), (request) => {
-        const maybeAccountId = Option.orElse(Option.fromUndefinedOr(request.approvedAccountId), () => Option.fromUndefinedOr(request.forAccountId));
-        return Option.contains(maybeAccountId, device.accountId);
-      });
-      if (Option.isSome(maybeRequest)) requests.set(maybeRequest.value._id, maybeRequest.value);
+    for (;;) {
+      const machines = await db
+        .query("machines")
+        .withIndex("by_account_and_public_key", (q) => q.eq("accountId", device.accountId).eq("publicKey", publicKey))
+        .take(256);
+      if (machines.length === 0) break;
+      for (const machine of machines) await db.delete(machine._id);
     }
-    await db.delete(event._id);
   }
-  for (const challenge of await db
-    .query("webAuthnChallenges")
-    .withIndex("by_device", (q) => q.eq("deviceId", deviceId))
-    .collect()) {
-    await db.delete(challenge._id);
-  }
-  for (const session of await db
-    .query("sessions")
-    .withIndex("by_device_and_expiry", (q) => q.eq("deviceId", deviceId))
-    .collect()) {
-    for (const request of await db
-      .query("signInRequests")
-      .withIndex("by_opening_session", (q) => q.eq("openedBySessionId", session._id))
-      .collect()) {
-      requests.set(request._id, request);
-    }
-    for (const challenge of await db
-      .query("webAuthnChallenges")
-      .withIndex("by_session", (q) => q.eq("sessionId", session._id))
-      .collect()) {
-      await db.delete(challenge._id);
-    }
-    for (const event of await db
+  for (;;) {
+    const events = await db
       .query("deviceEvents")
-      .withIndex("by_session", (q) => q.eq("sessionId", session._id))
-      .collect()) {
+      .withIndex("by_device", (q) => q.eq("deviceId", deviceId))
+      .take(256);
+    if (events.length === 0) break;
+    for (const event of events) {
+      for (const requestId of Option.toArray(Option.fromUndefinedOr(event.requestId))) {
+        const maybeRequest = Option.filter(Option.fromNullOr(await db.get(requestId)), (request) => {
+          const maybeAccountId = Option.orElse(Option.fromUndefinedOr(request.approvedAccountId), () => Option.fromUndefinedOr(request.forAccountId));
+          return Option.contains(maybeAccountId, device.accountId);
+        });
+        if (Option.isSome(maybeRequest)) requests.set(maybeRequest.value._id, maybeRequest.value);
+      }
       await db.delete(event._id);
     }
-    for (const event of await db
-      .query("deviceEvents")
-      .withIndex("by_deciding_session", (q) => q.eq("decidedBySessionId", session._id))
-      .collect()) {
-      await db.replace(event._id, Struct.omit(event, ["decidedBySessionId"]));
+  }
+  for (;;) {
+    const challenges = await db
+      .query("webAuthnChallenges")
+      .withIndex("by_device", (q) => q.eq("deviceId", deviceId))
+      .take(256);
+    if (challenges.length === 0) break;
+    for (const challenge of challenges) await db.delete(challenge._id);
+  }
+  for (;;) {
+    const sessions = await db
+      .query("sessions")
+      .withIndex("by_device_and_expiry", (q) => q.eq("deviceId", deviceId))
+      .take(256);
+    if (sessions.length === 0) break;
+    for (const session of sessions) {
+      for (const request of await db
+        .query("signInRequests")
+        .withIndex("by_opening_session", (q) => q.eq("openedBySessionId", session._id))
+        .take(512)) {
+        requests.set(request._id, request);
+      }
+      for (;;) {
+        const challenges = await db
+          .query("webAuthnChallenges")
+          .withIndex("by_session", (q) => q.eq("sessionId", session._id))
+          .take(256);
+        if (challenges.length === 0) break;
+        for (const challenge of challenges) await db.delete(challenge._id);
+      }
+      for (;;) {
+        const events = await db
+          .query("deviceEvents")
+          .withIndex("by_session", (q) => q.eq("sessionId", session._id))
+          .take(256);
+        if (events.length === 0) break;
+        for (const event of events) await db.delete(event._id);
+      }
+      for (;;) {
+        const events = await db
+          .query("deviceEvents")
+          .withIndex("by_deciding_session", (q) => q.eq("decidedBySessionId", session._id))
+          .take(256);
+        if (events.length === 0) break;
+        for (const event of events) await db.replace(event._id, Struct.omit(event, ["decidedBySessionId"]));
+      }
+      await db.delete(session._id);
     }
-    await db.delete(session._id);
   }
   for (const request of requests.values()) {
-    for (const challenge of await db
-      .query("webAuthnChallenges")
-      .withIndex("by_request", (q) => q.eq("requestId", request._id))
-      .collect()) {
-      await db.delete(challenge._id);
+    for (;;) {
+      const challenges = await db
+        .query("webAuthnChallenges")
+        .withIndex("by_request", (q) => q.eq("requestId", request._id))
+        .take(256);
+      if (challenges.length === 0) break;
+      for (const challenge of challenges) await db.delete(challenge._id);
     }
     await db.delete(request._id);
   }
@@ -222,11 +243,13 @@ export async function forgetDevice(db: DatabaseWriter, device: Device): Promise<
 
 /** Deletes the device's approval registrations, so no request is pushed to it. */
 export async function turnOffApproval(db: DatabaseWriter, deviceId: Id<"linkedDevices">): Promise<void> {
-  for (const approval of await db
-    .query("approvalDevices")
-    .withIndex("by_device", (q) => q.eq("deviceId", deviceId))
-    .collect()) {
-    await db.delete(approval._id);
+  for (;;) {
+    const approvals = await db
+      .query("approvalDevices")
+      .withIndex("by_device", (q) => q.eq("deviceId", deviceId))
+      .take(256);
+    if (approvals.length === 0) break;
+    for (const approval of approvals) await db.delete(approval._id);
   }
 }
 
@@ -243,24 +266,32 @@ export const signedOutSince = (device: Device, at: number): boolean =>
 export async function joinDevices(db: DatabaseWriter, input: { readonly from: Device; readonly into: Device }): Promise<void> {
   const { from, into } = input;
   if (from._id === into._id || from.accountId !== into.accountId || isRecognisable(from)) return;
-  for (const session of await db
-    .query("sessions")
-    .withIndex("by_device_and_expiry", (q) => q.eq("deviceId", from._id))
-    .collect()) {
-    const ended = !isRevoked(session) && signedOutSince(into, session.createdAt);
-    await db.patch(session._id, { deviceId: into._id, ...(ended ? { revokedAt: Date.now() } : {}) });
+  for (;;) {
+    const sessions = await db
+      .query("sessions")
+      .withIndex("by_device_and_expiry", (q) => q.eq("deviceId", from._id))
+      .take(256);
+    if (sessions.length === 0) break;
+    for (const session of sessions) {
+      const ended = !isRevoked(session) && signedOutSince(into, session.createdAt);
+      await db.patch(session._id, { deviceId: into._id, ...(ended ? { revokedAt: Date.now() } : {}) });
+    }
   }
-  for (const event of await db
-    .query("deviceEvents")
-    .withIndex("by_device", (q) => q.eq("deviceId", from._id))
-    .collect()) {
-    await db.patch(event._id, { deviceId: into._id });
+  for (;;) {
+    const events = await db
+      .query("deviceEvents")
+      .withIndex("by_device", (q) => q.eq("deviceId", from._id))
+      .take(256);
+    if (events.length === 0) break;
+    for (const event of events) {
+      await db.patch(event._id, { deviceId: into._id });
+    }
   }
   await trimEveryOutcome(db, { accountId: into.accountId, deviceId: into._id });
   const approvals = await db
     .query("approvalDevices")
     .withIndex("by_device", (q) => q.eq("deviceId", from._id))
-    .collect();
+    .take(256);
   // An unidentified legacy admin's registration moves only when a phone check-in presents its token.
   const keepLegacyApproval = isSessionAdmin(from) && approvals.length > 0;
   if (!keepLegacyApproval) {

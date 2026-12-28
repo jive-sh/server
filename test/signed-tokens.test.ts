@@ -43,8 +43,8 @@ const fixtureModule = {
   storeKeys: mutation({
     args: { organizationId: v.string(), worker: v.object({ ...keyFields, organization: v.string() }), access: v.object(keyFields) },
     handler: async (ctx, { organizationId, worker, access }) => {
-      for (const { _id } of await ctx.db.query("workerSigningKeys").collect()) await ctx.db.delete(_id);
-      for (const { _id } of await ctx.db.query("accessTokenSigningKeys").collect()) await ctx.db.delete(_id);
+      for (const { _id } of await ctx.db.query("workerSigningKeys").withIndex("by_creation_time").take(256)) await ctx.db.delete(_id);
+      for (const { _id } of await ctx.db.query("accessTokenSigningKeys").withIndex("by_creation_time").take(256)) await ctx.db.delete(_id);
       await ctx.db.insert("workerSigningKeys", { ...worker, organizationId });
       await ctx.db.insert("accessTokenSigningKeys", { ...access, createdAt: 1 });
     },

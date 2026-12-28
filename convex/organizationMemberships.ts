@@ -33,7 +33,7 @@ const membershipsOf = (db: DatabaseReader, organizationId: Id<"organizations">) 
   db
     .query("organizationMemberships")
     .withIndex("by_organization_and_account", (q) => q.eq("organizationId", organizationId))
-    .collect();
+    .take(512);
 
 /** The membership of the user named, in the caller's organization. Owner rows are read here, so two owners can't both leave. */
 async function userNamed(

@@ -95,7 +95,7 @@ test(
       convex([
         "run",
         "--inline-query",
-        'return {sessions: await ctx.db.query("pipelineSessions").collect(), repositories: await ctx.db.query("codeRepositories").collect(), organizations: await ctx.db.query("organizations").collect()};',
+        'return {sessions: await ctx.db.query("pipelineSessions").withIndex("by_creation_time").take(256), repositories: await ctx.db.query("codeRepositories").withIndex("by_creation_time").take(256), organizations: await ctx.db.query("organizations").withIndex("by_creation_time").take(256)};',
       ]);
     const before = await state();
     expect(await maybe(new ConvexHttpClient(backend.url).query(authenticatedUrl, { name: acme.name }))).toEqual(Option.none());

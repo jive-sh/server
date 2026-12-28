@@ -37,7 +37,7 @@ export async function githubUsesOfAccount(db: DatabaseReader, accountId: Id<"acc
       const repositories = await db
         .query("codeRepositories")
         .withIndex("by_organization", (q) => q.eq("organizationId", _id))
-        .collect();
+        .take(512);
       return [_id, repositories.map(({ owner }) => owner)] as const;
     }),
   );

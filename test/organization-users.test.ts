@@ -60,7 +60,7 @@ async function fixture() {
     remove: (who: string, name = "acme") => t.mutation(api.organizationMemberships.remove, { sessionToken: token(username), name, username: who }),
     organizations: async () => (await t.query(api.organizations.list, { sessionToken: token(username) })).map(({ name }) => name),
   });
-  const rows = () => t.run(async (ctx) => (await ctx.db.query("organizationMemberships").collect()).length);
+  const rows = () => t.run(async (ctx) => (await ctx.db.query("organizationMemberships").withIndex("by_creation_time").take(256)).length);
   return { t, as, accountIdOf, rows, token };
 }
 
@@ -98,7 +98,7 @@ describe("who reads the list", () => {
   test("a dead, unknown or expired session is refused by every call, before anything is read", async () => {
     const { t, as, rows } = await fixture();
     await t.run(async (ctx) => {
-      for (const session of await ctx.db.query("sessions").collect()) await ctx.db.patch(session._id, { expiresAt: 0 });
+      for (const session of await ctx.db.query("sessions").withIndex("by_creation_time").take(256)) await ctx.db.patch(session._id, { expiresAt: 0 });
     });
     const before = await rows();
     const signedOut = "The session token opens no live session. Sign in again.";

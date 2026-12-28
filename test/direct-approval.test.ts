@@ -40,7 +40,8 @@ async function setUp() {
         signInRequestId: requestId,
         approvalLinkSecret: LINK,
       });
-    const stored = async () => (await t.run(({ db }) => db.query("signInRequests").collect())).filter(({ _id }) => _id === requestId);
+    const stored = async () =>
+      (await t.run(({ db }) => db.query("signInRequests").withIndex("by_creation_time").take(256))).filter(({ _id }) => _id === requestId);
     return { approve, stored };
   };
   return { t, now, requestLike, ...ids };
@@ -89,7 +90,7 @@ test("an approval from a place that couldn't be found clears the computer's old 
   );
   const { approve } = await requestLike({ machine: { publicKey: "machine", osName: "Mac", keyStorage: "file" } });
   await approve();
-  const computers = (await t.run(({ db }) => db.query("linkedDevices").collect())).filter(({ kind }) => kind === "computer");
+  const computers = (await t.run(({ db }) => db.query("linkedDevices").withIndex("by_creation_time").take(256))).filter(({ kind }) => kind === "computer");
   expect(computers).toEqual([expect.objectContaining({ osName: "Mac", trusted: true })]);
   expect(computers.filter((row) => "lastLocation" in row || "lastIpAddress" in row)).toEqual([]);
 });

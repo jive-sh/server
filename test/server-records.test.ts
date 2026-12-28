@@ -96,7 +96,7 @@ test("a removed post keeps neither its author, its words nor its package", async
     db.insert("feedbackPosts", { authorId, section: "workflows", title: "Title", body: "Body", packageName: "sample", createdAt: 1, visible: true, score: 3 }),
   );
   await t.mutation(api.feedback.deletePost, { sessionToken: "author", postId });
-  expect(await t.run(({ db }) => db.query("feedbackPosts").collect())).toEqual([
+  expect(await t.run(({ db }) => db.query("feedbackPosts").withIndex("by_creation_time").take(256))).toEqual([
     { _id: postId, _creationTime: expect.any(Number), section: "workflows", title: "", body: "", createdAt: 1, visible: false, score: 3 },
   ]);
 });

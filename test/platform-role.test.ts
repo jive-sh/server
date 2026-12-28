@@ -90,7 +90,7 @@ test("any signed-in account creates a self-hosted organization it owns; only an 
       sessionToken: Option.getOrThrow(Option.fromNullishOr(other)).sessionToken,
     }),
   ).rejects.toThrow(MANAGED_NEEDS_BILLING);
-  expect(await t.run((ctx) => ctx.db.query("organizationCreations").collect())).toEqual([]);
+  expect(await t.run((ctx) => ctx.db.query("organizationCreations").withIndex("by_creation_time").take(256))).toEqual([]);
   expect(await mayCreateManaged(t, Option.getOrThrow(Option.fromNullishOr(other)))).toBe(false);
 
   expect(await mayCreateManaged(t, Option.getOrThrow(Option.fromNullishOr(admin)))).toBe(true);
@@ -121,7 +121,7 @@ test("a self-hosted organization is created for no one without a live session, n
       sessionToken: Option.getOrThrow(Option.fromNullishOr(first)).sessionToken,
     }),
   ).rejects.toThrow();
-  expect(await t.run((ctx) => ctx.db.query("organizations").collect())).toEqual([]);
+  expect(await t.run((ctx) => ctx.db.query("organizations").withIndex("by_creation_time").take(256))).toEqual([]);
 });
 
 test("changing the chosen username grants no managed creation, and an account given the admin's sign-up name gets nothing from it", async () => {

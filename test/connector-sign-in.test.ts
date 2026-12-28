@@ -72,7 +72,7 @@ test("only an active owner session can complete the OAuth state, and the verifie
     t.mutation(internal.connectorSignIns.claimOAuth, { stateHash }),
   ]);
   expect([one, two].filter((request) => Option.isSome(Option.fromNullishOr(request)))).toHaveLength(1);
-  const row = await present(t.run(({ db }) => db.query("connectorOAuthRequests").unique()));
+  const row = await present(t.run(({ db }) => db.query("connectorOAuthRequests").withIndex("by_creation_time").unique()));
   expect(row.state).toEqual({ status: "exchanging" });
 });
 

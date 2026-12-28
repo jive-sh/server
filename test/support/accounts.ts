@@ -99,7 +99,7 @@ export async function sessionOfAccountNamed(username: string, role: { readonly p
       await convex([
         "run",
         "--inline-query",
-        `return (await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", "${username}")).collect()).map(({ _id }) => _id)`,
+        `return (await ctx.db.query("accounts").withIndex("by_username", (q) => q.eq("username", "${username}")).take(256)).map(({ _id }) => _id)`,
       ]),
     );
   try {

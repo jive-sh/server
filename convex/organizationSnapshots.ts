@@ -26,7 +26,11 @@ export const targets = internalMutation({
   returns: v.array(v.object({ organizationId: v.id("organizations"), target: snapshotTarget })),
   handler: async (ctx, { kind, team }) => {
     const month = utcMonth(Date.now());
-    const eligible = (await ctx.db.query("organizations").collect()).flatMap((organization) => {
+    const organizations = await ctx.db
+      .query("organizations")
+      .withIndex("by_hosting_and_team", (q) => q.eq("convexServer.hosting", "managed").eq("convexServer.team", team))
+      .take(1024);
+    const eligible = organizations.flatMap((organization) => {
       const maybeServer = Option.filter(managedServerOf(Option.fromUndefinedOr(organization.convexServer)), (server) => server.team === team);
       return Option.toArray(Option.map(maybeServer, ({ url }) => ({ organizationId: organization._id, target: { url, team } })));
     });

@@ -48,7 +48,7 @@ export async function readConnectors(ctx: QueryCtx, organization: Doc<"organizat
   const repositories = await ctx.db
     .query("codeRepositories")
     .withIndex("by_organization", (q) => q.eq("organizationId", organization._id))
-    .collect();
+    .take(512);
   const named = new Map<string, Infer<typeof codeRepository>>(repositories.map(({ _id, owner, name }) => [_id, { owner, name }]));
   const { hasToken } = await ctx.runQuery(components.accountKeys.npmConnection.status, { organizationId: organization._id });
   const packages = await ctx.runQuery(components.packageRegistryNpm.resource.packagesOfCodeRepositories, { codeRepositoryIds: [...named.keys()] });
@@ -116,7 +116,7 @@ async function recordedResources(ctx: QueryCtx, organization: Doc<"organizations
   const repositories = await ctx.db
     .query("codeRepositories")
     .withIndex("by_organization", (q) => q.eq("organizationId", organization._id))
-    .collect();
+    .take(512);
   if (system === "github") {
     return repositories
       .map(({ _id, owner, name }) => ({

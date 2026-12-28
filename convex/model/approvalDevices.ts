@@ -88,7 +88,7 @@ export async function approvalRegistrations(db: DatabaseReader, accountId: Id<"a
   const registrations = await db
     .query("approvalDevices")
     .withIndex("by_account", (q) => q.eq("accountId", accountId))
-    .collect();
+    .take(128);
   const selected: Doc<"approvalDevices">[] = [];
   for (const registration of registrations) {
     const maybeDevice = await documentOf(db, Option.fromUndefinedOr(registration.deviceId));

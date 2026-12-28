@@ -50,7 +50,7 @@ test("a session on another account's admin device, and one on no device, may not
   for (const sessionToken of [await signIn(owner, { deviceId: othersAdmin }), await signIn(owner, {})]) {
     expect(await refusal(t.mutation(api.linkedDevices.signOut, { sessionToken, deviceId: plain }))).toBe(SESSION_ADMIN_REQUIRED);
   }
-  const devices = await t.run(({ db }) => db.query("linkedDevices").collect());
+  const devices = await t.run(({ db }) => db.query("linkedDevices").withIndex("by_creation_time").take(256));
   expect(devices.filter((device) => "signedOutAt" in device)).toEqual([]);
 });
 
@@ -63,7 +63,7 @@ test("a pipeline signs in only with GitHub's token, and only a deploy job's", as
   expect(await t.withIdentity({ issuer: "https://token.actions.githubusercontent.com" }).action(api.pipelineSessions.signIn, {})).toMatchObject({
     status: "refused",
   });
-  expect(await t.run(({ db }) => db.query("pipelineSessions").collect())).toEqual([]);
+  expect(await t.run(({ db }) => db.query("pipelineSessions").withIndex("by_creation_time").take(256))).toEqual([]);
 });
 
 test("signing a device out deletes its approval registration, so its push token is free again", async () => {
@@ -72,7 +72,7 @@ test("signing a device out deletes its approval registration, so its push token 
     db.insert("approvalDevices", { accountId: owner, deviceId: admin, expoPushToken: "ExponentPushToken[one]", label: "Phone", createdAt: now }),
   );
   await t.mutation(api.linkedDevices.signOut, { sessionToken: await signIn(owner, { deviceId: admin }), deviceId: admin });
-  expect(await t.run(({ db }) => db.query("approvalDevices").collect())).toEqual([]);
+  expect(await t.run(({ db }) => db.query("approvalDevices").withIndex("by_creation_time").take(256))).toEqual([]);
 });
 
 test("a member who owns no organization is no owner, whatever organization they belong to", async () => {
@@ -99,7 +99,7 @@ test("an organization whose recorded owner's account was deleted gets no members
     await db.delete(other);
   });
   await t.mutation(internal.organizations.initializeMemberships, {});
-  expect(await t.run(({ db }) => db.query("organizationMemberships").collect())).toEqual([]);
+  expect(await t.run(({ db }) => db.query("organizationMemberships").withIndex("by_creation_time").take(256))).toEqual([]);
 });
 
 test("a repository chosen as required manages no environment for an organization bound to another GitHub account", async () => {

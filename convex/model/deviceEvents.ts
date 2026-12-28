@@ -72,7 +72,7 @@ export async function entryOfRequest(
   const events = await db
     .query("deviceEvents")
     .withIndex("by_request", (q) => q.eq("requestId", input.requestId))
-    .collect();
+    .take(64);
   return Arr.findFirst(events, (event) => event.accountId === input.accountId);
 }
 
@@ -81,7 +81,7 @@ export async function expireRequestEvents(db: DatabaseWriter, requestId: Id<"sig
   for (const event of await db
     .query("deviceEvents")
     .withIndex("by_request", (q) => q.eq("requestId", requestId))
-    .collect()) {
+    .take(64)) {
     if (event.outcome === "pending") await changeEvent(db, { ...event, outcome: "expired" });
   }
 }

@@ -119,7 +119,7 @@ test("no organization takes this server's own project, a registered name or a na
   expect(
     await refusal(t.mutation(internal.organizations.insert, { name: "acme", convexServer: managed(), createdByAccountId: admin, sessionToken: "admin" })),
   ).toBe("An organization named acme already exists.");
-  expect((await t.run(({ db }) => db.query("organizations").collect())).map(({ name }) => name)).toEqual(["acme"]);
+  expect((await t.run(({ db }) => db.query("organizations").withIndex("by_creation_time").take(256))).map(({ name }) => name)).toEqual(["acme"]);
 });
 
 test("only an owner removes an organization, and a registered one asks for no resources", async () => {
@@ -155,7 +155,8 @@ test("a reading is saved only for the server it was read from, for this month, a
     t.mutation(internal.organizationSnapshots.publish, {
       reading: { kind: "billing", organizationId, target, month: readMonth, sampledAt, value: { status: "unavailable" } },
     });
-  const saved = async () => (await t.run(({ db }) => db.query("organizationSnapshots").collect())).map((row) => Option.fromUndefinedOr(row.billing));
+  const saved = async () =>
+    (await t.run(({ db }) => db.query("organizationSnapshots").withIndex("by_creation_time").take(256))).map((row) => Option.fromUndefinedOr(row.billing));
   const target = { url: URL_OF_SERVER, team: 7 };
   for (const another of [
     { ...target, team: 8 },
@@ -203,7 +204,7 @@ test("a template goes only to the managed server it was queued for, unchanged an
       ]);
     });
     await t.action(internal.organizationBootstraps.run, { organizationId });
-    const outcomes = (await t.run(({ db }) => db.query("organizations").collect()))
+    const outcomes = (await t.run(({ db }) => db.query("organizations").withIndex("by_creation_time").take(256)))
       .filter(({ _id }) => _id === organizationId)
       .flatMap((row) => Option.toArray(Option.fromUndefinedOr(row.templateBootstrap)));
     return { outcomes, reached: asked.includes(new URL(input.url).origin) };

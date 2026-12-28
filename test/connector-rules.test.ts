@@ -105,7 +105,8 @@ test("a callback this server didn't ask for leaves the waiting request as it was
   };
   await waitingFor(state);
   await waitingFor("short");
-  const states = async () => new Set((await t.run(({ db }) => db.query("connectorOAuthRequests").collect())).map((row) => row.state.status));
+  const states = async () =>
+    new Set((await t.run(({ db }) => db.query("connectorOAuthRequests").withIndex("by_creation_time").take(256))).map((row) => row.state.status));
   for (const search of [
     "state=short&error=denied",
     `state=${state}&state=other&error=denied`,

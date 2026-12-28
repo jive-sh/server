@@ -52,7 +52,7 @@ test("seeding a passkey creates the account once and schedules no key generation
   const first = await t.mutation(internal.seed.accountWithPasskey, seed);
   expect(first.created).toBe(true);
   expect(await t.mutation(internal.seed.accountWithPasskey, seed)).toEqual({ username: first.username, created: false });
-  expect(await t.run(({ db }) => db.system.query("_scheduled_functions").collect())).toEqual([]);
+  expect(await t.run(({ db }) => db.system.query("_scheduled_functions").withIndex("by_creation_time").take(256))).toEqual([]);
 });
 
 test("a passkey that didn't verify the person makes no account and opens no session", async () => {
@@ -62,7 +62,7 @@ test("a passkey that didn't verify the person makes no account and opens no sess
   expect(await refusal(t.action(api.auth.register, { challenge: challengeIn(options), response: await unverified.register(options) }))).toContain(
     "could not be verified",
   );
-  expect(await t.run(({ db }) => db.query("accounts").collect())).toEqual([]);
+  expect(await t.run(({ db }) => db.query("accounts").withIndex("by_creation_time").take(256))).toEqual([]);
 
   await t.run(async ({ db }) => {
     const accountId = await db.insert("accounts", { username: "owner", webAuthnUserId: "owner", createdAt: 1 });
@@ -72,7 +72,7 @@ test("a passkey that didn't verify the person makes no account and opens no sess
   expect(await refusal(t.action(api.auth.signIn, { challenge: challengeIn(signIn.options), response: await unverified.signIn(signIn.options) }))).toContain(
     "could not be verified",
   );
-  expect(await t.run(({ db }) => db.query("sessions").collect())).toEqual([]);
+  expect(await t.run(({ db }) => db.query("sessions").withIndex("by_creation_time").take(256))).toEqual([]);
 });
 
 test("a sealed value opens only whole, without a part added to it", async () => {

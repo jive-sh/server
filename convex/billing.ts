@@ -176,7 +176,7 @@ export const setManagedOrganizationsNeedBilling = internalMutation({
   args: { required: v.boolean() },
   returns: v.null(),
   handler: async (ctx, { required }) => {
-    const maybeSettings = Option.fromNullOr(await ctx.db.query("platformSettings").first());
+    const maybeSettings = Option.fromNullOr(await ctx.db.query("platformSettings").withIndex("by_creation_time").first());
     if (Option.isNone(maybeSettings)) await ctx.db.insert("platformSettings", { managedOrganizationsNeedBilling: required });
     else await ctx.db.patch(maybeSettings.value._id, { managedOrganizationsNeedBilling: required });
   },

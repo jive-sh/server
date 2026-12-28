@@ -33,7 +33,7 @@ export async function organizationsForMember(db: DatabaseReader, accountId: Id<"
   const memberships = await db
     .query("organizationMemberships")
     .withIndex("by_account", (q) => q.eq("accountId", accountId))
-    .collect();
+    .take(256);
   const organizations = await Promise.all(
     memberships.filter(({ role }) => !ownerOnly || role === "owner").map(async ({ organizationId }) => Option.fromNullOr(await db.get(organizationId))),
   );

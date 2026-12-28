@@ -190,7 +190,9 @@ test("removing a passkey is never answered by that passkey, and ends each sessio
   expect(await t.mutation(internal.keychain.detachPasskey, { sessionToken: caller.sessionToken, passkeyId: ids.second, authorizedBy: ids.mine })).toEqual({
     sessionsEnded: 1,
   });
-  const ended = (await t.run(({ db }) => db.query("sessions").collect())).filter((row) => "revokedAt" in row).map(({ _id }) => _id);
+  const ended = (await t.run(({ db }) => db.query("sessions").withIndex("by_creation_time").take(256)))
+    .filter((row) => "revokedAt" in row)
+    .map(({ _id }) => _id);
   expect(ended).toEqual([older.sessionId]);
   expect(ended).not.toContain(kept.sessionId);
 });

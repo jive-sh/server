@@ -100,7 +100,7 @@ test("a reading is saved only for the server and the team it was made of", async
     t.mutation(internal.organizationSnapshots.publish, {
       reading: { kind: "workflows", organizationId, target, sampledAt: 1, value: { status: "read", workflows: [] } },
     });
-  const saved = () => t.run(({ db }) => db.query("organizationSnapshots").collect());
+  const saved = () => t.run(({ db }) => db.query("organizationSnapshots").withIndex("by_creation_time").take(256));
   await publish({ url, team: 8 });
   await publish({ url: "https://other.convex.cloud", team: 7 });
   expect(await saved()).toEqual([]);

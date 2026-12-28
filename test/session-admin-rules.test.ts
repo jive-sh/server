@@ -81,7 +81,7 @@ test("a phone that takes over its earlier registration is a session admin only i
       db
         .query("approvalDevices")
         .withIndex("by_expo_push_token", (q) => q.eq("expoPushToken", expoPushToken))
-        .collect(),
+        .take(64),
     );
     expect(rows.map((row) => Option.fromUndefinedOr(row.deviceId))).toEqual([Option.some(phone)]);
     return Option.contains(Option.fromUndefinedOr((await present(t.run(({ db }) => db.get(phone)))).sessionAdmin), true);
@@ -101,5 +101,5 @@ test("the daily cleaning forgets only a device nothing can recognise and nobody 
   ];
   await deviceWith({ kind: "browser" });
   await t.mutation(internal.linkedDevices.prune, { page: encodePage({ before: LATER, cursor: Option.none() }) });
-  expect((await t.run(({ db }) => db.query("linkedDevices").collect())).map(({ _id }) => _id)).toEqual(kept);
+  expect((await t.run(({ db }) => db.query("linkedDevices").withIndex("by_creation_time").take(256))).map(({ _id }) => _id)).toEqual(kept);
 });

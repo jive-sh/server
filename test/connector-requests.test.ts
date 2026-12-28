@@ -107,7 +107,7 @@ test("a stored sign-in is read only by who started it, and says when it ended", 
     expect(await t.query(internal.connectorSignIns.readOAuth, { ...asked, ...another })).toEqual(unavailable);
   }
   await t.run(async ({ db }) => {
-    for (const { _id } of await db.query("connectorOAuthRequests").collect()) await db.patch(_id, { expiresAt: 1 });
+    for (const { _id } of await db.query("connectorOAuthRequests").withIndex("by_creation_time").take(256)) await db.patch(_id, { expiresAt: 1 });
   });
   expect(await t.query(internal.connectorSignIns.readOAuth, asked)).toEqual(expired);
 });
@@ -121,7 +121,9 @@ test("a provider's callback finishes only a request that waits and was claimed, 
     return t.run(({ db }) => db.insert("connectorOAuthRequests", { ...row, state: { status: "waiting", verifier }, ...fields }));
   };
   const stateOf = async (requestId: string) =>
-    (await t.run(({ db }) => db.query("connectorOAuthRequests").collect())).filter((row) => row.requestId === requestId).map(({ state }) => state);
+    (await t.run(({ db }) => db.query("connectorOAuthRequests").withIndex("by_creation_time").take(256)))
+      .filter((row) => row.requestId === requestId)
+      .map(({ state }) => state);
   const ended = await add("ended", { expiresAt: 1 });
   expect(Option.fromNullishOr(await t.mutation(internal.connectorSignIns.claimOAuth, { stateHash: "state of ended" }))).toEqual(Option.none());
   const outcome = { status: "completed" as const, connectionId: "connection" };

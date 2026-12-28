@@ -38,7 +38,7 @@ async function setUp(keyAfterSigning: "same" | "replaced" | "sealed again") {
       const active = queryGeneric({
         args: {},
         handler: async (ctx) => {
-          const maybeKey = Arr.head(await ctx.db.query("accessTokenSigningKeys").collect());
+          const maybeKey = Arr.head(await ctx.db.query("accessTokenSigningKeys").withIndex("by_creation_time").take(256));
           if (Option.isNone(maybeKey)) return;
           const { keyId, keyVersion, sealed, publicKey } = maybeKey.value;
           const kept = { keyId, keyVersion, sealed, publicKey };

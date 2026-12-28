@@ -59,7 +59,7 @@ export async function setUsername(db: DatabaseWriter, input: { readonly account:
     const names = await db
       .query("usernames")
       .withIndex("by_account", (q) => q.eq("accountId", account._id))
-      .collect();
+      .take(MOST_NAMES);
     if (names.length >= MOST_NAMES) throw new ConvexError(ENOUGH);
     await db.insert("usernames", { name, accountId: account._id });
   }

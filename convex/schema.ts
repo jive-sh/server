@@ -277,7 +277,9 @@ export default defineSchema({
   })
     .index("by_account", ["accountId"])
     .index("by_account_and_public_key", ["accountId", "publicKey"])
-    .index("by_account_and_secret_hash", ["accountId", "secretHash"]),
+    .index("by_account_and_secret_hash", ["accountId", "secretHash"])
+    .index("by_kind", ["kind"])
+    .index("by_session_admin", ["sessionAdmin"]),
 
   /** An entry of a device's login history (`model/deviceEvents.ts`). */
   deviceEvents: defineTable({
@@ -432,7 +434,8 @@ export default defineSchema({
     role: v.union(v.literal("owner"), v.literal("member")),
   })
     .index("by_account", ["accountId"])
-    .index("by_organization_and_account", ["organizationId", "accountId"]),
+    .index("by_organization_and_account", ["organizationId", "accountId"])
+    .index("by_role", ["role"]),
 
   organizations: defineTable({
     /** Once migrated, a revoked membership must never be recreated from the legacy owner field. */
@@ -459,7 +462,8 @@ export default defineSchema({
   })
     .index("by_name", ["name"])
     .index("by_github_owner_id", ["githubOwner.id"])
-    .index("by_owner_account", ["ownerAccountId"]),
+    .index("by_owner_account", ["ownerAccountId"])
+    .index("by_hosting_and_team", ["convexServer.hosting", "convexServer.team"]),
 
   /**
    * A person's single-use permission to store an organization's npm connection, issued by an internal action (so
@@ -472,7 +476,9 @@ export default defineSchema({
     connector: v.literal("npm"),
     requestHash: v.string(),
     expiresAt: v.number(),
-  }).index("by_request_hash", ["requestHash"]),
+  })
+    .index("by_request_hash", ["requestHash"])
+    .index("by_organization", ["organizationId"]),
 
   /**
    * A GitHub repository registered to an organization by its immutable ids, which is what lets its pipelines'

@@ -148,6 +148,7 @@ export type DataModel = {
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
+      by_organization: ["organizationId", "_creationTime"];
       by_request_hash: ["requestHash", "_creationTime"];
     };
     searchIndexes: {};
@@ -465,6 +466,8 @@ export type DataModel = {
       by_account: ["accountId", "_creationTime"];
       by_account_and_public_key: ["accountId", "publicKey", "_creationTime"];
       by_account_and_secret_hash: ["accountId", "secretHash", "_creationTime"];
+      by_kind: ["kind", "_creationTime"];
+      by_session_admin: ["sessionAdmin", "_creationTime"];
     };
     searchIndexes: {};
     vectorIndexes: {};
@@ -565,6 +568,7 @@ export type DataModel = {
         "accountId",
         "_creationTime",
       ];
+      by_role: ["role", "_creationTime"];
     };
     searchIndexes: {};
     vectorIndexes: {};
@@ -660,6 +664,11 @@ export type DataModel = {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
       by_github_owner_id: ["githubOwner.id", "_creationTime"];
+      by_hosting_and_team: [
+        "convexServer.hosting",
+        "convexServer.team",
+        "_creationTime",
+      ];
       by_name: ["name", "_creationTime"];
       by_owner_account: ["ownerAccountId", "_creationTime"];
     };

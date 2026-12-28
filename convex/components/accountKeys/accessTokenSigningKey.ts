@@ -24,7 +24,10 @@ type SigningKey = Infer<typeof signingKey>;
 
 /** The one key kept; none before the first token request made it. */
 const keptKey = async (db: DatabaseReader): Promise<Option.Option<SigningKey>> =>
-  Option.map(Option.fromNullOr(await db.query("accessTokenSigningKeys").first()), Struct.pick(["keyId", "keyVersion", "sealed", "publicKey"]));
+  Option.map(
+    Option.fromNullOr(await db.query("accessTokenSigningKeys").withIndex("by_creation_time").first()),
+    Struct.pick(["keyId", "keyVersion", "sealed", "publicKey"]),
+  );
 
 /** The key, or null before the first token request made it. */
 export const active = query({

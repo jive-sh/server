@@ -40,7 +40,7 @@ export const me = query({
     const passkeys = await ctx.db
       .query("passkeys")
       .withIndex("by_account", (q) => q.eq("accountId", account._id))
-      .collect();
+      .take(256);
     return {
       username: usernameOf(account),
       createdAt: account.createdAt,

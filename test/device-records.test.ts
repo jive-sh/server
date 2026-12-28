@@ -48,7 +48,10 @@ test("a device joined to the one it turned out to be keeps the later sign-out, t
   const from = await deviceOf(owner, { nickname: "Theirs", signedOutAt: 200, phoneLinkedAt: 7 });
   const ended = await sessionOn(from, { createdAt: 50, revokedAt: 60 });
   await t.run(({ db }) => joinDevices(db, { from, into }));
-  const rows = await t.run(async ({ db }) => ({ devices: await db.query("linkedDevices").collect(), sessions: await db.query("sessions").collect() }));
+  const rows = await t.run(async ({ db }) => ({
+    devices: await db.query("linkedDevices").withIndex("by_creation_time").take(256),
+    sessions: await db.query("sessions").withIndex("by_creation_time").take(256),
+  }));
   expect(rows.devices).toEqual([expect.objectContaining({ _id: into._id, nickname: "Mine", signedOutAt: 200, phoneLinkedAt: 7 })]);
   expect(rows.sessions).toEqual([{ ...ended, deviceId: into._id }]);
 });
@@ -59,7 +62,10 @@ test("an older app's admin keeps its row and its registration when it is joined,
   const from = await deviceOf(owner, { sessionAdmin: true });
   await t.run(({ db }) => db.insert("approvalDevices", { accountId: owner, deviceId: from._id, expoPushToken: TOKEN, label: "Phone", createdAt: 1 }));
   await t.run(({ db }) => joinDevices(db, { from, into }));
-  const rows = await t.run(async ({ db }) => ({ devices: await db.query("linkedDevices").collect(), approvals: await db.query("approvalDevices").collect() }));
+  const rows = await t.run(async ({ db }) => ({
+    devices: await db.query("linkedDevices").withIndex("by_creation_time").take(256),
+    approvals: await db.query("approvalDevices").withIndex("by_creation_time").take(256),
+  }));
   expect(rows.devices.map(({ _id }) => _id)).toContain(from._id);
   expect(rows.approvals).toEqual([expect.objectContaining({ deviceId: from._id })]);
 });
@@ -82,7 +88,7 @@ test("forgetting a computer deletes its own account's requests, and keeps each o
     };
   });
   await t.run(({ db }) => forgetDevice(db, device));
-  const left = await t.run(({ db }) => db.query("signInRequests").collect());
+  const left = await t.run(({ db }) => db.query("signInRequests").withIndex("by_creation_time").take(256));
   expect(new Set(left.map(({ _id }) => _id))).toEqual(new Set(ids.kept));
   for (const row of left) {
     expect(row).not.toHaveProperty("previousDeviceId");
@@ -103,7 +109,7 @@ test("only a phone registers a push token, and a device it moves away from is no
   await t.run(({ db }) => db.insert("approvalDevices", { accountId: owner, deviceId: before._id, expoPushToken: TOKEN, label: "Phone", createdAt: 1 }));
   const phone = await deviceOf(owner, { secretHash: "phone", sessionAdmin: true });
   await registerOn(await sessionOn(phone, {}));
-  const devices = await t.run(({ db }) => db.query("linkedDevices").collect());
+  const devices = await t.run(({ db }) => db.query("linkedDevices").withIndex("by_creation_time").take(256));
   expect(devices.filter((device) => Option.contains(Option.fromUndefinedOr(device.sessionAdmin), true)).map(({ _id }) => _id)).toEqual([phone._id]);
 });
 
@@ -134,7 +140,10 @@ test("a phone's push token stays with a device that is signed in, even one nothi
   );
   expect(refused).toContain("under another device");
   await registerOn(holding);
-  const rows = await t.run(async ({ db }) => ({ approvals: await db.query("approvalDevices").collect(), devices: await db.query("linkedDevices").collect() }));
+  const rows = await t.run(async ({ db }) => ({
+    approvals: await db.query("approvalDevices").withIndex("by_creation_time").take(256),
+    devices: await db.query("linkedDevices").withIndex("by_creation_time").take(256),
+  }));
   expect(rows.approvals).toEqual([expect.objectContaining({ deviceId: holder._id })]);
   expect(Arr.findFirst(rows.devices, ({ _id }) => _id === holder._id)).toEqual(Option.some(holder));
 });

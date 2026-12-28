@@ -16,4 +16,4 @@ export const platformAdmins = (db: DatabaseReader): Promise<ReadonlyArray<Doc<"a
   db
     .query("accounts")
     .withIndex("by_platform_role", (q) => q.eq("platformRole", "admin"))
-    .collect();
+    .take(64);

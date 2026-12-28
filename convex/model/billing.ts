@@ -49,7 +49,7 @@ export const isPlatformAdmin = (account: Doc<"accounts">): boolean => Option.con
 /** Whether managed organizations need billing details. Off until a deployment admin turns it on (`billing:setManagedOrganizationsNeedBilling`). */
 export const managedOrganizationsNeedBilling = async (db: DatabaseReader): Promise<boolean> =>
   pipe(
-    Option.fromNullOr(await db.query("platformSettings").first()),
+    Option.fromNullOr(await db.query("platformSettings").withIndex("by_creation_time").first()),
     Option.flatMapNullishOr((settings) => settings.managedOrganizationsNeedBilling),
     Option.contains(true),
   );

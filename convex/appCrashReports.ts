@@ -70,7 +70,7 @@ export const forPhoneCheckIns = internalQuery({
     const devices = await db
       .query("linkedDevices")
       .withIndex("by_account", (q) => q.eq("accountId", accountId))
-      .collect();
+      .take(256);
     const cutoff = Date.now() - MAX_AGE_MS;
     const phones = devices
       .filter(({ kind }) => kind === "phone")

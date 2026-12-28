@@ -59,7 +59,7 @@ async function setUp({ active, workerOrganization }: { readonly active: Active; 
       active: queryGeneric({
         args: {},
         handler: async (ctx) => {
-          const maybeKey = Arr.head(await ctx.db.query("accessTokenSigningKeys").collect());
+          const maybeKey = Arr.head(await ctx.db.query("accessTokenSigningKeys").withIndex("by_creation_time").take(256));
           if (Option.isNone(maybeKey)) return;
           const { keyId, keyVersion, sealed, publicKey } = maybeKey.value;
           return changedKey({ keyId: String(keyId), keyVersion, sealed: String(sealed), publicKey }, active);

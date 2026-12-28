@@ -23,7 +23,10 @@ export const inspectPage = internalQuery({
   args: { cursor: v.union(v.string(), v.null()) },
   returns: pageResult,
   handler: async ({ db }, start) => {
-    const page = await db.query("resourceImplementations").paginate({ ...start, numItems: pageSize });
+    const page = await db
+      .query("resourceImplementations")
+      .withIndex("by_creation_time")
+      .paginate({ ...start, numItems: pageSize });
     const invalid = page.page.filter((row) => !isInstalled(row)).map(({ kind, implementation }) => ({ kind, implementation }));
     return { checked: page.page.length, ...encodeCursor({ cursor: page.isDone ? Option.none() : Option.some(page.continueCursor) }), invalid };
   },

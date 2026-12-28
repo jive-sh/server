@@ -70,7 +70,7 @@ export const passkeyProviders = query({
     const unexpired = await ctx.db
       .query("sessions")
       .withIndex("by_account_and_expiry", (q) => q.eq("accountId", session.accountId).gt("expiresAt", Date.now()))
-      .collect();
+      .take(512);
     const ready = unexpired.filter((entry) => !isRevoked(entry) && Option.contains(Option.fromUndefinedOr(entry.passkeyProviderEnabled), true));
     const entries = await Promise.all(
       ready.map(async (entry) => {

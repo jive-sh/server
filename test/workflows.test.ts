@@ -18,7 +18,7 @@ async function fixture() {
   return {
     t,
     refresh: () => t.action(internal.packageIndex.refresh, {}),
-    entries: () => t.run(({ db }) => db.query("publicPackageNames").withIndex("by_name").collect()),
+    entries: () => t.run(({ db }) => db.query("publicPackageNames").withIndex("by_name").take(256)),
     workflows: () => t.query(api.workflows.list, { sessionToken: token }),
     list: (kind: "abstraction" | "connector" | "resource-provider" | "workflow") => t.query(api.packageIndex.list, { kind }),
   };

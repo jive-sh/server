@@ -260,7 +260,7 @@ export const list = query({
         const repositories = await ctx.db
           .query("codeRepositories")
           .withIndex("by_organization", (q) => q.eq("organizationId", organization._id))
-          .collect();
+          .take(512);
         return {
           name: organization.name,
           codeRepositories: repositories.map(({ owner, name }) => ({ owner, name })),
@@ -331,7 +331,7 @@ async function readDeployTarget(db: DatabaseReader, target: Infer<typeof deployT
   const chosen = await db
     .query("organizationRequiredResources")
     .withIndex("by_organization_and_name", (q) => q.eq("organizationId", organizationId))
-    .collect();
+    .take(64);
   return deployTargetOf({
     maybeOrganization,
     maybeRepository: Option.fromNullOr(await db.get(codeRepositoryId)),
@@ -386,7 +386,7 @@ export const bindConvexServerToRegistered = internalMutation({
     const repositories = await ctx.db
       .query("codeRepositories")
       .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
-      .collect();
+      .take(512);
     const maybeRegistered = Arr.findFirst(repositories, isRegistered);
     if (Option.isSome(maybeRegistered)) await ctx.db.patch(organizationId, { convexServer: { ...server, codeRepositoryId: maybeRegistered.value._id } });
   },
@@ -496,20 +496,38 @@ export const remove = mutation({
     if (Option.isSome(maybeRepository) || hasToken || (await readWorkflowConnections(ctx, organization._id)).length > 0) {
       throw new ConvexError("Remove the organization's repositories and connections first.");
     }
-    const memberships = await ctx.db
-      .query("organizationMemberships")
-      .withIndex("by_organization_and_account", (q) => q.eq("organizationId", organization._id))
-      .collect();
-    const implementations = await ctx.db
-      .query("resourceImplementations")
-      .withIndex("by_organization_and_kind", (q) => q.eq("organizationId", organization._id))
-      .collect();
-    const snapshots = await ctx.db
-      .query("organizationSnapshots")
-      .withIndex("by_organization", (q) => q.eq("organizationId", organization._id))
-      .collect();
-    const requests = (await ctx.db.query("connectionRequests").collect()).filter((request) => request.organizationId === organization._id);
-    for (const row of [...memberships, ...implementations, ...snapshots, ...requests]) await ctx.db.delete(row._id);
+    for (;;) {
+      const memberships = await ctx.db
+        .query("organizationMemberships")
+        .withIndex("by_organization_and_account", (q) => q.eq("organizationId", organization._id))
+        .take(256);
+      if (memberships.length === 0) break;
+      for (const row of memberships) await ctx.db.delete(row._id);
+    }
+    for (;;) {
+      const implementations = await ctx.db
+        .query("resourceImplementations")
+        .withIndex("by_organization_and_kind", (q) => q.eq("organizationId", organization._id))
+        .take(256);
+      if (implementations.length === 0) break;
+      for (const row of implementations) await ctx.db.delete(row._id);
+    }
+    for (;;) {
+      const snapshots = await ctx.db
+        .query("organizationSnapshots")
+        .withIndex("by_organization", (q) => q.eq("organizationId", organization._id))
+        .take(256);
+      if (snapshots.length === 0) break;
+      for (const row of snapshots) await ctx.db.delete(row._id);
+    }
+    for (;;) {
+      const requests = await ctx.db
+        .query("connectionRequests")
+        .withIndex("by_organization", (q) => q.eq("organizationId", organization._id))
+        .take(256);
+      if (requests.length === 0) break;
+      for (const row of requests) await ctx.db.delete(row._id);
+    }
     await ctx.runMutation(components.accountKeys.convexServer.remove, { organizationId: organization._id });
     await ctx.db.delete(organization._id);
   },
@@ -667,9 +685,14 @@ export const membershipCounts = internalQuery({
   args: {},
   returns: v.object({ organizations: v.number(), withoutOwner: v.number(), registeredWithOwner: v.number() }),
   handler: async (ctx) => {
-    const organizations = await ctx.db.query("organizations").collect();
+    const organizations = await ctx.db.query("organizations").withIndex("by_creation_time").take(4096);
     const owners = new Set(
-      (await ctx.db.query("organizationMemberships").collect()).filter(({ role }) => role === "owner").map(({ organizationId }) => organizationId),
+      (
+        await ctx.db
+          .query("organizationMemberships")
+          .withIndex("by_role", (q) => q.eq("role", "owner"))
+          .take(4096)
+      ).map(({ organizationId }) => organizationId),
     );
     return {
       organizations: organizations.length,
@@ -721,7 +744,7 @@ export const requiredResources = query({
     const recorded = await ctx.db
       .query("organizationRequiredResources")
       .withIndex("by_organization_and_name", (q) => q.eq("organizationId", organization._id))
-      .collect();
+      .take(64);
     return ORGANIZATION_REQUIRED_RESOURCES.map(({ name, provider, type, label }) => ({
       name,
       provider,
@@ -810,7 +833,7 @@ export const recordRequiredResource = internalMutation({
     const sameIds = await ctx.db
       .query("codeRepositories")
       .withIndex("by_github_ids", (q) => q.eq("repositoryId", repository.immutableId))
-      .collect();
+      .take(64);
     if (sameIds.some(({ organizationId }) => organizationId !== organization._id)) return belongsElsewhere;
     // Every repository of a GitHub account bound to an organization joins it on its first run, row or not yet.
     if (Option.exists(await organizationOfGithubOwner(ctx.db, repository.ownerImmutableId), ({ _id }) => _id !== organization._id)) return belongsElsewhere;
@@ -897,7 +920,7 @@ export const workflowCatalog = query({
       ctx.db
         .query("publicPackageNames")
         .withIndex("by_kind_and_name", (q) => q.eq("kind", "workflow"))
-        .collect(),
+        .take(1024),
       snapshotOf(ctx.db, organization._id),
     ]);
     const bindings = bindingsIn(maybeSnapshot, organization);
@@ -1065,6 +1088,8 @@ export const initializeMemberships = internalMutation({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {
-    for (const organization of await ctx.db.query("organizations").collect()) await initializeOwnerMembership(ctx.db, organization);
+    for (const organization of await ctx.db.query("organizations").withIndex("by_creation_time").take(4096)) {
+      await initializeOwnerMembership(ctx.db, organization);
+    }
   },
 });

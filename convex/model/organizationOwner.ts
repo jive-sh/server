@@ -51,7 +51,7 @@ export async function ownedRepositoryNamed(
         const repositories = await db
           .query("codeRepositories")
           .withIndex("by_organization", (q) => q.eq("organizationId", organization._id))
-          .collect();
+          .take(512);
         return repositories
           .filter(({ owner, name }) => owner === input.owner && name === input.name)
           .map((repository) => ({ status: "found" as const, organization, repository }));

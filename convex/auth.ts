@@ -220,7 +220,7 @@ export const accountOfSession = internalMutation({
     const passkeys = await ctx.db
       .query("passkeys")
       .withIndex("by_account", (q) => q.eq("accountId", account._id))
-      .collect();
+      .take(256);
     return {
       accountId: account._id,
       sessionId: maybeSession.value._id,

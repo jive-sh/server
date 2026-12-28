@@ -499,13 +499,13 @@ describe("signing a pipeline in", () => {
       expect(expiresAt - before).toBeGreaterThan(59 * 60 * 1000);
       expect(expiresAt - Date.now()).toBeLessThanOrEqual(60 * 60 * 1000);
 
-      const stored = await convex(["run", "--inline-query", `return await ctx.db.query("pipelineSessions").collect()`]);
+      const stored = await convex(["run", "--inline-query", `return await ctx.db.query("pipelineSessions").withIndex("by_creation_time").take(256)`]);
       expect(stored).toContain("tokenHash");
       expect(stored).not.toContain(sessionToken);
       const scheduled = await convex([
         "run",
         "--inline-query",
-        `return (await ctx.db.system.query("_scheduled_functions").collect()).filter((job) => job.name.startsWith("pipelineSessions"))`,
+        `return (await ctx.db.system.query("_scheduled_functions").withIndex("by_creation_time").take(256)).filter((job) => job.name.startsWith("pipelineSessions"))`,
       ]);
       expect(scheduled).toContain(`"scheduledTime": ${expiresAt}`);
     },
@@ -540,7 +540,11 @@ describe("signing a pipeline in", () => {
 
       const sessionToken = await signedIn({});
       const rows = printedRows(
-        await convex(["run", "--inline-query", `return (await ctx.db.query("pipelineSessions").collect()).map(({ _id }) => ({ _id }))`]),
+        await convex([
+          "run",
+          "--inline-query",
+          `return (await ctx.db.query("pipelineSessions").withIndex("by_creation_time").take(256)).map(({ _id }) => ({ _id }))`,
+        ]),
       );
       for (const { _id: id } of rows) await convex(["run", "pipelineSessions:deleteSession", JSON.stringify({ id })]);
       expect(await provision(sessionToken)).toMatchObject(noSession());
@@ -738,7 +742,13 @@ describe("provisioning", () => {
     const kept = async () =>
       await Promise.all(
         ["packages", "provisioningClaims"].map((table) =>
-          convex(["run", "--component", "packageRegistryNpm", "--inline-query", `return await ctx.db.query("${table}").collect()`]),
+          convex([
+            "run",
+            "--component",
+            "packageRegistryNpm",
+            "--inline-query",
+            `return await ctx.db.query("${table}").withIndex("by_creation_time").take(256)`,
+          ]),
         ),
       );
 
@@ -855,10 +865,22 @@ describe("provisioning", () => {
   test(
     "the npm token is stored sealed in accountKeys and packageRegistryNpm, never in the clear",
     async () => {
-      const stored = await convex(["run", "--component", "accountKeys", "--inline-query", `return await ctx.db.query("npmConnections").collect()`]);
+      const stored = await convex([
+        "run",
+        "--component",
+        "accountKeys",
+        "--inline-query",
+        `return await ctx.db.query("npmConnections").withIndex("by_creation_time").take(256)`,
+      ]);
       expect(stored).toContain("sealedToken");
       expect(stored).not.toContain(NPM_TOKEN);
-      const storedSessions = await convex(["run", "--component", "packageRegistryNpm", "--inline-query", `return await ctx.db.query("connections").collect()`]);
+      const storedSessions = await convex([
+        "run",
+        "--component",
+        "packageRegistryNpm",
+        "--inline-query",
+        `return await ctx.db.query("connections").withIndex("by_creation_time").take(256)`,
+      ]);
       expect(storedSessions).toContain("sealed");
       expect(storedSessions).not.toContain(NPM_TOKEN);
     },
@@ -997,7 +1019,11 @@ describe("organizations and their Convex servers", () => {
       await convex(["run", "seed:organizationWithRepository", JSON.stringify({ organizationName, repository })]);
       return;
     }
-    const registered = await convex(["run", "--inline-query", `return (await ctx.db.query("codeRepositories").collect()).map((row) => row.repositoryId)`]);
+    const registered = await convex([
+      "run",
+      "--inline-query",
+      `return (await ctx.db.query("codeRepositories").withIndex("by_creation_time").take(256)).map((row) => row.repositoryId)`,
+    ]);
     if (registered.includes(`"${repository.repositoryId}"`)) return;
     mkdirSync(resolve(SERVER_DIR, ".test-home"), { recursive: true });
     const rows = resolve(SERVER_DIR, ".test-home", `repository-${repository.repositoryId}.jsonl`);
@@ -1094,7 +1120,7 @@ describe("organizations and their Convex servers", () => {
         await convex([
           "run",
           "--inline-query",
-          `return { organizations: (await ctx.db.query("organizations").collect()).filter((row) => row._id === "${organizationId}").length, memberships: (await ctx.db.query("organizationMemberships").collect()).filter((row) => row.organizationId === "${organizationId}").length, implementations: (await ctx.db.query("resourceImplementations").collect()).filter((row) => row.organizationId === "${organizationId}").length }`,
+          `return { organizations: (await ctx.db.query("organizations").withIndex("by_creation_time").take(256)).filter((row) => row._id === "${organizationId}").length, memberships: (await ctx.db.query("organizationMemberships").withIndex("by_organization_and_account", (q) => q.eq("organizationId", "${organizationId}")).take(256)).length, implementations: (await ctx.db.query("resourceImplementations").withIndex("by_organization_and_kind", (q) => q.eq("organizationId", "${organizationId}")).take(256)).length }`,
         ]),
       );
       expect(leftOver).toEqual({ organizations: 0, memberships: 0, implementations: 0 });
@@ -1103,7 +1129,7 @@ describe("organizations and their Convex servers", () => {
         "--component",
         "accountKeys",
         "--inline-query",
-        `return (await ctx.db.query("convexServerCredentials").collect()).filter((row) => row.organizationId === "${organizationId}").length`,
+        `return (await ctx.db.query("convexServerCredentials").withIndex("by_creation_time").take(256)).filter((row) => row.organizationId === "${organizationId}").length`,
       ]);
       expect(credential.trim()).toBe("0");
       // The name is free again.
@@ -1149,7 +1175,7 @@ describe("organizations and their Convex servers", () => {
       const rows = await convex([
         "run",
         "--inline-query",
-        `return [...await ctx.db.query("codeRepositories").collect(), ...await ctx.db.query("organizations").collect()]`,
+        `return [...await ctx.db.query("codeRepositories").withIndex("by_creation_time").take(256), ...await ctx.db.query("organizations").withIndex("by_creation_time").take(256)]`,
       ]);
       expect(rows).not.toContain(`${run}-adopt"`);
       expect(rows).not.toContain(`${run}-gh`);
@@ -1205,7 +1231,13 @@ describe("organizations and their Convex servers", () => {
         outputs: { hosting: "selfHosted", url: "https://convex.acme.example", adminKey: "acme-admin-key" },
       });
       expect(JSON.stringify(body.logLines)).not.toContain("acme-admin-key");
-      const stored = await convex(["run", "--component", "accountKeys", "--inline-query", `return await ctx.db.query("convexServerCredentials").collect()`]);
+      const stored = await convex([
+        "run",
+        "--component",
+        "accountKeys",
+        "--inline-query",
+        `return await ctx.db.query("convexServerCredentials").withIndex("by_creation_time").take(256)`,
+      ]);
       expect(stored).not.toContain("acme-admin-key");
     },
     TIMEOUT,
@@ -1222,9 +1254,15 @@ describe("organizations and their Convex servers", () => {
     );
   };
   const storedKeyOf = async (organizationId: string) =>
-    printedRows(await convex(["run", "--component", "accountKeys", "--inline-query", `return await ctx.db.query("convexServerCredentials").collect()`])).filter(
-      (stored) => stored["organizationId"] === organizationId,
-    );
+    printedRows(
+      await convex([
+        "run",
+        "--component",
+        "accountKeys",
+        "--inline-query",
+        `return await ctx.db.query("convexServerCredentials").withIndex("by_creation_time").take(256)`,
+      ]),
+    ).filter((stored) => stored["organizationId"] === organizationId);
   const importRows = async (table: string, rows: ReadonlyArray<unknown>) => {
     mkdirSync(resolve(SERVER_DIR, ".test-home"), { recursive: true });
     const file = resolve(SERVER_DIR, ".test-home", `${table}-${crypto.randomUUID()}.jsonl`);
@@ -1373,7 +1411,11 @@ describe("organizations and their Convex servers", () => {
       const id = await organizationIdOf("open-empires");
       const convexServer = fieldsOf(printedFields(await convex(["run", "--inline-query", `return await ctx.db.get("${id}")`]))["convexServer"]);
       const intruderId = printedText(
-        await convex(["run", "--inline-query", `return (await ctx.db.query("codeRepositories").collect()).find((r) => r.repositoryId === "${intruder}")._id`]),
+        await convex([
+          "run",
+          "--inline-query",
+          `return (await ctx.db.query("codeRepositories").withIndex("by_creation_time").take(256)).find((r) => r.repositoryId === "${intruder}")._id`,
+        ]),
       );
       await convex([
         "run",
@@ -1421,7 +1463,11 @@ describe("organizations and their Convex servers", () => {
       // The local deployment keeps rows between runs, and two of one name can't be told apart.
       if (
         (
-          await convex(["run", "--inline-query", `return (await ctx.db.query("organizations").collect()).filter((row) => row.name === "jive-server").length`])
+          await convex([
+            "run",
+            "--inline-query",
+            `return (await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "jive-server")).take(256)).length`,
+          ])
         ).trim() === "0"
       ) {
         await importRows("organizations", [{ name: "jive-server", seeded: true, convexServer: server("jive-server") }]);
@@ -1792,13 +1838,13 @@ describe("organizations and their Convex servers", () => {
       const registered = await convex([
         "run",
         "--inline-query",
-        `return await ctx.db.query("codeRepositories").filter((q) => q.eq(q.field("name"), "open-empires-organization")).collect()`,
+        `return (await ctx.db.query("codeRepositories").withIndex("by_creation_time").take(256)).filter((row) => row.name === "open-empires-organization")`,
       ]);
       expect(registered.split("1475377365")).toHaveLength(2);
       const jiveShRows = await convex([
         "run",
         "--inline-query",
-        `return await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "jive-sh")).collect()`,
+        `return await ctx.db.query("organizations").withIndex("by_name", (q) => q.eq("name", "jive-sh")).take(256)`,
       ]);
       expect(jiveShRows.split("214628231")).toHaveLength(2);
     },
@@ -2112,7 +2158,7 @@ describe("organizations and their Convex servers", () => {
           await convex([
             "run",
             "--inline-query",
-            `return (await ctx.db.query("codeRepositories").collect()).find((r) => r.repositoryId === "${run}-p-again")._id`,
+            `return (await ctx.db.query("codeRepositories").withIndex("by_creation_time").take(256)).find((r) => r.repositoryId === "${run}-p-again")._id`,
           ]),
         );
         const target = { organizationId: await organizationIdOf(name), codeRepositoryId };
@@ -2145,7 +2191,7 @@ describe("organizations and their Convex servers", () => {
             await convex([
               "run",
               "--inline-query",
-              `const r = (await ctx.db.query("codeRepositories").collect()).filter((r) => r.repositoryId === "${run}-p-renamed"); return r.map(({ owner, name, organizationId }) => ({ owner, name, organizationId }))`,
+              `const r = (await ctx.db.query("codeRepositories").withIndex("by_creation_time").take(256)).filter((r) => r.repositoryId === "${run}-p-renamed"); return r.map(({ owner, name, organizationId }) => ({ owner, name, organizationId }))`,
             ]),
           );
         const organizationId = await organizationIdOf(name);
@@ -2176,7 +2222,7 @@ describe("organizations and their Convex servers", () => {
             await convex([
               "run",
               "--inline-query",
-              `const r = (await ctx.db.query("codeRepositories").collect()).filter((r) => r.repositoryId === "${repository.repositoryId}"); return r.map(({ owner, name }) => ({ owner, name }))`,
+              `const r = (await ctx.db.query("codeRepositories").withIndex("by_creation_time").take(256)).filter((r) => r.repositoryId === "${repository.repositoryId}"); return r.map(({ owner, name }) => ({ owner, name }))`,
             ]),
           );
         await seed();
@@ -2327,7 +2373,7 @@ describe("organizations and their Convex servers", () => {
         expect(await rowOf(`ownerless-seeded-${run}`)).not.toHaveProperty("ownerAccountId");
 
         // The whole table, with open-empires changed, as `convex import` keeps ids: no function can write these rows.
-        const all = printedRows(await convex(["run", "--inline-query", `return await ctx.db.query("organizations").collect()`]));
+        const all = printedRows(await convex(["run", "--inline-query", `return await ctx.db.query("organizations").withIndex("by_creation_time").take(256)`]));
         const replace = async (rows: ReadonlyArray<unknown>) => {
           const file = resolve(SERVER_DIR, ".test-home", `organizations-${crypto.randomUUID()}.jsonl`);
           writeFileSync(file, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
@@ -2420,7 +2466,7 @@ describe("handing a connector's credential to a deploy job", () => {
       const joined = await convex([
         "run",
         "--inline-query",
-        `return await ctx.db.query("codeRepositories").withIndex("by_github_ids", (q) => q.eq("repositoryId", "${JIVE_SH_REPOSITORY.repositoryId}")).collect()`,
+        `return await ctx.db.query("codeRepositories").withIndex("by_github_ids", (q) => q.eq("repositoryId", "${JIVE_SH_REPOSITORY.repositoryId}")).take(256)`,
       ]);
       expect(joined.split("jive-abstract-organization")).toHaveLength(2);
     },

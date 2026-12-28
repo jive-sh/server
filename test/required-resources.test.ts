@@ -144,7 +144,7 @@ test("choosing the same repository again changes nothing; choosing another is re
     const chosen = await db
       .query("organizationRequiredResources")
       .withIndex("by_organization_and_name", (q) => q.eq("organizationId", organization))
-      .collect();
+      .take(64);
     expect(chosen).toHaveLength(1);
     await db.patch(firstOf(chosen).codeRepositoryId, { repositoryId: "999" });
   });
@@ -308,7 +308,7 @@ test("a repository verified for a different managed deployment cannot be recorde
       db
         .query("codeRepositories")
         .withIndex("by_organization", (q) => q.eq("organizationId", organization))
-        .collect(),
+        .take(256),
     ),
   ).toEqual([]);
 });

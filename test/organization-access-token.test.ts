@@ -98,7 +98,15 @@ const jwksUrl = () => `${localSiteUrl()}/.well-known/jwks.json`;
 
 /** How many worker keys the key store holds: this test's requests must never write one. */
 const workerKeyCount = async () =>
-  Number(await convex(["run", "--component", "accountKeys", "--inline-query", `return (await ctx.db.query("workerSigningKeys").collect()).length`]));
+  Number(
+    await convex([
+      "run",
+      "--component",
+      "accountKeys",
+      "--inline-query",
+      `return (await ctx.db.query("workerSigningKeys").withIndex("by_creation_time").take(256)).length`,
+    ]),
+  );
 
 /** Pushes the organization's server trusting tokens of `audience` from `jwks`, and keeps it up. */
 async function startOrganizationServer(input: { readonly audience: string; readonly jwks: string }): Promise<void> {
@@ -187,7 +195,7 @@ describe("organization access tokens", () => {
         "--component",
         "accountKeys",
         "--inline-query",
-        'return (await ctx.db.query("accessTokenSigningKeys").collect()).length',
+        'return (await ctx.db.query("accessTokenSigningKeys").withIndex("by_creation_time").take(256)).length',
       ]);
       expect(Number(keyCount)).toBe(1);
       for (const { token } of first) {

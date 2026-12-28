@@ -23,8 +23,8 @@ const fixtureModule = {
   counts: query({
     args: {},
     handler: async (ctx) => ({
-      workerSigningKeys: (await ctx.db.query("workerSigningKeys").collect()).length,
-      accessTokenSigningKeys: (await ctx.db.query("accessTokenSigningKeys").collect()).length,
+      workerSigningKeys: (await ctx.db.query("workerSigningKeys").withIndex("by_creation_time").take(256)).length,
+      accessTokenSigningKeys: (await ctx.db.query("accessTokenSigningKeys").withIndex("by_creation_time").take(256)).length,
     }),
   }),
 };

@@ -79,7 +79,7 @@ test("legacy owner gets explicit memberships and nested repositories; migration 
       ctx.db
         .query("organizationMemberships")
         .withIndex("by_organization_and_account", (q) => q.eq("organizationId", a).eq("accountId", owner))
-        .collect(),
+        .take(256),
     ),
   ).toHaveLength(1);
 });
@@ -116,7 +116,7 @@ test("production's shape migrates: the owner recorded on jive-sh and open-empire
       ctx.db
         .query("organizationMemberships")
         .withIndex("by_account", (q) => q.eq("accountId", ids.other))
-        .collect(),
+        .take(256),
     ),
   ).toEqual([]);
   expect(await t.query(internal.organizations.membershipCounts, {})).toEqual({ organizations: 3, withoutOwner: 1, registeredWithOwner: 2 });
@@ -150,7 +150,7 @@ test("a registered organization with no recorded owner gets its owner, and the m
       ctx.db
         .query("organizationMemberships")
         .withIndex("by_account", (q) => q.eq("accountId", ids.owner))
-        .collect(),
+        .take(256),
     ),
   ).toHaveLength(1);
 });
@@ -215,12 +215,13 @@ test("revocation immediately removes direct/nested/list access without legacy-ow
 test("a revoked or expired session cannot use a still-current membership", async () => {
   const { t, token } = await fixture();
   await t.run(async (ctx) => {
-    for (const session of await ctx.db.query("sessions").collect()) await ctx.db.patch(session._id, { revokedAt: Date.now() });
+    for (const session of await ctx.db.query("sessions").withIndex("by_creation_time").take(256)) await ctx.db.patch(session._id, { revokedAt: Date.now() });
   });
   await expect(t.query(api.organizations.list, { sessionToken: token })).rejects.toThrow("no live session");
   expect(await maybe(t.query(api.organizations.convexServerUrl, { name: "org-a", sessionToken: token }))).toEqual(Option.none());
   await t.run(async (ctx) => {
-    for (const session of await ctx.db.query("sessions").collect()) await ctx.db.replace(session._id, { ...Struct.omit(session, ["revokedAt"]), expiresAt: 0 });
+    for (const session of await ctx.db.query("sessions").withIndex("by_creation_time").take(256))
+      await ctx.db.replace(session._id, { ...Struct.omit(session, ["revokedAt"]), expiresAt: 0 });
   });
   await expect(t.query(api.organizations.list, { sessionToken: token })).rejects.toThrow("no live session");
 });
@@ -297,7 +298,7 @@ test("organization deployment keys add environment scopes only for the bound own
   const server = { hosting: "managed" as const, team: 1, url };
   const githubOwner = { id: "42", login: "repo-owner" };
   const { repositoryId, pipelineId, job } = await t.run(async (ctx) => {
-    const repository = await present(ctx.db.query("codeRepositories").unique());
+    const repository = await present(ctx.db.query("codeRepositories").withIndex("by_creation_time").unique());
     await ctx.db.patch(repository._id, { repositoryOwnerId: githubOwner.id });
     await ctx.db.insert("resourceImplementations", {
       organizationId: a,
@@ -458,9 +459,9 @@ test("CI query is scoped to immutable registered repository identity and its own
   const branchIdentity = { ...identity, ref: "refs/heads/feature/obs", workflow_ref: "repo-owner/a/.github/workflows/pipeline.yml@refs/heads/feature/obs" };
   const state = () =>
     t.run(async (ctx) => ({
-      organizations: await ctx.db.query("organizations").collect(),
-      repositories: await ctx.db.query("codeRepositories").collect(),
-      sessions: await ctx.db.query("pipelineSessions").collect(),
+      organizations: await ctx.db.query("organizations").withIndex("by_creation_time").take(256),
+      repositories: await ctx.db.query("codeRepositories").withIndex("by_creation_time").take(256),
+      sessions: await ctx.db.query("pipelineSessions").withIndex("by_creation_time").take(256),
     }));
   const before = await state();
   expect(await maybe(t.query(query, { name: "org-a" }))).toEqual(Option.none());
@@ -548,9 +549,9 @@ test("CI query answers a repository no row registers through the organization bo
   const docsBranch = { ...docs, ref: "refs/heads/feature", workflow_ref: "jive-sh/docs/.github/workflows/pipeline.yml@refs/heads/feature" };
   const state = () =>
     t.run(async (ctx) => ({
-      organizations: await ctx.db.query("organizations").collect(),
-      repositories: await ctx.db.query("codeRepositories").collect(),
-      sessions: await ctx.db.query("pipelineSessions").collect(),
+      organizations: await ctx.db.query("organizations").withIndex("by_creation_time").take(256),
+      repositories: await ctx.db.query("codeRepositories").withIndex("by_creation_time").take(256),
+      sessions: await ctx.db.query("pipelineSessions").withIndex("by_creation_time").take(256),
     }));
   const before = await state();
 

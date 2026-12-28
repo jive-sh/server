@@ -144,7 +144,7 @@ export const list = query({
     const devices = await ctx.db
       .query("linkedDevices")
       .withIndex("by_account", (q) => q.eq("accountId", session.accountId))
-      .collect();
+      .take(256);
     const listed = Arr.getSomes(await Promise.all(devices.map((device) => showDevice(ctx.db, device, session))));
     return {
       activeWithinMs: ACTIVE_WITHIN_MS,
@@ -632,6 +632,8 @@ async function takeApproval(
 }
 
 const isDeviceless = (row: Pick<Doc<"sessions">, "deviceId">): boolean => Option.isNone(Option.fromUndefinedOr(row.deviceId));
+const encodeNoDevice = Schema.encodeSync(Schema.Tuple([Schema.Literal("deviceId"), Schema.OptionFromUndefinedOr(Schema.Never)]));
+const encodeNoSessionAdmin = Schema.encodeSync(Schema.Tuple([Schema.Literal("sessionAdmin"), Schema.OptionFromUndefinedOr(Schema.Never)]));
 
 /**
  * Run by every deploy: gives each live session and phone approval registered before 0.26.0 a device of its own, with only
@@ -644,7 +646,7 @@ export const backfill = internalMutation({
     const unexpired = await ctx.db
       .query("sessions")
       .withIndex("by_expiry", (q) => q.gt("expiresAt", Date.now()))
-      .collect();
+      .take(1024);
     const sessions = unexpired.filter((session) => !isRevoked(session) && isDeviceless(session));
     for (const session of sessions) {
       const deviceId = await insertDevice(ctx.db, {
@@ -658,7 +660,7 @@ export const backfill = internalMutation({
       const passkeys = await ctx.db
         .query("passkeys")
         .withIndex("by_account", (q) => q.eq("accountId", session.accountId))
-        .collect();
+        .take(256);
       const candidates = passkeys.filter(({ createdAt }) => createdAt <= session.createdAt);
       const maybeOnly = candidates.length === 1 ? Arr.head(candidates) : Option.none();
       await ctx.db.patch(session._id, {
@@ -669,39 +671,52 @@ export const backfill = internalMutation({
         ),
       });
     }
-    const machines = await ctx.db.query("machines").collect();
-    for (const machine of machines) {
-      // A machine nobody named has its OS name in place of a nickname.
-      const maybeNickname = Option.contains(Option.fromUndefinedOr(machine.osName), machine.name) ? Option.none() : Option.some(machine.name);
-      const maybeKnown = await computerWithKey(ctx.db, { accountId: machine.accountId, publicKey: machine.publicKey });
-      if (Option.isSome(maybeKnown)) {
-        const known = maybeKnown.value;
-        await ctx.db.patch(known._id, {
-          trusted: known.trusted || machine.trusted,
-          ...optionalField(
-            "nickname",
-            Option.orElse(Option.fromUndefinedOr(known.nickname), () => maybeNickname),
-          ),
-          firstSeenAt: Math.min(known.firstSeenAt, machine.firstApprovedAt),
-        });
-      } else {
-        await insertDevice(ctx.db, {
-          accountId: machine.accountId,
-          kind: "computer",
-          publicKey: machine.publicKey,
-          keyStorage: machine.keyStorage,
-          trusted: machine.trusted,
-          firstSeenAt: machine.firstApprovedAt,
-          lastSignedInAt: machine.lastApprovedAt,
-          ...optionalField("nickname", maybeNickname),
-          ...Struct.pick(machine, ["osName", "lastLocation"]),
-        });
+    let machineCount = 0;
+    for (;;) {
+      const machines = await ctx.db.query("machines").withIndex("by_creation_time").take(256);
+      if (machines.length === 0) break;
+      for (const machine of machines) {
+        // A machine nobody named has its OS name in place of a nickname.
+        const maybeNickname = Option.contains(Option.fromUndefinedOr(machine.osName), machine.name) ? Option.none() : Option.some(machine.name);
+        const maybeKnown = await computerWithKey(ctx.db, { accountId: machine.accountId, publicKey: machine.publicKey });
+        if (Option.isSome(maybeKnown)) {
+          const known = maybeKnown.value;
+          await ctx.db.patch(known._id, {
+            trusted: known.trusted || machine.trusted,
+            ...optionalField(
+              "nickname",
+              Option.orElse(Option.fromUndefinedOr(known.nickname), () => maybeNickname),
+            ),
+            firstSeenAt: Math.min(known.firstSeenAt, machine.firstApprovedAt),
+          });
+        } else {
+          await insertDevice(ctx.db, {
+            accountId: machine.accountId,
+            kind: "computer",
+            publicKey: machine.publicKey,
+            keyStorage: machine.keyStorage,
+            trusted: machine.trusted,
+            firstSeenAt: machine.firstApprovedAt,
+            lastSignedInAt: machine.lastApprovedAt,
+            ...optionalField("nickname", maybeNickname),
+            ...Struct.pick(machine, ["osName", "lastLocation"]),
+          });
+        }
+        await ctx.db.delete(machine._id);
       }
-      await ctx.db.delete(machine._id);
+      machineCount += machines.length;
     }
-    const approvals = (await ctx.db.query("approvalDevices").collect()).filter(isDeviceless);
-    for (const approval of approvals) await giveApprovalDevice(ctx.db, approval);
-    return { sessions: sessions.length, machines: machines.length, approvalDevices: approvals.length };
+    let approvalCount = 0;
+    for (;;) {
+      const approvals = await ctx.db
+        .query("approvalDevices")
+        .withIndex("by_device", (q) => q.eq(...encodeNoDevice(["deviceId", Option.none()])))
+        .take(256);
+      if (approvals.length === 0) break;
+      for (const approval of approvals) await giveApprovalDevice(ctx.db, approval);
+      approvalCount += approvals.length;
+    }
+    return { sessions: sessions.length, machines: machineCount, approvalDevices: approvalCount };
   },
 });
 
@@ -724,16 +739,29 @@ export const migrateSessionAdmins = internalMutation({
   returns: v.null(),
   handler: async (ctx) => {
     // Older registrations had no link to a device. Keep their role on a placeholder until the phone checks in.
-    for (const approval of (await ctx.db.query("approvalDevices").collect()).filter(isDeviceless)) await giveApprovalDevice(ctx.db, approval);
-    for (const device of await ctx.db.query("linkedDevices").collect()) {
-      if (Option.isSome(Option.fromUndefinedOr(device.sessionAdmin))) continue;
+    for (;;) {
       const approvals = await ctx.db
         .query("approvalDevices")
-        .withIndex("by_device", (q) => q.eq("deviceId", device._id))
-        .collect();
-      await ctx.db.patch(device._id, {
-        sessionAdmin: approvals.some((approval) => approval.accountId === device.accountId && !signedOutSince(device, approval.createdAt)),
-      });
+        .withIndex("by_device", (q) => q.eq(...encodeNoDevice(["deviceId", Option.none()])))
+        .take(256);
+      if (approvals.length === 0) break;
+      for (const approval of approvals) await giveApprovalDevice(ctx.db, approval);
+    }
+    for (;;) {
+      const devices = await ctx.db
+        .query("linkedDevices")
+        .withIndex("by_session_admin", (q) => q.eq(...encodeNoSessionAdmin(["sessionAdmin", Option.none()])))
+        .take(256);
+      if (devices.length === 0) break;
+      for (const device of devices) {
+        const approvals = await ctx.db
+          .query("approvalDevices")
+          .withIndex("by_device", (q) => q.eq("deviceId", device._id))
+          .take(64);
+        await ctx.db.patch(device._id, {
+          sessionAdmin: approvals.some((approval) => approval.accountId === device.accountId && !signedOutSince(device, approval.createdAt)),
+        });
+      }
     }
   },
 });
@@ -761,7 +789,10 @@ export const phoneCheckIns = internalQuery({
   args: {},
   returns: phoneCheckInsSummary,
   handler: async (ctx) => {
-    const devices = (await ctx.db.query("linkedDevices").collect()).filter(({ kind }) => kind === "phone");
+    const devices = await ctx.db
+      .query("linkedDevices")
+      .withIndex("by_kind", (q) => q.eq("kind", "phone"))
+      .take(2048);
     const phones = Arr.getSomes(
       devices.map((device) =>
         Option.map(Option.fromUndefinedOr(device.lastCheckInAt), (lastAt) => ({ lastAt, maybeRunning: Option.fromUndefinedOr(device.running) })),

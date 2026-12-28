@@ -617,7 +617,7 @@ describe("a computer", () => {
           others: await deviceOf(other, {}),
         };
       });
-      const stored = () => t.run(({ db }) => db.query("linkedDevices").collect());
+      const stored = () => t.run(({ db }) => db.query("linkedDevices").withIndex("by_creation_time").take(256));
       const before = await stored();
       for (const { from, into } of [
         { from: rows.withKey, into: rows.unknown },
@@ -1138,7 +1138,7 @@ describe("removing a passkey", () => {
         const nickname = "Lapsed " + crypto.randomUUID();
         await importRows("linkedDevices", [{ accountId, kind: "phone", trusted: false, sessionAdmin: true, firstSeenAt: 1, nickname }]);
         const deviceId = await inlineText(
-          `return (await ctx.db.query("linkedDevices").withIndex("by_account", (q) => q.eq("accountId", "${accountId}")).collect()).find(({ nickname }) => nickname === "${nickname}")._id`,
+          `return (await ctx.db.query("linkedDevices").withIndex("by_account", (q) => q.eq("accountId", "${accountId}")).take(256)).find(({ nickname }) => nickname === "${nickname}")._id`,
         );
         const sessionToken = `jive_lapsed-${crypto.randomUUID()}`;
         await importRows("sessions", [
@@ -1295,7 +1295,7 @@ describe("another account", () => {
       const mine = await inlineQuery(
         'return (await ctx.db.query("deviceEvents").withIndex("by_request", (q) => q.eq("requestId", "' +
           request.requestId +
-          '")).collect()).map(({ accountId, outcome, deviceId, decidedBySessionId }) => ({ accountId, outcome, filed: deviceId !== undefined, decided: decidedBySessionId !== undefined })).sort((a, b) => a.outcome < b.outcome ? -1 : 1)',
+          '")).take(256)).map(({ accountId, outcome, deviceId, decidedBySessionId }) => ({ accountId, outcome, filed: deviceId !== undefined, decided: decidedBySessionId !== undefined })).sort((a, b) => a.outcome < b.outcome ? -1 : 1)',
       );
       expect(mine).toEqual([
         { accountId: await accountIdOf(stranger.username), outcome: "approved", filed: true, decided: true },
@@ -1377,7 +1377,7 @@ describe("what is stored and handed out", () => {
       const day = 24 * 60 * 60 * 1000;
       const event = (outcome: string, at: number) => ({ accountId, deviceId, at, event: "request", outcome });
       const counts = async () =>
-        await inlineQuery(`const rows = await ctx.db.query("deviceEvents").withIndex("by_device", (q) => q.eq("deviceId", "${deviceId}")).collect();
+        await inlineQuery(`const rows = await ctx.db.query("deviceEvents").withIndex("by_device", (q) => q.eq("deviceId", "${deviceId}")).take(256);
       const count = (outcome) => rows.filter((row) => row.outcome === outcome).length;
       return { signedIn: count("signedIn"), approved: count("approved"), refused: count("refused"), expired: count("expired"), pending: count("pending") }`);
       await importRows("deviceEvents", [event("expired", Date.now() - 91 * day), event("expired", Date.now() - 89 * day)]);
@@ -1427,7 +1427,7 @@ describe("what is stored and handed out", () => {
       await importRows("deviceEvents", [...events(deviceId, Date.now() - 100_000), ...events(moving, Date.now() - 50_000)]);
       await phone(second, secret);
       const kept = await inlineQuery(
-        `return (await ctx.db.query("deviceEvents").withIndex("by_device", (q) => q.eq("deviceId", "${deviceId}")).collect()).filter(({ outcome }) => outcome === "expired").length`,
+        `return (await ctx.db.query("deviceEvents").withIndex("by_device", (q) => q.eq("deviceId", "${deviceId}")).take(256)).filter(({ outcome }) => outcome === "expired").length`,
       );
       expect(kept).toBe(50);
     },
@@ -1446,7 +1446,7 @@ describe("what is stored and handed out", () => {
       );
       await importRows("linkedDevices", [{ accountId, kind: "unknown", trusted: false, firstSeenAt: 1, nickname: "Kept" }]);
       const count = async () =>
-        await inlineQuery(`return (await ctx.db.query("linkedDevices").withIndex("by_account", (q) => q.eq("accountId", "${accountId}")).collect()).length`);
+        await inlineQuery(`return (await ctx.db.query("linkedDevices").withIndex("by_account", (q) => q.eq("accountId", "${accountId}")).take(1024)).length`);
       expect(await count()).toBe(452);
       // A row's age is when it was created, so the bound is put after now for these to be old.
       await convex(["run", "linkedDevices:prune", JSON.stringify({ page: withNulls({ before: Option.some(Date.now() + 60_000), cursor: Option.none() }) })]);
