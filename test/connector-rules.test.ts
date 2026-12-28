@@ -2,12 +2,10 @@ import { afterEach, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { defineSchema, queryGeneric } from "convex/server";
 import { v } from "convex/values";
-import { Effect, Option, Result } from "effect";
+import { Option } from "effect";
 import { api } from "../convex/_generated/api";
-import { SHARED_PIPELINE_WORKFLOW_REF, authorizeSharedPipelineDeployJob } from "../convex/model/connectorPermissions";
 import { CALLBACK_PATH, oauthAuthorization } from "../convex/model/connectorOAuth";
 import { validConnectorInputs } from "../convex/model/connectorSignInContract";
-import { authorizePipelineIdentity } from "../convex/model/pipelineCaller";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
 
@@ -192,11 +190,6 @@ test("an expired npm session isn't listed, and recorded packages and repositorie
         Promise.resolve({ packagesOfCodeRepositories: queryGeneric({ args: { codeRepositoryIds: v.array(v.string()) }, handler: () => [] }) }),
     });
   }
-  t.registerComponent("accountKeys", defineSchema({}), {
-    "./_generated/api.js": () => Promise.resolve({}),
-    "./npmConnection.ts": () =>
-      Promise.resolve({ status: queryGeneric({ args: { organizationId: v.string() }, handler: () => ({ hasToken: false, passkeyRegistered: false }) }) }),
-  });
   const shown = async (kind: string) => {
     const { categories } = await t.query(api.organizations.connectorGroups, { sessionToken: "session", name: "acme" });
     return categories
@@ -226,27 +219,4 @@ test("an expired npm session isn't listed, and recorded packages and repositorie
   expect(await boundTo()).toEqual([Option.some({ ...bound, resourceName: ids.repository })]);
   connections.set("gitHostGithub", ["never"]);
   expect(await boundTo()).toEqual([Option.some({ ...bound, resourceName: "acme/site" })]);
-});
-
-test("a job is refused for a repository claim that isn't owner/name, and a deploy job for another event, each by its own step", () => {
-  const claims = {
-    issuer: "https://token.actions.githubusercontent.com",
-    repository_id: "1",
-    repository_owner_id: "2",
-    event_name: "push",
-    runner_environment: "github-hosted",
-    ref_protected: "true",
-    workflow_ref: "acme/site/.github/workflows/pipeline.yml@refs/heads/main",
-    job_workflow_ref: SHARED_PIPELINE_WORKFLOW_REF,
-    ref: "refs/heads/main",
-  };
-  const isAllowed = (repository: string) => Result.isSuccess(Effect.runSync(Effect.result(authorizePipelineIdentity({ ...claims, repository }))));
-  expect(isAllowed("acme/site")).toBe(true);
-  for (const repository of ["acme", "acme/", "/site", "acme/site/more", ""]) expect(isAllowed(repository)).toBe(false);
-  // The type names no other event, so the job is read from JSON, as a claim is.
-  const jobFrom = (eventName: string) =>
-    JSON.parse(JSON.stringify({ ref: "refs/heads/main", refProtected: true, eventName, jobWorkflowRef: SHARED_PIPELINE_WORKFLOW_REF }));
-  const mayDeploy = (eventName: string) => Result.isSuccess(Effect.runSync(Effect.result(authorizeSharedPipelineDeployJob(jobFrom(eventName)))));
-  expect(mayDeploy("workflow_dispatch")).toBe(true);
-  expect(mayDeploy("pull_request")).toBe(false);
 });

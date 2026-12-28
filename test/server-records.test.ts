@@ -29,7 +29,6 @@ const setUp = () =>
   convexTest(schema, {
     "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
     "../convex/computeWorkers.ts": () => import("../convex/computeWorkers"),
-    "../convex/deploys.ts": () => import("../convex/deploys"),
     "../convex/feedback.ts": () => import("../convex/feedback"),
     "../convex/linkedDevices.ts": () => import("../convex/linkedDevices"),
     "../convex/organizations.ts": () => import("../convex/organizations"),
@@ -100,12 +99,6 @@ test("a removed post keeps neither its author, its words nor its package", async
   expect(await t.run(({ db }) => db.query("feedbackPosts").collect())).toEqual([
     { _id: postId, _creationTime: expect.any(Number), section: "workflows", title: "", body: "", createdAt: 1, visible: false, score: 3 },
   ]);
-});
-
-test("a deploy stops at a registered organization whose managed server isn't recorded", async () => {
-  await expect(setUp().action(internal.deploys.afterDeploy, { sourceCommitSha: "commit", environment: "latest" })).rejects.toThrow(
-    "needs its existing managed deployment recorded before deploying",
-  );
 });
 
 test("compute is granted only to a repository of the owner's organization", async () => {

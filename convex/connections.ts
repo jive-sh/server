@@ -3,89 +3,11 @@ import { Option, Struct } from "effect";
 import { connectorSignInIdentityArgs, pollSignIn, startSignIn } from "./connectorSignIns";
 import { connectorInputs, signInResult } from "./model/connectorSignInContract";
 import { components, internal } from "./_generated/api";
-import { action, internalAction, internalMutation, internalQuery, query } from "./_generated/server";
+import { action, internalMutation, internalQuery, query } from "./_generated/server";
 import { signedInAccount } from "./model/organizationOwner";
 import { isOwnerOf, organizationNamed } from "./model/organizationMembership";
 import { accountOf, extendedSession, NOT_SIGNED_IN } from "./model/sessions";
 import { githubUsesOfAccount, isJiraAuthorization, isOneTimeCode } from "./model/systemConnections";
-import { mintSecret, sha256Hex } from "./model/tokens";
-
-/**
- * The older npm credential path is used by the server's registered organizations. The generic sign-in
- * uses the npm connector directly for organizations without a legacy credential.
- *
- * A deployment admin can still rotate a legacy credential through a single-use request. No client can read it back.
- */
-
-/** How long a connection request can be redeemed. */
-const REQUEST_MS = 5 * 60 * 1000;
-
-/**
- * Issues a request to connect the organization's npm account: a random id, of which only the SHA-256 is stored,
- * redeemable once within 5 minutes, and the deployment URL to redeem it at. An action, because only actions get
- * real randomness; queries and mutations are deterministic.
- */
-export const openNpmConnectionRequest = internalAction({
-  args: { organizationName: v.string() },
-  returns: v.object({ requestId: v.string(), deploymentUrl: v.string() }),
-  handler: async (ctx, { organizationName }) => {
-    const deploymentUrl = Option.getOrThrowWith(
-      Option.fromUndefinedOr(process.env["CONVEX_CLOUD_URL"]),
-      () => new Error("CONVEX_CLOUD_URL is not set on this deployment"),
-    );
-    const requestId = mintSecret("");
-    await ctx.runMutation(internal.connections.storeNpmConnectionRequest, { organizationName, requestHash: await sha256Hex(requestId) });
-    return { requestId, deploymentUrl };
-  },
-});
-
-export const storeNpmConnectionRequest = internalMutation({
-  args: { organizationName: v.string(), requestHash: v.string() },
-  returns: v.null(),
-  handler: async (ctx, { organizationName, requestHash }) => {
-    const organization = Option.getOrThrowWith(
-      await organizationNamed(ctx.db, organizationName),
-      () => new Error(`no organization is named ${organizationName}`),
-    );
-    await ctx.db.insert("connectionRequests", { organizationId: organization._id, connector: "npm", requestHash, expiresAt: Date.now() + REQUEST_MS });
-  },
-});
-
-/** Deletes the request whatever its state, and returns its organization if it was unexpired. */
-export const redeemNpmConnectionRequest = internalMutation({
-  args: { requestHash: v.string() },
-  returns: v.union(v.null(), v.id("organizations")),
-  handler: async (ctx, { requestHash }) => {
-    const maybeRequest = Option.fromNullOr(
-      await ctx.db
-        .query("connectionRequests")
-        .withIndex("by_request_hash", (q) => q.eq("requestHash", requestHash))
-        .unique(),
-    );
-    if (Option.isNone(maybeRequest)) return;
-    await ctx.db.delete(maybeRequest.value._id);
-    if (maybeRequest.value.expiresAt <= Date.now()) return;
-    return maybeRequest.value.organizationId;
-  },
-});
-
-/**
- * Stores the organization's npm account in `accountKeys`, sealed: a token from that person's npm login. Public, but
- * it acts only with an unexpired request id from `openNpmConnectionRequest`, which it spends. Replaces any npm
- * connection the organization had. Never logs or returns the credential.
- */
-export const completeNpmConnection = action({
-  args: { requestId: v.string(), token: v.string() },
-  returns: v.null(),
-  handler: async (ctx, { requestId, token }) => {
-    const organizationId = Option.getOrThrowWith(
-      Option.fromNullOr(await ctx.runMutation(internal.connections.redeemNpmConnectionRequest, { requestHash: await sha256Hex(requestId) })),
-      () => new Error("the connection request is unknown, already used or expired; run connect-npm again"),
-    );
-    if (token.trim() === "") throw new Error("the npm token is empty");
-    await ctx.runAction(components.accountKeys.npmConnection.save, { organizationId, token });
-  },
-});
 
 const system = v.literal("github");
 const refusal = v.object({ status: v.literal("refused"), reason: v.string() });

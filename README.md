@@ -6,29 +6,26 @@ extends [`jive-abstract-backend-convex`](https://github.com/jive-sh/jive-abstrac
 push the functions and publish the generated client. Design: the Jive API v1 design doc
 (`packages/@jive-sh/jive/docs/jive_api_v1_design.md` in the chaine monorepo).
 
-So far it does three things: **people sign in** with their `jive.sh` passkey and act through sessions, which a
-browser or a program (a CLI, the Jive daemon) holds alike; it **signs with each account's SSH key**, which it holds so
-no client has to; and **`provision`**, which a pipeline's deploy job, or the person who owns the organization, calls
-with their session to make sure a resource instance (an npm package) exists before the pipeline uses it.
+So far it focuses on **account sign-in and organization management**: people sign in with their `jive.sh` passkey and
+act through sessions, which a browser or a program (a CLI, the Jive daemon) holds alike, manage organizations, linked
+devices, and connectors, and issue scoped organization access/worker tokens. CI pipeline auth, `NPM_TOKEN` issuance,
+and deploy-time provisioning live on each organization's own Convex server (`jive-abstract-organization`), never on
+`@jive-sh/server`.
 
 ## Signing in, and sessions
 
 Every Jive call takes a **session token** (`jive_…`) as its `sessionToken` argument and nothing else (Alex,
 2026-10-28: "There's a session token. That's it"). A token is returned once, when its session opens; only its SHA-256
-is stored. Alex (2026-11-01): "a session should only be obtainable via human passkey, cicd oidc token exchange, or
-jive mints a token and hands it off to a compute provider running an agent workflow". Two of those exist:
+is stored.
 
 | Way in | Session | Opened by | Lasts |
 | --- | --- | --- | --- |
 | A person's passkey | A person's (`sessions`) | `auth:register`, `auth:signIn`, or `signInRequests:claim` for a program whose request a passkey approved | A day after its last use (below), revocable with `sessions:signOut` |
-| A deploy job's GitHub Actions ID token | A code repository's pipeline (`pipelineSessions`) | `pipelineSessions:signIn` (below) | 1 hour, deleted when it expires |
 
-The third, a session Jive mints for a compute provider running an agent workflow, waits on the compute resource kind.
-Each table has one function that writes it, `insertAccountSession` (`convex/model/sessions.ts`) and
-`insertPipelineSession` (`convex/model/pipelineSessions.ts`), and `test/sessions.test.ts` fails if any other file in
-`convex/` inserts a session or calls either from anywhere but the check before it. A function that acts for a person
-starts with `liveSession`, one that acts for a pipeline with `livePipelineSession`; neither accepts the other's
-token.
+Only `insertAccountSession` (`convex/model/sessions.ts`) inserts sessions, and `test/sessions.test.ts` fails if any
+other file in `convex/` inserts a session or calls it from anywhere but the check before it. A function that acts for a
+person starts with `liveSession`. CI pipelines authenticate directly to their organization's server via GitHub Actions
+OIDC (`jive org` CLIs) and never open sessions on `@jive-sh/server`.
 
 **A person's session lasts a day after its last use** (Alex, 2026-11-06: "Let's do session length of a day and then
 the each use you talked about extends the expiry to a day after that moment of use"). It ends a day after sign-in, and
@@ -38,12 +35,11 @@ The server checks the session before moving its expiry.
 Each successful signed-in check-in renews the account session for 24 hours. Online computers use
 their regular daemon check-in. Visible app and web clients can also call `sessions:renew` on opening, returning to
 view and while a person is reading. Background queries and notification delivery leave the expiry alone.
-Pipeline session lifetimes are independent.
 
 Queries (`ssh:publicKey`, `accounts:me`, `approvalDevices:list`) cannot write in Convex, so they check the session
 without moving its end. There is no upper limit: a session used at least once a day never ends, until it is signed
 out. The end a client got at sign-in goes stale with the first use, so `accounts:me` returns the current one as
-`sessionExpiresAt`. Pipeline sessions keep their fixed hour. `test/end-to-end.test.ts` runs the rule with the
+`sessionExpiresAt`. `test/end-to-end.test.ts` runs the rule with the
 rest of the path: passkey sign-up, the key, a program's sign-in, `ssh:publicKey`, `ssh:sign` checked by
 `ssh-keygen -Y verify`, the end moving, and an ended session refused.
 
@@ -215,20 +211,7 @@ joins it yet.
 `organizations:list` returns only the organizations the account is a member of, with their registered repositories and
 `convexServer` (`{ hosting, url }`) when present. `organizations:convexServerUrl({ name, sessionToken })` reads a member's
 recorded server address, or null. Without a live session or membership it returns null, just as for a missing name.
-CI jobs call `organizationBuildPlan:authenticatedUrl({ name })` with an Actions ID token passed through
-`ConvexHttpClient.setAuth`, audience `https://api.jive.sh`, never as a function argument. Convex verifies the JWT;
-the query allows narrow shared-pipeline CI jobs (`jive-sh/jive/.github/workflows/reusable-pipeline.yml@refs/heads/main`,
-`pipeline.yml`, GitHub-hosted runner) on a branch (`push` or `workflow_dispatch`) or pull request merge ref
-(`pull_request`), resolves both immutable repository and owner IDs, and returns only that repository's organization's
-recorded URL. It creates no session, key or resource. Builds and pull request jobs need no deploy environment; the
-existing pipeline sign-in, deploy-key provisioning and credential paths still require a `main` deploy job with an
-environment (`push` or `workflow_dispatch`).
-
-`organizationBuildPlan:authenticatedConnections({ name })` keeps the strict deploy-job check (`refs/heads/main`,
-`push` or `workflow_dispatch`, deploy environment) and requires an explicitly registered repository row. It returns
-the recorded URL and the attached connections' mount-qualified IDs, systems and declared resource types. It returns
-null if the caller is refused or the organization has no recorded deployment. This read leaves connection grants and
-workflow bindings in place.
+CI pipelines do not query `@jive-sh/server`: they call their organization's Convex server directly via `jive org` CLIs.
 
 **What each managed organization costs.** Convex bills Jive's team as one bill, so `organizations:usage({ sessionToken })`
 returns, to the account that owns the organizations, each managed organization's usage this calendar month (UTC), read
@@ -350,151 +333,9 @@ day later.
 
 An organization's owner adds npm from the Connectors tab and approves the session in npm's browser flow. The npm
 component seals the issued session. The organization's packages keep their repository bindings when the same account
-reconnects. Organizations with an existing legacy credential continue to use the sealed credential in `accountKeys`.
-Organization signing passkeys live on each organization's own Convex server (`jive-abstract-organization`), not on
+reconnects. Organization signing passkeys and CI deploy credential issuance (`NPM_TOKEN`, `CONVEX_DEPLOY_KEY`, GitHub
+Pages deploy keys) live on each organization's own Convex server (`jive-abstract-organization`), never on
 `@jive-sh/server`.
-
-`npmSessions` checks the Jive session and repository ownership (Who may act for an organization, below), then reads or
-marks legacy npm connection status in `accountKeys`. No person's session reads or replaces the token:
-`npmSessions:token` and `npmSessions:save`, which let any Jive account read or replace any organization's token, were
-removed in 0.18.0, with no caller in the monorepo. `connectorCredentials:issue` hands the sealed token from
-`accountKeys.npmConnection.token` to a deploy job that may hold it (below).
-
-## How a pipeline calls it
-
-Alex (2026-11-01): "We have a deploy hook in CI. That should do a `jive login --cicd` then `jive provision` for a given
-resource". The deploy job of Jive's reusable pipeline has `id-token: write`. It asks GitHub for an ID token with
-audience `https://api.jive.sh`, signs the job in with it, then calls `provision` with the session token, both over
-Convex's HTTP API. The contract, which the `jive` CLI codes against, is `@jive-sh/jive`'s
-`docs/jive_server_provision_api.md`.
-
-```http
-POST <deployment URL>/api/action
-Authorization: Bearer <GitHub Actions ID token>
-
-{ "path": "pipelineSessions:signIn", "args": {}, "format": "json" }
-```
-
-```http
-POST <deployment URL>/api/action
-
-{ "path": "provision", "args": { "sessionToken": "jive_…", "kind": "connector-package-registry", "instance": { "packageName": "@scope/name" } }, "format": "json" }
-```
-
-**Signing in.** Convex verifies the ID token itself (`convex/auth.config.ts`: a `customJwt` provider with GitHub's
-issuer, RS256, and `applicationID` `https://api.jive.sh`); the key set comes from `GITHUB_ACTIONS_JWKS`, GitHub's
-`/.well-known/jwks` in production. `signIn` answers `{ status: "signedIn", sessionToken, expiresAt }` or
-`{ status: "refused", reason }`. It checks the job (`convex/model/pipelineCaller.ts`). The token must come from:
-- `.github/workflows/pipeline.yml`;
-- a push or a manual run;
-- a GitHub-hosted runner;
-- a job that names a GitHub Actions environment;
-- a code repository registered with Jive, found by GitHub's immutable `repository_id` and `repository_owner_id` (its
-  recorded owner and name become the ones the token gives), or one
-  whose owner (`repository_owner_id`) is the GitHub account an organization is bound to (`organizations.githubOwner`),
-  which joins that organization on its first sign-in (`convex/model/pipelineSessions.ts`). So a new repository of the
-  GitHub organization jive-sh needs no registering.
-
-The session keeps the repository, the environment, the workflow file and the job's claims (`job`: `ref`,
-`refProtected`, `eventName`, `jobWorkflowRef`), and each capability decides from them: `provision` needs a protected
-branch or tag for an npm package, and for a `convex-deployment` the shared pipeline's deploy job on `main`, which a
-connector's credential needs too (below). Until 0.18.0 sign-in itself refused an unprotected ref; most jive-sh repositories leave `main` unprotected.
-
-**`provision`** is the default export of `convex/provision.ts`. So its path is `provision`, and from the typed client
-it is `api.provision.default`. It takes `{ sessionToken, kind, instance }`, and from a person also
-`pipeline: { repository: { owner, name }, environment? }`, the pipeline they provision for (What `provision` does, 1).
-It answers:
-
-| Answer | Meaning |
-| --- | --- |
-| `{ status: "ready", instanceId, instance, outputs? }` | The instance exists: publish now, by trusted publishing, or deploy to it. `outputs` is what the caller needs to use it, when the kind has any (a `convex-deployment`'s `hosting`, `url` and `deployKey` or `adminKey`), possibly secret; `jive provision` prints it on stdout. |
-| `{ status: "inProgress", retryAfterSeconds }` | Another deploy job is provisioning it; ask again after `retryAfterSeconds`. |
-| `{ status: "personNeeded", reason, url }` | npm wants a person's second factor on its page `url`. The connector's `resultUrl` stays inside the server. |
-| `{ status: "refused", reason }` | Don't publish; `reason` says what to change. |
-
-Any other failure is a function error, and the deploy fails without publishing.
-
-`packages:provision({ sessionToken, registry: "npm", packageName })` is what jive-abstract-library 0.8.0's deploy
-calls. It is `provision` for kind `connector-package-registry`, in its older shape: `ready`, `inProgress`, or
-`refused`, with `personNeeded` turned into `refused` naming the page. It goes away once callers move to the CLI.
-
-## What `provision` does
-
-1. **Who asks** (`convex/provision.ts`), read from the session token alone. Alex (2026-11-29): "I've told you 1k+ times
-   that jive provision APIs take a session token or a pipeline OIDC token".
-   - **A deploy job**, with the pipeline session its OIDC token was exchanged for. It must run on a protected branch or
-     tag, except for `convex-deployment`, whose job must be the shared pipeline's deploy job on `main` after a push or a
-     manual run. Its claims say which repository and environment it is, and it names none.
-   - **A person**, with their session (`model/provisionCaller.ts`). They name the pipeline that will use what is
-     provisioned: its repository, and its GitHub Actions environment when the kind needs one. The repository must be
-     registered to an organization whose record names their account as its owner (below). A repository registered to
-     none, and one of another account's organization, are refused with the same words. A person's session carries no
-     claims: passing a job's is an argument error.
-
-   A token that opens no live session of either kind is refused.
-2. **Which implementation:** the caller names the kind, never the implementation (Alex, 2026-11-01: "it should
-   probably only be provisioning the abstract. so `jive provision connector-package-registry` and then it talks to
-   the jive org which should have one impl configured"). The session's organization configures one implementation
-   per kind (`resourceImplementations`). `convex/model/resourceKinds.ts` lists the kinds and their implementation names: `connector-package-registry`, with `jive-connector-package-registry-npm`, and
-   `convex-deployment`, with `jive-connector-backend-host-convex` (below). These are
-   refused, each with the organization and the kind named:
-   - an unknown kind;
-   - an organization with no implementation configured for the kind;
-   - a configured implementation this server didn't install.
-3. **The implementation's standard call** (`convex/model/packageRegistryNpm.ts` for npm): it checks the instance is
-   `{ packageName }`, selects the organization's active npm connection and calls `packageRegistryNpm` (mounted with
-   `jive-connector-npm` under the existing component name, while keeping the persisted `resourceImplementations`
-   identifier `jive-connector-package-registry-npm`).
-   The connector:
-   - binds the package to the code repository that first provisioned it;
-   - claims it, so two deploy jobs don't act at once;
-   - creates the `0.0.0` placeholder if it's missing;
-   - keeps or replaces the trusted publisher for the repository, `pipeline.yml` and the environment;
-   - records the package in its own tables.
-
-   Its README has the details.
-
-For a person, the trusted publisher is the named pipeline's: npm admits the pipeline, never the person, so a person
-provisions what that pipeline will use. The environment is required, and never empty, since npm reads a publisher with no
-environment as one that admits every job. Neither asker is handed the npm token.
-
-npm asks for the account's second factor before publishing the placeholder or changing trusted publishers. The
-connector never answers it: it hands back npm's own page, where a person answers, so `provision` answers
-`personNeeded`. A provisioning that needs no write (the package exists and its publisher for the job has published)
-answers `ready`.
-
-### The `convex-deployment` kind
-
-`jive provision convex-deployment <organization>` hands an organization package's deploy job its organization's Convex
-server and the key that deploys to it. The instance is `{ name }`, the name of the organization the calling repository
-belongs to; any other name is refused, so a repository deploys only its own organization's server.
-`convex/model/convexDeploymentOrganization.ts`, the implementation `jive-connector-backend-host-convex`, reads
-the organization's `convexServer` and answers `ready` with `outputs` `{ hosting: "managed", url, deployKey }`, a key
-minted for that call, expiring after an hour and never stored, or, to a deploy job only,
-`{ hosting: "selfHosted", url, adminKey }`: that key doesn't expire and the owner supplied it, so a person is refused it. A deploy
-job gets it only from Jive's shared pipeline on the default branch; a person, only as the organization's owner, decided
-again before the binding and inside it. Everything after that is the same for both: the repository is the one the server
-is bound to, which is the one the organization's registration names, or else the first provisioned for. All of that is
-decided before anything is bound or minted, and a key is never minted for this server's own project, whatever a row
-says. A key minted for a person is named `jive-<owner>-<repository>-person-<time>` at Convex, and for a deploy job
-`jive-<owner>-<repository>-<time>`. An organization with no server
-is refused, naming it. `organizations:create` configures this implementation for every organization it creates.
-
-Since 0.31.0 the deploy job's branch needs no protection on GitHub, which protects no branch of a private repository on a
-free plan. So whoever can push to `main` of the repository a server is bound to deploys to that server. That rests on
-that repository's write access, and on jive-sh/jive's own `main`, which the shared pipeline runs from and which every
-such key trusts.
-
-A server bound to nothing, of an organization whose registration names no repository, is bound by the first of that
-organization's repositories to ask. To choose it, name the repository when the organization is made, in its registration,
-or have its owner run `jive provision convex-deployment` for that repository with their own session before any pipeline
-does.
-
-The Management API calls are in `convex/model/convexManagementApi.ts`, the same requests jive-abstract-backend-convex's
-deploy makes. `CONVEX_MANAGEMENT_API_URL`, unset in production, points them at a fake in tests.
-
-Until 0.19.0 this kind created a deployment per name, bound to the repository that first asked. That is replaced: each
-organization has one server, created with the organization.
 
 ## Who may act for an organization
 
@@ -626,123 +467,32 @@ An organization's server trusts it with this provider in its `convex/auth.config
 Jive's app-access public key once created and the existing worker public key when present. Worker signing does not
 use the app-access key.
 
-## Handing a connector's credential to a pipeline
-
-Alex (2026-11-29): "I think we need to work towards a jive api which venda the right connector tokens to the asking
-pipeline based on the pipeline step permissions from the OIDC token because it's not sustainable for me to continually
-mint new npm tokens." Before 0.18.0 every repository that published to npm needed an `NPM_TOKEN` secret of its own,
-pasted in by hand. Now the organization connects npm once, Jive holds the token, and a deploy job asks Jive for it.
-
-1. The deploy job of Jive's shared pipeline (jive-sh/jive's `reusable-pipeline.yml`) runs its Setup Secrets step.
-   Every secret its package lists in `jive.cicd.requiredSecrets` that the repository doesn't set is asked of Jive.
-2. The job signs in with its GitHub Actions ID token (`pipelineSessions:signIn`, above).
-3. It calls `connectorCredentials:issue({ sessionToken, variables: ["NPM_TOKEN"] })`. The answer is
-   `{ issued: { NPM_TOKEN: "…" }, refused: [{ variable, reason }] }`, and the step masks each value before writing it
-   to the job's environment.
-4. `convex/connectorCredentials.ts` finds the connector providing each variable (`convex/model/connectors.ts`). The
-   connector checks the job's claims, then issues its credential.
-
-**Who may hold npm's token** comes from Jive, never from the asking repository
-(`authorizeSharedPipelineDeployJob` in `convex/model/connectorPermissions.ts`). The job must:
-- run the shared pipeline, released from jive-sh/jive's `main`: `job_workflow_ref` is exactly
-  `jive-sh/jive/.github/workflows/reusable-pipeline.yml@refs/heads/main`. A repository's own workflow is refused, and so
-  is a pull request's added step or the shared pipeline at another jive-sh/jive branch;
-- run on the default branch, `refs/heads/main` by Jive's convention, since the ID token names no default branch;
-- run after a push or a manual run. A fork's pull request and `pull_request_target` are refused at sign-in;
-- be the deploy job, the only one with an environment; sign-in refuses the build job;
-- belong to a repository of an organization registered with Jive (sign-in, above).
-
-The deploy job still runs the package's own `jive:cicd:deploy` hook. So a writer of the repository can read the token
-in that job, as they could read a repository secret before. The rules keep the token from every other job and every
-other repository.
-
-**npm's route.** The connector hands over the organization's stored token itself (`convex/model/npmConnector.ts`). It
-does not mint a token per job, limited to the repository's packages and a day. npm creates a token only with the
-account's password and a one-time password ("Always required for this endpoint", and a token that bypasses 2FA gets
-403: [createToken](https://api-docs.npmjs.com/#tag/Tokens/operation/createToken)). Answering npm's second factor
-unattended is separate work. npm's trusted publishing (OIDC) was the other candidate. It is stronger, a publish-only
-credential for one package that npm mints for the job, but it doesn't fit yet:
-- a trusted publisher can be added only to a package that already exists;
-- adding one needs a one-time password ([configureTrustedPublisher](https://api-docs.npmjs.com/#tag/Trust/operation/configureTrustedPublisher));
-- npm matches the calling `pipeline.yml`, which every writer of the repository controls, never the shared pipeline
-  ([troubleshooting](https://docs.npmjs.com/trusted-publishers#troubleshooting)).
-
-So the stored token's packages and expiry are the ones it was created with: up to 90 days for a read-write granular
-token ([about-access-tokens](https://docs.npmjs.com/about-access-tokens#about-granular-access-tokens)). npm also says
-direct publishing with a token that bypasses 2FA "will be removed in January 2027"
-([about-access-tokens](https://docs.npmjs.com/about-access-tokens#direct-publishing-is-being-deprecated)). Both point
-at the same next step: once the second-factor work lands, this connector mints each job a one-day token for its
-repository's packages.
-
-**Decided** (the chaine Command Thread, 2026-11-29): handing out the organization's stored token is the default in
-effect. The connector moves to minting a one-day token per job, limited to the repository's packages, once the npm
-second-factor work lands. That move has a deadline: npm removes direct publishing with a token that bypasses 2FA in
-January 2027, and from then on the stored token can no longer publish.
-
-**Where jive-sh's token comes from.** jive-sh's npm account is the one this server's own pipeline already publishes
-`@jive-sh/server-client` with, from its `NPM_TOKEN` secret. The deploy copies that secret into the deployment variable
-`NPM_TOKEN` (`fromSecret` in `package.json`). Its after-deploy step stores it, sealed, as jive-sh's npm connection
-(`npmConnectionFromDeploymentVariable` in `convex/model/registrations.ts`). Replacing that one secret on
-jive-sh/server and deploying rotates that organization's existing credential. Organizations without a legacy
-credential connect npm in Jive.
-
-**Adding a connector** (Cloudflare, Expo and GitHub are next) is one module implementing `Connector`, listed in
-`CONNECTORS`:
-- its `variables`, the names packages already list in `requiredSecrets` (`CLOUDFLARE_API_TOKEN`);
-- its `authorize`, a rule from `connectorPermissions.ts` or a new one;
-- its `issue`, which reads the organization's credential.
-
-The pipeline needs no change.
-
 ## Records
 
-`convex/schema.ts`: `accounts`, `passkeys`, `webAuthnChallenges`, `sessions`, `pipelineSessions`,
-`signInRequests`, `linkedDevices`, `deviceEvents`, `approvalDevices`, `organizations`, `connectionRequests`, `codeRepositories`, `resourceImplementations`. Other
+`convex/schema.ts`: `accounts`, `passkeys`, `webAuthnChallenges`, `sessions`,
+`signInRequests`, `linkedDevices`, `deviceEvents`, `approvalDevices`, `organizations`, `codeRepositories`. Other
 components hold the rest:
-- `accountKeys` holds SSH keys, legacy npm connections, access token signing keys, worker signing keys, and each self-hosted Convex server's admin key.
+- `accountKeys` holds SSH keys, access token signing keys, worker signing keys, and each self-hosted Convex server's admin key.
 - The npm connector holds each provisioned package and its claims.
 
 A deploy is pushed over the connections organizations already have, so each connector's new version has to read what the
 earlier ones stored. `test/stored-connections.test.ts` reads, refuses and renews rows that 0.69.7 stored through every
 connector, with fakes' tokens. Convex refuses a push whose tables don't accept a stored row, and the running version stays.
 
-Challenges, sign-in requests and pipeline sessions are deleted by a scheduled function when they expire.
+Challenges and sign-in requests are deleted by a scheduled function when they expire.
 
-A credential (for npm: the token) is stored sealed, never in the clear: AES-256-GCM under `CONNECTION_KEY`, as
+A credential is stored sealed, never in the clear: AES-256-GCM under `CONNECTION_KEY`, as
 `<nonce>.<ciphertext>` beside the key's version (`convex/model/sealing.ts`). `CONNECTION_KEY` is
 `<version>:<base64 32 bytes>`, generated once per deployment by the backend abstract.
 
 ## Scaffolding
 
-The deploy checks every stored provisioning implementation against the installed packages for its resource kind.
-It reports the number of rows it checked. If any values fail the check, it lists them and fails the release before
-the client package is published. The check reads the provisioning configuration without changing it.
-
-When enabled in the deploy manifest, `deploys:afterDeploy` registers the organizations, code repositories and resource
-implementations listed in `convex/model/registrations.ts`, idempotently, so a repository's pipeline can sign in without
-anyone running the commands below. Today it lists `open-empires`, with `open-empires/open-empires-organization` and
-`convex-deployment`, and `jive-sh`, bound to the GitHub organization jive-sh (id 214628231), with its npm connection
-stored from the deployment variable `NPM_TOKEN` on every deploy. Each registration with `managedConvexServer` (both
-today) must have its managed server recorded already: one that has none stops the deploy, and a deploy never creates a server. The same step gives every account without an SSH key
-one (`ssh:afterDeploy`), turns each recorded owner into an owner membership (`organizations:initializeMemberships`),
-records the owner of each registered organization that has none, and prints how many organizations have no owner
-membership, which no account sees, and how many registered ones have one (`organizations:membershipCounts`).
-
-The deploy manifest runs `afterDeploy:run` instead: it rewrites legacy SSH key comments (`accountKeys` `ssh:setKeyComments`), then audits the provisioning rows (`provisioningAudit:afterDeploy`).
-
-Until `codeRepositories.provision` and a CLI call that creates a connection exist, a deployment admin registers
-repositories and connections by hand.
+The deploy manifest runs `afterDeploy:run`, which rewrites legacy SSH key comments (`accountKeys` `ssh:setKeyComments`).
 
 The organization and its repository, by GitHub's ids (none of it secret):
 
 ```sh
 bunx convex run seed:organizationWithRepository '{"organizationName":"…","repository":{"repositoryId":"…","repositoryOwnerId":"…","owner":"…","name":"…"}}' --deployment <deployment>
-```
-
-The implementation the organization uses for a resource kind (one per kind):
-
-```sh
-bunx convex run seed:resourceImplementation '{"organizationName":"…","kind":"connector-package-registry","implementation":"jive-connector-package-registry-npm"}' --deployment <deployment>
 ```
 
 Alex's account was made by `seed:accountWithPasskey` (once, on production, 2026-11-01) from the passkey
@@ -752,15 +502,9 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
 
 `bun run jive:cicd:audit` checks types, lint and formatting, and runs:
 
-- `test/model.test.ts`: the pipeline sign-in checks and sealing.
-- `test/connector-permissions.test.ts`: the claims that hand npm's token to a job, through sign-in's checks, the
-  repository's organization and npm's rule. A push or a manual run of the shared pipeline's deploy job on `main` gets
-  it, an unprotected `main` included. It is refused for a fork's pull request, `pull_request_target`, another branch, a
-  tag, an organization not registered with Jive, the repository's own workflow, the shared pipeline at another branch
-  or copied into another repository, the build job, a caller other than `pipeline.yml`, and a self-hosted runner.
-- `test/sessions.test.ts`: only `insertAccountSession` and `insertPipelineSession` insert sessions, and each is called
-  only after its check.
-- `test/connect-npm.test.ts`: the hidden prompt's line handling.
+- `test/no-pipeline-auth.test.ts`: verifies zero CI pipeline auth, `NPM_TOKEN` issuance, `auth.config.ts`, `getUserIdentity`, `pipelineSessions`, `connectorCredentials`, `npmSessions`, `provision`, `packages`, `organizationBuildPlan`, `provisioningAudit`, `deploys`, `resourceImplementations`, `connectionRequests`, or `npmConnections` remain on `@jive-sh/server`.
+- `test/model.test.ts`: sealing and model checks.
+- `test/sessions.test.ts`: only `insertAccountSession` inserts sessions, and is called only after its check.
 - `test/auth.test.ts`: registration, sign-in, sign-out, an imported passkey, and a program's sign-in request, on the
   local backend through `ConvexHttpClient`, with a software passkey (`test/support/softwareAuthenticator.ts`) whose
   real WebAuthn responses `@simplewebauthn/server` verifies; a wrong origin, a reused challenge and an unknown
@@ -789,13 +533,11 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   exact current username only; the last owner can't be demoted or removed.
 - `test/organization-tabs.test.ts`, in Convex's in-memory test runtime: connectors, workflows and billing are refused to
   a nonmember, a removed member and a dead session; the team token goes only to a managed server of Jive's own team; and
-  the projected cost. `test/provision.test.ts` reads all three on a local backend.
+  the projected cost.
 - `test/ssh.test.ts`: a signed-in account's key is created once, read by `ssh-keygen -l` as ED25519, and stored
   sealed; a git commit signature assembled from `ssh:sign` the way `ssh-keygen -Y sign` assembles one over an
   agent passes the real `ssh-keygen -Y verify` (and fails for another commit); an SSH authentication blob's
   signature verifies against the public key; a made-up or revoked session, and an account with no key, are refused.
-  For the organization's npm connection: no person's session reads or replaces the token; only the organization's owner
-  reads `npmSessions:status` or calls `npmSessions:markPasskeyRegistered`, and non-owners or dead sessions are refused.
 - `test/platform-role.test.ts`: any signed-in account creates a self-hosted organization it owns; only an admin may
   start a managed one, and every other account gets the billing message at each step; renaming an account, or giving a
   second account the admin's sign-up name, grants nothing; a deploy records the admin as a registered
@@ -808,50 +550,6 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   for it, and Jive for one an admin creates; an earlier status never overwrites a later one; a status report passes only when
   signed by the billing organization's published key, for its issuer, audience, type and lifetime; a billing access
   token names only the account, for the billing audience, and ends with the session.
-- `test/provision.test.ts`, on an anonymous local Convex backend (no Convex account):
-  - **Setup:** the npm connection is made by running `connect-npm` with the token piped in.
-  - **`pipelineSessions:signIn`**, called over HTTP with RS256 tokens shaped like GitHub's and signed by a key the
-    test generates:
-    - refused: no token, a wrong audience or key, an unregistered repository, a pull request, and a job outside an
-      environment;
-    - a deploy job's session token lasts an hour, is stored only as its hash, and has its deletion scheduled at
-      expiry.
-  - **`provision`, by its bare path**, against a fake npm registry that guards every write with npm's web
-    second-factor challenge:
-    - refused: a made-up token, a person's session naming no pipeline, a deleted pipeline session, an unknown kind, an instance that
-      isn't `{ packageName }`, an organization with no implementation configured, one with no npm connection, and
-      another repository asking for the same package;
-    - a pipeline's token is refused by a person's call;
-    - a new package answers `personNeeded` with npm's page and publishes nothing;
-    - a provisioned package is `ready` with no write, with the same `instanceId` on every call;
-    - a held claim answers `inProgress`;
-    - `packages:provision` gives the same answers in its older shape.
-  - **Also:** an uninstalled implementation can't be configured, a connection request works once, and the stored
-    token is sealed in `accountKeys`.
-  - **`provision`** refuses an npm package to a job on an unprotected branch, though that job signs in. It provisions a
-    `convex-deployment` to one, when the job is the shared pipeline's deploy job on `main`; off either, it refuses.
-  - **A person provisioning for a pipeline they name:**
-    - the owner gets the server's address and a key that expires in an hour, not logged or stored, and binds the
-      repository they named; the session's expiry moves on;
-    - refused, with nothing minted or bound: another account (owning no organization, or one of its own), a repository
-      registered to none or to another account's organization, an organization with no owner, a signed-out or expired
-      session, a name two repositories carry, a session passing a job's claims or asking for a connector's credential,
-      and a deploy job naming a pipeline;
-    - the target, the binding, the registration and what a key may be minted for are decided as for a deploy job;
-    - for npm, the trusted publisher is the named repository's and environment's, and a missing or malformed environment
-      is refused;
-    - `organizations:create` records the owner and stays limited to one account, a deploy records the registered
-      organizations' owner and no other, and `organizations:usage` lists only the caller's own.
-  - **`connectorCredentials:issue`**, after the after-deploy step stored jive-sh's npm connection from the
-    deployment's `NPM_TOKEN`:
-    - a jive-sh repository nobody registered joins jive-sh on its first sign-in, once, and its deploy job gets that
-      token;
-    - a job on another branch, of the repository's own workflow, or of the shared pipeline at another branch signs in
-      but gets nothing, and no answer holds the token;
-    - a fork's pull request, and a repository of a GitHub account no organization is bound to, get no session;
-    - a variable no connector provides is refused by name beside the ones issued, and a made-up token or a person's
-      session gets nothing;
-    - an organization that never connected npm (open-empires) is refused, naming it.
 
 ## Not built yet
 

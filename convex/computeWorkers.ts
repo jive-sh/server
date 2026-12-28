@@ -8,22 +8,16 @@ import type { Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
 import { isOwnerOf, organizationNamed } from "./model/organizationMembership";
 import { signedInAccount } from "./model/organizationOwner";
-import { livePipelineSession } from "./model/pipelineSessions";
 import { NOT_SIGNED_IN } from "./model/sessions";
 
 /**
- * Running DigitalOcean workers and volumes through an organization's compute connection, for an owner's session or a
- * pipeline session of one of the organization's repositories. These calls write no grant: each acts as its caller's
- * holder (`repository:<codeRepositoryId>` for a pipeline, as npm's mount names it, or `account:<accountId>` for an
- * owner), and the component refuses whatever that holder hasn't been granted. A pipeline whose repository joined the
- * organization therefore runs nothing until an owner grants it, through `allow`.
+ * Running DigitalOcean workers and volumes through an organization's compute connection, for an owner's session.
+ * These calls write no grant: each acts as its caller's holder (`account:<accountId>`), and the component refuses
+ * whatever that holder hasn't been granted.
  *
  * The provider's grants, as the component checks them: creating a worker needs `run` on its pool (`decomp`); reading
  * or removing it needs `run` on the worker itself (`decomp/build`) or on every worker (`*`); mounting a volume needs
  * `mount` on that volume; creating or removing a volume needs `administer` on it.
- *
- * This lets an owner or a pipeline start a worker today. p-worker.md tracks the separate decision about which
- * service starts workflow workers.
  */
 
 const refused = (reason: string) => ({ status: "refused", reason }) as const;
@@ -34,21 +28,15 @@ const refusal = v.object({ status: v.literal("refused"), reason: v.string() });
 const callerArgs = { sessionToken: v.string(), organizationName: v.string() };
 /** What `callerOf` answers. It declares no `returns`, so the generated `internal` types its answer as any, and `resolved` names it with this type instead. */
 type CallerAnswer =
-  | { readonly status: "allowed"; readonly kind: "pipeline" | "owner"; readonly organization: Id<"organizations">; readonly holder: string }
+  | { readonly status: "allowed"; readonly kind: "owner"; readonly organization: Id<"organizations">; readonly holder: string }
   | Infer<typeof refusal>;
 const askCaller = makeFunctionReference<"query", ObjectType<typeof callerArgs>, CallerAnswer>("computeWorkers:callerOf");
 
-/** Who is calling: the organization's owner, or a pipeline of one of its repositories, as the holder its grants name. */
+/** Who is calling: the organization's owner, as the holder its grants name. */
 export const callerOf = internalQuery({
   args: callerArgs,
   handler: async (ctx, { sessionToken, organizationName }): Promise<CallerAnswer> => {
     const maybeOrganization = Option.map(await organizationNamed(ctx.db, organizationName), ({ _id }) => _id);
-    const maybePipeline = await livePipelineSession(ctx.db, sessionToken);
-    if (Option.isSome(maybePipeline)) {
-      const { organizationId, codeRepositoryId } = maybePipeline.value;
-      if (!Option.contains(maybeOrganization, organizationId)) return refused(NOT_ALLOWED);
-      return { status: "allowed", kind: "pipeline", organization: organizationId, holder: `repository:${codeRepositoryId}` };
-    }
     const maybeAccount = await signedInAccount(ctx.db, sessionToken);
     if (Option.isNone(maybeAccount)) return refused(NOT_SIGNED_IN);
     const accountId = maybeAccount.value._id;

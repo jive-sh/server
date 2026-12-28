@@ -26,14 +26,6 @@ async function fixture() {
   const refs = await t.run(async ({ db }) => {
     const ownerId = await db.insert("accounts", { username: "owner", webAuthnUserId: "owner", createdAt: T0 });
     const otherId = await db.insert("accounts", { username: "other", webAuthnUserId: "other", createdAt: T0 });
-    const orgId = await db.insert("organizations", { name: "acme" });
-    const repoId = await db.insert("codeRepositories", {
-      organizationId: orgId,
-      repositoryId: "1",
-      repositoryOwnerId: "2",
-      owner: "acme",
-      name: "app",
-    });
 
     const addSession = async <Field extends keyof Row<"sessions">>(accountId: Id<"accounts">, sessionToken: string, fields: Pick<Row<"sessions">, Field>) => {
       const sessionId = await db.insert("sessions", {
@@ -69,15 +61,6 @@ async function fixture() {
     const stranger = await addSessionOn(otherId, "stranger-phone", { osName: "Stranger Phone" });
     const expired = await addSession(ownerId, "owner-expired", { expiresAt: T0 - 1 });
     const revoked = await addSession(ownerId, "owner-revoked", { revokedAt: T0 });
-    await db.insert("pipelineSessions", {
-      codeRepositoryId: repoId,
-      tokenHash: await sha256Hex("pipeline-token"),
-      repository: { owner: "acme", name: "app" },
-      environment: "latest",
-      workflowFile: "pipeline.yml",
-      createdAt: T0,
-      expiresAt: T0 + HOUR,
-    });
 
     return { ownerId, otherId, phone, browser, secondPhone, stranger, expired, revoked };
   });

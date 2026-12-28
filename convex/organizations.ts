@@ -6,7 +6,6 @@ import { action, internalMutation, internalQuery, mutation, query, type ActionCt
 import { awaitsTemplate } from "./organizationCreations";
 import { snapshotOf } from "./organizationSnapshots";
 import {
-  CONVEX_DEPLOYMENT_IMPLEMENTATION,
   convexServer,
   convexServerChoice,
   managedServerOf,
@@ -16,8 +15,6 @@ import {
   type ConvexServer,
 } from "./model/convexServers";
 import { currentMonthUsage, readCurrentMonthUsage, usageReader } from "./model/convexDeploymentUsage";
-import { deployTargetOf } from "./model/deployTarget";
-import { documentOf } from "./model/documents";
 import { linkedComputerOf } from "./model/linkedDevices";
 import { memberOf } from "./model/memberOrganization";
 import { optionalField } from "./model/optionalField";
@@ -33,12 +30,19 @@ import {
 import { isTargetOf, utcMonth } from "./model/organizationSnapshot";
 import { organizationWorkflows, readWorkflows } from "./model/organizationWorkflows";
 import { maySeedAdopt, NOT_THE_OWNER, organizationsOwnedBy, signedInAccount } from "./model/organizationOwner";
-import { organizationOfGithubOwner } from "./model/pipelineSessions";
 import { platformAdmins } from "./model/platformRole";
 import { isPlatformAdmin, refusalOfManagedCreation, reservationOf } from "./model/billing";
 import { isRegisteredName } from "./model/registrations";
 import { liveSession, notSignedIn } from "./model/sessions";
-import { initializeOwnerMembership, isOwnerOf, membershipIn, NOT_A_MEMBER, organizationNamed, organizationsForMember } from "./model/organizationMembership";
+import {
+  initializeOwnerMembership,
+  isOwnerOf,
+  membershipIn,
+  NOT_A_MEMBER,
+  organizationNamed,
+  organizationOfGithubOwner,
+  organizationsForMember,
+} from "./model/organizationMembership";
 import { grantableWorkerAuthority } from "./model/workerGrants";
 import { deploymentKey } from "./model/sealing";
 import { decodeActiveKey, signWorkerToken } from "./model/workerSigningKey";
@@ -47,7 +51,6 @@ import { workflowCatalog as workflowCatalogAnswer, type PublishedWorkflowMetadat
 import {
   ORGANIZATION_REQUIRED_RESOURCES,
   requiredResourceWithName,
-  SERVER_DEPLOYING_RESOURCES,
   verifiedRepository,
   verifyRequiredRepository,
 } from "./model/requiredResources";
@@ -310,88 +313,6 @@ export const create = action({
   },
 });
 
-const deployTargetAnswer = v.union(
-  v.object({ status: v.literal("allowed"), convexServer, mayManageEnvironment: v.boolean() }),
-  v.object({ status: v.literal("refused"), reason: v.string() }),
-);
-
-/** The server and the repository that would deploy to it, and, when a person asks, their account. */
-const deployTargetArgs = v.object({
-  organizationId: v.id("organizations"),
-  codeRepositoryId: v.id("codeRepositories"),
-  askedByAccountId: v.optional(v.id("accounts")),
-});
-
-async function readDeployTarget(db: DatabaseReader, target: Infer<typeof deployTargetArgs>) {
-  const { organizationId, codeRepositoryId } = target;
-  const maybeAsker = Option.fromUndefinedOr(target.askedByAccountId);
-  if (Option.isSome(maybeAsker) && !(await isOwnerOf(db, organizationId, maybeAsker.value))) return { status: "refused" as const, reason: NOT_A_MEMBER };
-  const maybeOrganization = Option.fromNullOr(await db.get(organizationId));
-  const maybeServer = Option.flatMapNullishOr(maybeOrganization, (organization) => organization.convexServer);
-  const chosen = await db
-    .query("organizationRequiredResources")
-    .withIndex("by_organization_and_name", (q) => q.eq("organizationId", organizationId))
-    .collect();
-  return deployTargetOf({
-    maybeOrganization,
-    maybeRepository: Option.fromNullOr(await db.get(codeRepositoryId)),
-    maybeBoundRepository: await documentOf(
-      db,
-      Option.flatMapNullishOr(maybeServer, (server) => server.codeRepositoryId),
-    ),
-    chosenAsRequired: chosen.some((resource) => SERVER_DEPLOYING_RESOURCES.includes(resource.name) && resource.codeRepositoryId === codeRepositoryId),
-  });
-}
-
-/** Whether this repository's pipeline may be provisioned to deploy to the organization's server (`model/deployTarget.ts`). Writes nothing. */
-export const deployTarget = internalQuery({
-  args: deployTargetArgs.fields,
-  returns: deployTargetAnswer,
-  handler: (ctx, target) => readDeployTarget(ctx.db, target),
-});
-
-const isUnbound = (server: ConvexServer): boolean => Option.isNone(Option.fromUndefinedOr(server.codeRepositoryId));
-
-/** Decides the same again, then binds the server to the repository: one mutation, so two first deploys can't both bind it. */
-export const bindConvexServer = internalMutation({
-  args: deployTargetArgs.fields,
-  returns: deployTargetAnswer,
-  handler: async (ctx, target) => {
-    const decided = await readDeployTarget(ctx.db, target);
-    if (decided.status === "refused") return decided;
-    const server = { ...decided.convexServer, codeRepositoryId: target.codeRepositoryId };
-    if (isUnbound(decided.convexServer)) await ctx.db.patch(target.organizationId, { convexServer: server });
-    return { ...decided, convexServer: server };
-  },
-});
-
-/**
- * Binds a registered organization's server to the repository its registration names, once that repository has joined.
- * Throws when it is bound to any other: a deploy must not go on as if that were expected.
- */
-export const bindConvexServerToRegistered = internalMutation({
-  args: { organizationId: v.id("organizations"), githubRepositoryId: v.string() },
-  returns: v.null(),
-  handler: async (ctx, { organizationId, githubRepositoryId }) => {
-    const maybeOrganization = Option.fromNullOr(await ctx.db.get(organizationId));
-    const maybeServer = Option.flatMapNullishOr(maybeOrganization, (organization) => organization.convexServer);
-    if (Option.isNone(maybeOrganization) || Option.isNone(maybeServer)) return;
-    const server = maybeServer.value;
-    const isRegistered = (repository: Doc<"codeRepositories">) =>
-      repository.repositoryId === githubRepositoryId && repository.organizationId === organizationId;
-    if (!isUnbound(server)) {
-      if (Option.exists(await documentOf(ctx.db, Option.fromUndefinedOr(server.codeRepositoryId)), isRegistered)) return;
-      throw new Error(`the Convex server of ${maybeOrganization.value.name} is bound to a repository other than the one its registration names`);
-    }
-    const repositories = await ctx.db
-      .query("codeRepositories")
-      .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
-      .collect();
-    const maybeRegistered = Arr.findFirst(repositories, isRegistered);
-    if (Option.isSome(maybeRegistered)) await ctx.db.patch(organizationId, { convexServer: { ...server, codeRepositoryId: maybeRegistered.value._id } });
-  },
-});
-
 /** Clients of `creator` read a creation that isn't refused as null. */
 const encodeManagedRefusal = Schema.encodeSync(Schema.Struct({ managedRefusal: Schema.OptionFromNullOr(Schema.String) }));
 
@@ -492,24 +413,18 @@ export const remove = mutation({
         .withIndex("by_organization", (q) => q.eq("organizationId", organization._id))
         .first(),
     );
-    const { hasToken } = await ctx.runQuery(components.accountKeys.npmConnection.status, { organizationId: organization._id });
-    if (Option.isSome(maybeRepository) || hasToken || (await readWorkflowConnections(ctx, organization._id)).length > 0) {
+    if (Option.isSome(maybeRepository) || (await readWorkflowConnections(ctx, organization._id)).length > 0) {
       throw new ConvexError("Remove the organization's repositories and connections first.");
     }
     const memberships = await ctx.db
       .query("organizationMemberships")
       .withIndex("by_organization_and_account", (q) => q.eq("organizationId", organization._id))
       .collect();
-    const implementations = await ctx.db
-      .query("resourceImplementations")
-      .withIndex("by_organization_and_kind", (q) => q.eq("organizationId", organization._id))
-      .collect();
     const snapshots = await ctx.db
       .query("organizationSnapshots")
       .withIndex("by_organization", (q) => q.eq("organizationId", organization._id))
       .collect();
-    const requests = (await ctx.db.query("connectionRequests").collect()).filter((request) => request.organizationId === organization._id);
-    for (const row of [...memberships, ...implementations, ...snapshots, ...requests]) await ctx.db.delete(row._id);
+    for (const row of [...memberships, ...snapshots]) await ctx.db.delete(row._id);
     await ctx.runMutation(components.accountKeys.convexServer.remove, { organizationId: organization._id });
     await ctx.db.delete(organization._id);
   },
@@ -575,7 +490,6 @@ export const insert = internalMutation({
       await ctx.scheduler.runAfter(0, internal.organizationBootstraps.run, { organizationId });
     }
     await initializeOwnerMembership(ctx.db, Option.getOrThrow(Option.fromNullOr(await ctx.db.get(organizationId))));
-    await ctx.db.insert("resourceImplementations", { organizationId, kind: "convex-deployment", implementation: CONVEX_DEPLOYMENT_IMPLEMENTATION });
     return organizationId;
   },
 });
@@ -589,17 +503,8 @@ export const recordConvexServer = internalMutation({
   },
 });
 
-/** The organization's name and Convex server, for `provision`. */
-export const convexServerOf = internalQuery({
-  args: { organizationId: v.id("organizations") },
-  returns: v.union(v.null(), v.object({ name: v.string(), convexServer: v.optional(convexServer) })),
-  handler: async (ctx, { organizationId }) =>
-    Option.match(Option.fromNullOr(await ctx.db.get(organizationId)), { onNone: () => {}, onSome: Struct.pick(["name", "convexServer"]) }),
-});
-
 /**
  * A member's organization's recorded server address. Missing, nonmember and unauthenticated reads all return null.
- * Build planning uses its separately verified, repository-scoped CI route.
  */
 export const convexServerUrl = query({
   args: { name: v.string(), sessionToken: v.optional(v.string()) },

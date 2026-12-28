@@ -50,7 +50,8 @@ export async function readConnectors(ctx: QueryCtx, organization: Doc<"organizat
     .withIndex("by_organization", (q) => q.eq("organizationId", organization._id))
     .collect();
   const named = new Map<string, Infer<typeof codeRepository>>(repositories.map(({ _id, owner, name }) => [_id, { owner, name }]));
-  const { hasToken } = await ctx.runQuery(components.accountKeys.npmConnection.status, { organizationId: organization._id });
+  const npm = await ctx.runQuery(components.packageRegistryNpm.connection.ofOrganization, { organization: organization._id });
+  const hasNpm = npm.status === "connected";
   const packages = await ctx.runQuery(components.packageRegistryNpm.resource.packagesOfCodeRepositories, { codeRepositoryIds: [...named.keys()] });
   const maybeConnectedLogin = await connectedGithubLogin(ctx, organization._id);
   const maybeBoundLogin = Option.map(Option.fromUndefinedOr(organization.githubOwner), ({ login }) => login);
@@ -66,7 +67,7 @@ export async function readConnectors(ctx: QueryCtx, organization: Doc<"organizat
     },
     {
       kind: "npm",
-      state: hasToken ? "connected" : "notConnected",
+      state: hasNpm ? "connected" : "notConnected",
       resources: {
         packages: Arr.getSomes(
           packages.map(({ packageName, codeRepositoryId, lastProvisionedAt }) =>
@@ -199,13 +200,11 @@ interface ShownConnection {
 
 async function showSystem(ctx: QueryCtx, organization: Doc<"organizations">, { identity, resourceTypes: gathered, accounts }: GatheredSystem) {
   const { system, name } = identity;
-  const isLegacyNpm = system === "npm" && (await ctx.runQuery(components.accountKeys.npmConnection.status, { organizationId: organization._id })).hasToken;
-  const maybeConnect: Option.Option<ConnectDeclaration> = isLegacyNpm ? Option.none() : Option.map(installedDriver(system), ({ driver }) => driver.declaration);
-  const attached = [...accounts.values()].map(({ connectionId, accountName }): ShownConnection => ({
+  const maybeConnect: Option.Option<ConnectDeclaration> = Option.map(installedDriver(system), ({ driver }) => driver.declaration);
+  const shown = [...accounts.values()].map(({ connectionId, accountName }): ShownConnection => ({
     connectionId,
     maybeAccountName: Option.some(accountName),
   }));
-  const shown = isLegacyNpm && attached.length === 0 ? [{ connectionId: "legacy-npm", maybeAccountName: Option.none() }] : attached;
   const resourceTypes = [...gathered].sort(byName);
   // Legacy Jive resource records belong to the organization. Only a sole connection can own them unambiguously.
   const resources = shown.length === 1 ? (await recordedResources(ctx, organization, system)).filter(({ type }) => resourceTypes.includes(type)) : [];

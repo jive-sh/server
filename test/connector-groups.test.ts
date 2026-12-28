@@ -23,10 +23,10 @@ const fakeComponent = defineSchema({});
 const orgArg = { organization: v.string() };
 const ambiguousConnection = { status: "refused", reason: "more than one connection is available; select a connection" } as const;
 
-/** What the fake connectors say: what GitHub's provides, and whether npm is connected, and through the older path. */
-const USUAL = { provider: "git-host", npm: false, legacyNpm: true };
+/** What the fake connectors say: what GitHub's provides, and whether npm is connected. */
+const USUAL = { provider: "git-host", npm: false };
 
-async function fixture({ provider, npm, legacyNpm } = USUAL) {
+async function fixture({ provider, npm } = USUAL) {
   const t = convexTest(schema, modules);
   const result = await t.run(async ({ db }) => {
     const name = "test-organization";
@@ -148,15 +148,6 @@ async function fixture({ provider, npm, legacyNpm } = USUAL) {
     "./_generated/api.ts": () => import("../node_modules/jive-connector-jira/dist/component/_generated/api"),
     "./connection.ts": () => import("../node_modules/jive-connector-jira/dist/component/connection"),
   });
-  t.registerComponent("accountKeys", fakeComponent, {
-    "./_generated/api.js": () => Promise.resolve({}),
-    "./npmConnection.ts": async () => ({
-      status: queryGeneric({
-        args: { organizationId: v.string() },
-        handler: (_ctx, { organizationId }) => ({ hasToken: legacyNpm && organizationId === result.organization, passkeyRegistered: false }),
-      }),
-    }),
-  });
   const read = (sessionToken: string, name = result.name) => t.query(api.organizations.connectorGroups, { sessionToken, name });
   return {
     t,
@@ -208,8 +199,8 @@ test("connectors use their declared provider, the real account name and only the
   expect(pkg).toMatchObject([
     {
       system: "npm",
-      connectHosts: [],
-      connections: [withNulls({ accountName: Option.none(), resources: Option.some([{ type: "package", name: "our-package" }]) })],
+      connectHosts: ["app"],
+      connections: [],
     },
   ]);
   expect(JSON.stringify(result)).not.toContain("other-code");
@@ -321,17 +312,8 @@ test("the installed DigitalOcean component declares compute workers and filesyst
   expect(types.map(({ provider, type }) => provider + "/" + type).sort()).toEqual(["compute/filesystem", "compute/worker"]);
 });
 
-test("npm opens browser approval for a new connection while preserving the existing npm credential path", async () => {
-  const legacy = await fixture();
-  expect(
-    await legacy.t.action(api.connections.start, {
-      sessionToken: legacy.owner.sessionToken,
-      organizationName: legacy.name,
-      system: "npm",
-      inputs: {},
-    }),
-  ).toEqual({ status: "refused", reason: "This organization already has an npm connection." });
-  const { t, read, owner, member, name, authorizeNpm } = await fixture({ ...USUAL, legacyNpm: false });
+test("npm opens browser approval for a new connection and attaches packages to the sole connection", async () => {
+  const { t, read, owner, member, name, authorizeNpm } = await fixture();
   expect(Option.getOrThrow(Arr.findFirst((await read(owner.sessionToken)).categories, ({ kind }) => kind === "package-registry")).connectors).toMatchObject([
     { system: "npm", connectHosts: ["app"], connect: { inputs: [], steps: [{ kind: "device-code" }, { kind: "done" }] }, connections: [] },
   ]);
@@ -347,6 +329,15 @@ test("npm opens browser approval for a new connection while preserving the exist
     status: "completed",
     step: { kind: "done", connectionId: "packageRegistryNpm:npm-connection" },
   });
+  const connected = await fixture({ ...USUAL, npm: true });
+  expect(
+    Option.getOrThrow(Arr.findFirst((await connected.read(connected.member.sessionToken)).categories, ({ kind }) => kind === "package-registry")).connectors,
+  ).toMatchObject([
+    {
+      system: "npm",
+      connections: [{ accountName: "npm-account", resources: [{ type: "package", name: "our-package" }] }],
+    },
+  ]);
 });
 
 test("workflow catalog checks membership and annotates only the current managed organization's bindings", async () => {

@@ -64,18 +64,8 @@ export const deviceKind = v.union(v.literal("computer"), v.literal("phone"), v.l
 export const deviceEventKind = v.union(v.literal("signIn"), v.literal("request"), v.literal("phoneLink"));
 export const deviceEventOutcome = v.union(v.literal("signedIn"), v.literal("pending"), v.literal("approved"), v.literal("refused"), v.literal("expired"));
 
-/** A pipeline job's claims, kept on its session (`model/pipelineCaller.ts`'s `PipelineJob`). */
-export const pipelineJob = v.object({
-  ref: v.string(),
-  refProtected: v.boolean(),
-  eventName: v.union(v.literal("push"), v.literal("workflow_dispatch")),
-  jobWorkflowRef: v.string(),
-});
-
 /**
- * Jive's core resources (design doc §3): organizations own code repositories and configure one implementation per
- * resource kind; people sign in to accounts with passkeys and act through sessions. Each resource's instances (an
- * npm package) are held in that resource's component, and the organization's npm connection in `accountKeys`.
+ * Jive's core resources: organizations and people signing in to accounts with passkeys and acting through sessions.
  */
 export default defineSchema({
   organizationSnapshots: defineTable(organizationSnapshot).index("by_organization", ["organizationId"]),
@@ -305,24 +295,6 @@ export default defineSchema({
     .index("by_time", ["at"]),
 
   /**
-   * A code repository's pipeline session, opened by exchanging a deploy job's GitHub Actions ID token
-   * (`pipelineSessions:signIn`). A table of its own because it acts as a code repository, not a person: it holds no
-   * account, and carries the job's checked claims that provisioning acts on. Only the token's SHA-256 is stored;
-   * each row is deleted when it expires.
-   */
-  pipelineSessions: defineTable({
-    codeRepositoryId: v.id("codeRepositories"),
-    tokenHash: v.string(),
-    repository: v.object({ owner: v.string(), name: v.string() }),
-    environment: v.string(),
-    workflowFile: v.string(),
-    /** The job's claims each capability decides from (`model/pipelineCaller.ts`'s `PipelineJob`). Absent only on sessions opened before 0.18.0, which open nothing and lapse within the hour. */
-    job: v.optional(pipelineJob),
-    createdAt: v.number(),
-    expiresAt: v.number(),
-  }).index("by_token_hash", ["tokenHash"]),
-
-  /**
    * A program on a person's machine waiting to be signed in: it opens the request and keeps the claim secret
    * (stored as its SHA-256), the person approves it on its own login link with a passkey, and the
    * program claims a session of its own.
@@ -421,10 +393,9 @@ export default defineSchema({
     .index("by_device", ["deviceId"]),
 
   /**
-   * An organization. `githubOwner` is the GitHub organization or user it is bound to, by GitHub's immutable id: a
-   * repository that account owns joins this organization on its pipeline's first sign-in (`model/pipelineSessions.ts`).
-   * Absent for an organization whose repositories are each registered by hand. `convexServer` is the organization's
-   * Convex server, managed or self-hosted (`model/convexServers.ts`); absent until it has one.
+   * An organization. `githubOwner` is the GitHub organization or user it is bound to, by GitHub's immutable id.
+   * `convexServer` is the organization's Convex server, managed or self-hosted (`model/convexServers.ts`);
+   * absent until it has one.
    */
   organizationMemberships: defineTable({
     organizationId: v.id("organizations"),
@@ -461,23 +432,10 @@ export default defineSchema({
     .index("by_github_owner_id", ["githubOwner.id"])
     .index("by_owner_account", ["ownerAccountId"]),
 
-  /**
-   * A person's single-use permission to store an organization's npm connection, issued by an internal action (so
-   * only a deployment admin gets one) and redeemed by `connections:completeNpmConnection`, which lets the
-   * credential travel in an HTTPS body instead of a command line. Only the SHA-256 of the id is stored.
-   */
   connectorOAuthRequests,
-  connectionRequests: defineTable({
-    organizationId: v.id("organizations"),
-    connector: v.literal("npm"),
-    requestHash: v.string(),
-    expiresAt: v.number(),
-  }).index("by_request_hash", ["requestHash"]),
 
   /**
-   * A GitHub repository registered to an organization by its immutable ids, which is what lets its pipelines'
-   * ID tokens in (§4, §6). `owner` and `name` are what npm's trusted publisher names; they can change on GitHub,
-   * the ids cannot.
+   * A GitHub repository registered to an organization by its immutable ids.
    */
   codeRepositories: defineTable({
     organizationId: v.id("organizations"),
@@ -501,16 +459,4 @@ export default defineSchema({
     type: v.string(),
     codeRepositoryId: v.id("codeRepositories"),
   }).index("by_organization_and_name", ["organizationId", "name"]),
-
-  /**
-   * The one implementation an organization configured for a resource kind (Alex, 2026-11-01: "it should probably
-   * only be provisioning the abstract. so `jive provision connector-package-registry` and then it talks to the jive org
-   * which should have one impl configured"). `kind` is the provisioning resource kind (`connector-package-registry`),
-   * `implementation` the resource package (`jive-connector-package-registry-npm`).
-   */
-  resourceImplementations: defineTable({
-    organizationId: v.id("organizations"),
-    kind: v.string(),
-    implementation: v.string(),
-  }).index("by_organization_and_kind", ["organizationId", "kind"]),
 });

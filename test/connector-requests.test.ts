@@ -37,21 +37,6 @@ async function setUp() {
   return { t, sessionOf, ...ids };
 }
 
-test("an npm account is connected only through an unexpired request, once, and with a token", async () => {
-  const { t, organization } = await setUp();
-  const requestWith = async (requestId: string, expiresAt: number) => {
-    const requestHash = await sha256Hex(requestId);
-    await t.run(({ db }) => db.insert("connectionRequests", { organizationId: organization, connector: "npm", requestHash, expiresAt }));
-  };
-  const complete = (requestId: string, token: string) => t.action(api.connections.completeNpmConnection, { requestId, token });
-  await requestWith("ended", 1);
-  await requestWith("open", LATER);
-  for (const requestId of ["unknown", "ended"])
-    await expect(complete(requestId, "npm-token")).rejects.toThrow(/^the connection request is unknown, already used or expired/);
-  await expect(complete("open", " ")).rejects.toThrow("the npm token is empty");
-  await expect(complete("open", "npm-token")).rejects.toThrow(/^the connection request is unknown, already used or expired/);
-});
-
 test("GitHub and Jira are connected only by a signed-in owner of an organization they can serve, and only with a one-time code", async () => {
   const { t, sessionOf, owner, other } = await setUp();
   const connect = (sessionToken: string) => t.action(api.connections.connect, { sessionToken, system: "github", blob: "a token" });

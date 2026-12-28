@@ -120,10 +120,6 @@ export const access = internalQuery({
     if (Option.isNone(maybeOrganization)) return unavailable;
     const organization = maybeOrganization.value;
     if (!(await isOwnerOf(ctx.db, organization._id, owner))) return unavailable;
-    if (system === "npm") {
-      const { hasToken } = await ctx.runQuery(components.accountKeys.npmConnection.status, { organizationId: organization._id });
-      if (hasToken) return refused("This organization already has an npm connection.");
-    }
     const requiresManagedTarget = Option.contains(Option.fromUndefinedOr(asked.requiresManagedTarget), true);
     const maybeServer = requiresManagedTarget ? managedServerOf(Option.fromUndefinedOr(organization.convexServer)) : Option.none();
     if (requiresManagedTarget && Option.isNone(maybeServer)) return unavailable;

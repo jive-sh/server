@@ -7,9 +7,7 @@ import { optionalField } from "./optionalField";
 import { sha256Hex } from "./tokens";
 
 /**
- * A person's session (Alex, 2026-11-01: "a session should only be obtainable via human passkey, cicd oidc token
- * exchange, or jive mints a token and hands it off to a compute provider running an agent workflow"). This module
- * holds the first way; `pipelineSessions.ts` the second; the third waits on the compute resource kind.
+ * A person's session, opened only after a passkey ceremony.
  * `insertAccountSession` is the only code that writes a person's session, and a test holds every other file to that.
  */
 

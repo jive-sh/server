@@ -3,7 +3,6 @@ import { convexTest } from "convex-test";
 import type { FunctionArgs } from "convex/server";
 import { internal, api } from "../convex/_generated/api";
 import schema from "../convex/schema";
-import accountKeysSchema from "../convex/components/accountKeys/schema";
 import packageRegistryNpmSchema from "../node_modules/jive-connector-npm/dist/component/schema";
 import gitHostGithubSchema from "../node_modules/jive-connector-github/dist/component/schema";
 import { billingOf } from "../convex/model/organizationBilling";
@@ -41,13 +40,9 @@ const modules = {
   "../convex/organizations.ts": () => import("../convex/organizations"),
   "../convex/organizationMemberships.ts": () => import("../convex/organizationMemberships"),
 };
-const accountKeysModules = {
-  "../convex/components/accountKeys/_generated/api.ts": () => import("../convex/components/accountKeys/_generated/api"),
-  "../convex/components/accountKeys/npmConnection.ts": () => import("../convex/components/accountKeys/npmConnection"),
-  "../convex/components/accountKeys/fixture.ts": rowWriter,
-};
 const packageRegistryNpmModules = {
   "../component/_generated/api.ts": () => import("../node_modules/jive-connector-npm/dist/component/_generated/api"),
+  "../component/connection.ts": () => import("../node_modules/jive-connector-npm/dist/component/connection"),
   "../component/resource.ts": () => import("../node_modules/jive-connector-npm/dist/component/resource"),
   "../component/fixture.ts": rowWriter,
 };
@@ -60,7 +55,6 @@ const gitHostGithubModules = {
 
 async function fixture() {
   const t = convexTest(schema, modules);
-  t.registerComponent("accountKeys", accountKeysSchema, accountKeysModules);
   t.registerComponent("packageRegistryNpm", packageRegistryNpmSchema, packageRegistryNpmModules);
   t.registerComponent("gitHostGithub", gitHostGithubSchema, gitHostGithubModules);
   const accounts = ["owner", "member", "stranger"] as const;
@@ -268,9 +262,25 @@ describe("connectors", () => {
     const github = { kind: "github", state: "notConnected", account: "acme", resources: { repositories: [{ owner: "acme", name: "site" }] } };
     const convex = { kind: "convex", state: "connected", resources: { server: { hosting: "managed", url: SERVER } } };
     expect(await read()).toEqual([github, npm("notConnected"), convex]);
-    await t.mutation(insertInto("accountKeys"), {
-      table: "npmConnections",
-      row: { organizationId: a, connector: "npm", sealedToken: "sealed-token", keyVersion: 1, passkeyRegistered: false, createdAt: 1 },
+    const npmConnection = await t.mutation(insertInto("packageRegistryNpm"), {
+      table: "connections",
+      row: {
+        organization: a,
+        shared: false,
+        system: "npm",
+        account: { id: "npm-user", name: "acme-npm" },
+        reach: ["*"],
+        sealed: "sealed-token",
+        keyVersion: 1,
+        ...withNulls({ expiresAt: Option.none() }),
+        refreshable: false,
+        refreshLockedUntil: 0,
+        connectedAt: 1,
+      },
+    });
+    await t.mutation(insertInto("packageRegistryNpm"), {
+      table: "connectionUses",
+      row: { connection: npmConnection, organization: a, system: "npm", reach: ["*"] },
     });
     const connected = await read();
     expect(connected).toEqual([github, npm("connected"), convex]);

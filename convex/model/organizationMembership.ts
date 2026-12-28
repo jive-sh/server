@@ -51,3 +51,21 @@ export async function initializeOwnerMembership(db: DatabaseWriter, organization
   }
   await db.patch(organization._id, { membershipsInitialized: true });
 }
+
+/** The code repository registered by both of GitHub's immutable ids. */
+export const repositoryWithIds = async (db: DatabaseReader, ids: { readonly repositoryId: string; readonly repositoryOwnerId: string }) =>
+  Option.fromNullOr(
+    await db
+      .query("codeRepositories")
+      .withIndex("by_github_ids", (q) => q.eq("repositoryId", ids.repositoryId).eq("repositoryOwnerId", ids.repositoryOwnerId))
+      .unique(),
+  );
+
+/** The organization bound to a GitHub account, by GitHub's immutable id of it. */
+export const organizationOfGithubOwner = async (db: DatabaseReader, githubOwnerId: string) =>
+  Option.fromNullOr(
+    await db
+      .query("organizations")
+      .withIndex("by_github_owner_id", (q) => q.eq("githubOwner.id", githubOwnerId))
+      .unique(),
+  );

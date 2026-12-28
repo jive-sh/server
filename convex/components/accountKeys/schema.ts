@@ -64,20 +64,4 @@ export default defineSchema({
     sealedCredential: v.string(),
     keyVersion: v.number(),
   }).index("by_organization", ["organizationId"]),
-
-  /**
-   * The organization's npm connection: the connector's account, a token from one npm login, sealed like a key.
-   * One per organization. `passkeyRegistered` and `passkeyId` are retained for existing rows; org signing passkeys
-   * now live on each organization's own Convex server.
-   */
-  npmConnections: defineTable({
-    organizationId: v.string(),
-    connector: v.literal("npm"),
-    sealedToken: v.string(),
-    keyVersion: v.number(),
-    passkeyRegistered: v.boolean(),
-    /** Legacy field retained for existing rows. */
-    passkeyId: v.optional(v.string()),
-    createdAt: v.number(),
-  }).index("by_organization_and_connector", ["organizationId", "connector"]),
 });

@@ -18,8 +18,6 @@ import { nthOf, rememberVariables } from "./support/calls";
 const COMPONENT = "../node_modules/jive-connector-digitalocean/dist/component";
 const OWNER_TOKEN = "compute-test-owner";
 const MEMBER_TOKEN = "compute-test-member";
-const PIPELINE_TOKEN = "compute-test-pipeline";
-const OTHER_PIPELINE_TOKEN = "compute-test-other-pipeline";
 const SPEC = {
   pool: "jive-compute-test",
   name: "boot-none",
@@ -114,22 +112,15 @@ beforeEach(async () => {
     "../compute/records.ts": () => import(`${COMPONENT}/records`),
     "../compute/reports.ts": () => import(`${COMPONENT}/reports`),
   });
-  const hashes = await Promise.all([OWNER_TOKEN, MEMBER_TOKEN, PIPELINE_TOKEN, OTHER_PIPELINE_TOKEN].map(sha256Hex));
+  const hashes = await Promise.all([OWNER_TOKEN, MEMBER_TOKEN].map(sha256Hex));
   const now = Date.now();
   ({ organization, repository } = await t.run(async ({ db }) => {
     const organization = await db.insert("organizations", { name: "acme", seeded: true });
-    const other = await db.insert("organizations", { name: "elsewhere", seeded: true });
     for (const [index, role] of (["owner", "member"] as const).entries()) {
       const accountId = await db.insert("accounts", { username: role, webAuthnUserId: role, createdAt: now });
       await db.insert("sessions", { accountId, tokenHash: nthOf(hashes, index), origin: "browser", createdAt: now, expiresAt: now + 60_000 });
       await db.insert("organizationMemberships", { organizationId: organization, accountId, role });
     }
-    const job = {
-      ref: "refs/heads/main",
-      refProtected: true,
-      eventName: "push" as const,
-      jobWorkflowRef: "jive-sh/jive/.github/workflows/reusable-pipeline.yml@refs/heads/main",
-    };
     const repository = await db.insert("codeRepositories", {
       organizationId: organization,
       repositoryId: "1",
@@ -137,25 +128,6 @@ beforeEach(async () => {
       owner: "acme",
       name: "site",
     });
-    const elsewhere = await db.insert("codeRepositories", {
-      organizationId: other,
-      repositoryId: "2",
-      repositoryOwnerId: "20",
-      owner: "elsewhere",
-      name: "site",
-    });
-    for (const [index, codeRepositoryId] of [repository, elsewhere].entries()) {
-      await db.insert("pipelineSessions", {
-        codeRepositoryId,
-        tokenHash: nthOf(hashes, 2 + index),
-        repository: { owner: "acme", name: "site" },
-        environment: "latest",
-        workflowFile: "pipeline.yml",
-        job,
-        createdAt: now,
-        expiresAt: now + 60_000,
-      });
-    }
     return { organization, repository };
   }));
   await connect("acme");
@@ -167,41 +139,34 @@ test("an owner runs nothing until granted, then gets past the grant", async () =
   expect(await run(OWNER_TOKEN)).toMatchObject({ status: "refused", reason: expect.stringContaining(PAST_THE_GRANT) });
 });
 
-test("a pipeline of the organization's own repository runs nothing until an owner grants that repository", async () => {
-  expect(await run(PIPELINE_TOKEN)).toMatchObject({ status: "refused", reason: expect.stringContaining("no grant") });
-  expect(await allow(OWNER_TOKEN, { repository }, [RUN_POOL])).toMatchObject({ status: "allowed", holder: `repository:${repository}` });
-  expect(await run(PIPELINE_TOKEN)).toMatchObject({ status: "refused", reason: expect.stringContaining(PAST_THE_GRANT) });
-});
-
 test("a worker call never writes a grant: what it sends doesn't let the next call through", async () => {
-  await run(PIPELINE_TOKEN, { pool: "other-pool" });
-  await run(PIPELINE_TOKEN, { filesystems: [{ filesystem: "jive-compute-test/cache", path: "/cache" }] });
-  expect(await run(PIPELINE_TOKEN)).toMatchObject({ status: "refused", reason: expect.stringContaining("no grant") });
+  await run(OWNER_TOKEN, { pool: "other-pool" });
+  await run(OWNER_TOKEN, { filesystems: [{ filesystem: "jive-compute-test/cache", path: "/cache" }] });
+  expect(await run(OWNER_TOKEN)).toMatchObject({ status: "refused", reason: expect.stringContaining("no grant") });
 });
 
-test("a pipeline may not grant, a member may not run, and another organization's pipeline is refused", async () => {
-  expect(await allow(PIPELINE_TOKEN, { repository }, [RUN_POOL])).toMatchObject({ status: "refused" });
+test("a member may not grant or run, and an unknown session is refused", async () => {
+  expect(await allow(MEMBER_TOKEN, { repository }, [RUN_POOL])).toMatchObject({ status: "refused" });
   expect(await run(MEMBER_TOKEN)).toMatchObject({ status: "refused", reason: "This session may not run compute for this organization." });
-  expect(await run(OTHER_PIPELINE_TOKEN)).toMatchObject({ status: "refused", reason: "This session may not run compute for this organization." });
   expect(await run("no-such-session")).toMatchObject({ status: "refused" });
 });
 
 test("a volume the worker wasn't granted to mount is refused", async () => {
   process.env["WORKER_REPORT_URL"] = "https://acme.convex.site/connectors/compute/digitalocean/worker-report";
-  await allow(OWNER_TOKEN, { repository }, [RUN_POOL]);
-  expect(await run(PIPELINE_TOKEN, { filesystems: [{ filesystem: "jive-compute-test/cache", path: "/cache" }] })).toMatchObject({
+  await allow(OWNER_TOKEN, { account: "self" }, [RUN_POOL]);
+  expect(await run(OWNER_TOKEN, { filesystems: [{ filesystem: "jive-compute-test/cache", path: "/cache" }] })).toMatchObject({
     status: "refused",
     reason: expect.stringContaining("may not mount jive-compute-test/cache"),
   });
 });
 
 test("get and remove need run on the exact worker, not only its pool", async () => {
-  await allow(OWNER_TOKEN, { repository }, [RUN_POOL]);
-  const get = () => t.action(api.computeWorkers.get, { ...identity(PIPELINE_TOKEN), id: "jive-compute-test/boot-none" });
-  const remove = () => t.action(api.computeWorkers.remove, { ...identity(PIPELINE_TOKEN), id: "jive-compute-test/boot-none" });
+  await allow(OWNER_TOKEN, { account: "self" }, [RUN_POOL]);
+  const get = () => t.action(api.computeWorkers.get, { ...identity(OWNER_TOKEN), id: "jive-compute-test/boot-none" });
+  const remove = () => t.action(api.computeWorkers.remove, { ...identity(OWNER_TOKEN), id: "jive-compute-test/boot-none" });
   expect(await get()).toMatchObject({ status: "refused" });
   expect(await remove()).toMatchObject({ status: "refused" });
-  await allow(OWNER_TOKEN, { repository }, [RUN_POOL, { resourceType: "worker", instance: "jive-compute-test/boot-none", permission: "run" }]);
+  await allow(OWNER_TOKEN, { account: "self" }, [RUN_POOL, { resourceType: "worker", instance: "jive-compute-test/boot-none", permission: "run" }]);
   expect(await get()).toMatchObject({ status: "missing" });
   expect(await remove()).toMatchObject({ status: "missing" });
 });
@@ -223,16 +188,16 @@ test("the qualified connection ID from the organization catalog can select a com
 });
 
 test("a compute grant with an immutable ID is refused without replacing existing grants", async () => {
-  expect(await allow(OWNER_TOKEN, { repository }, [RUN_POOL])).toMatchObject({ status: "allowed" });
+  expect(await allow(OWNER_TOKEN, { account: "self" }, [RUN_POOL])).toMatchObject({ status: "allowed" });
   const pinned = { resourceType: "worker", instance: "jive-compute-test/boot-none", permission: "run", immutableId: "other" };
-  expect(await allow(OWNER_TOKEN, { repository }, [pinned])).toMatchObject({ status: "refused" });
-  expect(await run(PIPELINE_TOKEN)).toMatchObject({ status: "refused", reason: expect.stringContaining(PAST_THE_GRANT) });
+  expect(await allow(OWNER_TOKEN, { account: "self" }, [pinned])).toMatchObject({ status: "refused" });
+  expect(await run(OWNER_TOKEN)).toMatchObject({ status: "refused", reason: expect.stringContaining(PAST_THE_GRANT) });
 });
 
 test("volume mutations require their own persistently granted permissions", async () => {
-  const caller = identity(PIPELINE_TOKEN);
+  const caller = identity(OWNER_TOKEN);
   const volume = { pool: "jive-compute-test", name: "cache", region: "atl1", sizeGib: 50 };
-  await allow(OWNER_TOKEN, { repository }, [RUN_POOL]);
+  await allow(OWNER_TOKEN, { account: "self" }, [RUN_POOL]);
   expect(await t.action(api.computeWorkers.createVolume, { ...caller, spec: volume })).toMatchObject({
     status: "refused",
     reason: expect.stringContaining("administer"),
