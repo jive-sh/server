@@ -686,17 +686,6 @@ A credential (for npm: the token) is stored sealed, never in the clear: AES-256-
 `<nonce>.<ciphertext>` beside the key's version (`convex/model/sealing.ts`). `CONNECTION_KEY` is
 `<version>:<base64 32 bytes>`, generated once per deployment by the backend abstract.
 
-### Retiring personal SSH keys
-
-The central server no longer creates, reads, exports or signs with personal SSH keys. The `accountKeys` component
-keeps the `sshKeys` table so an upgrade leaves existing encrypted records untouched. Deploys never migrate or delete them.
-
-Before retiring the records, verify that every affected repository and host has working replacement access. Confirm
-that the old public keys are no longer authorized for authentication or new signatures. Keep any public keys needed
-to verify historical signatures. After separate approval, remove only the retired rows in a dedicated migration,
-verify the table is empty, then remove its schema in a later release. Keep `CONNECTION_KEY` intact because other
-credentials still depend on it.
-
 ## Scaffolding
 
 The deploy checks every stored provisioning implementation against the installed packages for its resource kind.

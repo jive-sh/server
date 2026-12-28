@@ -43,15 +43,6 @@ export default defineSchema({
     }),
     createdAt: v.number(),
   }),
-  /** Preserve existing encrypted rows until retirement. No function reads or writes this table. */
-  sshKeys: defineTable({
-    accountId: v.string(),
-    publicKey: v.string(),
-    sealedPrivateKey: v.string(),
-    keyVersion: v.number(),
-    createdAt: v.number(),
-  }).index("by_account", ["accountId"]),
-
   /**
    * The admin key of the organization's self-hosted Convex server (`convexServer.ts`), sealed like a key. One per
    * organization; a managed server has none stored.
