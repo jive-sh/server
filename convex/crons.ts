@@ -11,6 +11,7 @@ crons.interval("index public npm package names", { minutes: 1 }, internal.packag
 crons.interval("read published workflow definitions", { minutes: 5 }, refreshWorkflowCatalog, {});
 
 crons.hourly("delete old feedback activity", { minuteUTC: 47 }, internal.feedback.pruneActivity, {});
+crons.hourly("delete expired pending git-host handoffs", { minuteUTC: 23 }, internal.pendingGitHostConnections.pruneExpired, {});
 
 // Convex's usage API has no documented update interval. Bound polling at the server and refresh at UTC rollover.
 crons.interval("refresh organization billing", { minutes: 5 }, internal.organizationSnapshots.refresh, {});

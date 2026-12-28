@@ -1,7 +1,6 @@
 import { ConvexError, v, type Infer } from "convex/values";
 import { Option } from "effect";
 import { internal } from "./_generated/api";
-import type { Doc } from "./_generated/dataModel";
 import { internalAction, internalMutation, type ActionCtx } from "./_generated/server";
 import { organizationNamed } from "./model/organizationMembership";
 import { organizationsOwnedBy, signedInAccount } from "./model/organizationOwner";
@@ -9,15 +8,7 @@ import { managedCreationOf, refusalOfManagedCreation, reservationOf } from "./mo
 import { deployingRepository, deployingRepositoryConflict, repositoryMatchesDeploying, validateDeployingRepository } from "./model/codeRepositories";
 import { documentOf } from "./model/documents";
 import { notSignedIn } from "./model/sessions";
-import {
-  jiveTeam,
-  jiveTeamApi,
-  JIVE_SERVER_PROJECT,
-  managedServerOf,
-  publicConvexServer,
-  publicConvexServerOf,
-  type ManagedConvexServer,
-} from "./model/convexServers";
+import { jiveTeam, jiveTeamApi, JIVE_SERVER_PROJECT, managedServerOf, publicConvexServer, publicConvexServerOf } from "./model/convexServers";
 import {
   createProject,
   createProductionDeployment,
@@ -40,32 +31,22 @@ const pendingReservation = v.object({
   projectRequested: v.boolean(),
 });
 
-/**
- * Whether the organization's server still waits for the template it is created with: none was queued for this creation, no
- * repository deploys to it, and it is the server of the project this creation recorded.
- */
-export function awaitsTemplate(input: { readonly reservation: Doc<"organizationCreations">; readonly server: ManagedConvexServer }): boolean {
-  const { reservation, server } = input;
-  return (
-    !Option.contains(Option.fromUndefinedOr(reservation.bootstrapQueued), true) &&
-    Option.isNone(Option.fromUndefinedOr(server.codeRepositoryId)) &&
-    Option.exists(Option.fromUndefinedOr(reservation.project), ({ slug, team }) => slug === reservation.name && team === server.team)
-  );
-}
-
-/** Reserve the name for this account before any action can claim an external write. */
+/** Reserve the name for this account before any action can claim an external write. Requires a valid, non-conflicting deploying repository. */
 export const reserve = internalMutation({
-  args: { sessionToken: v.string(), name: v.string(), repository: v.optional(deployingRepository) },
+  args: {
+    sessionToken: v.string(),
+    name: v.string(),
+    repository: deployingRepository,
+    pendingConnectionId: v.optional(v.id("pendingGitHostConnections")),
+  },
   returns: v.union(v.object({ status: v.literal("ready"), server: publicConvexServer }), pendingReservation),
-  handler: async (ctx, { sessionToken, name, ...asked }) => {
+  handler: async (ctx, { sessionToken, name, repository, ...asked }) => {
     const account = Option.getOrThrowWith(await signedInAccount(ctx.db, sessionToken), notSignedIn);
     const maybeRefusal = await refusalOfManagedCreation(ctx.db, { account, name });
     if (Option.isSome(maybeRefusal)) throw new ConvexError(maybeRefusal.value);
-    const maybeRepository = Option.fromUndefinedOr(asked.repository);
-    if (Option.isSome(maybeRepository)) {
-      const maybeInvalid = validateDeployingRepository(maybeRepository.value);
-      if (Option.isSome(maybeInvalid)) throw new ConvexError(maybeInvalid.value);
-    }
+    const maybeInvalid = validateDeployingRepository(repository);
+    if (Option.isSome(maybeInvalid)) throw new ConvexError(maybeInvalid.value);
+    const maybePendingId = Option.fromUndefinedOr(asked.pendingConnectionId);
     const maybeReservation = await reservationOf(ctx.db, name);
     const maybeOrganization = await organizationNamed(ctx.db, name);
     if (Option.exists(maybeReservation, ({ accountId }) => accountId !== account._id)) throw new ConvexError("This account may not create this organization.");
@@ -77,24 +58,38 @@ export const reserve = internalMutation({
       const maybeServer = managedServerOf(Option.fromUndefinedOr(organization.convexServer));
       if (Option.isNone(maybeReservation) || !isOwnCreation || Option.isNone(maybeServer))
         throw new ConvexError(`An organization named ${name} already exists.`);
-      const [reservation, server] = [maybeReservation.value, maybeServer.value];
-      if (Option.isSome(maybeRepository)) {
-        const maybeBound = await documentOf(ctx.db, Option.fromUndefinedOr(server.codeRepositoryId));
-        if (!Option.exists(maybeBound, (row) => repositoryMatchesDeploying(row, maybeRepository.value))) {
-          throw new ConvexError(`An organization named ${name} already exists.`);
-        }
-        return { status: "ready" as const, server: publicConvexServerOf(server) };
+      const server = maybeServer.value;
+      const maybeBound = await documentOf(ctx.db, Option.fromUndefinedOr(server.codeRepositoryId));
+      if (!Option.exists(maybeBound, (row) => repositoryMatchesDeploying(row, repository))) {
+        throw new ConvexError(`An organization named ${name} already exists.`);
       }
-      if (Option.isNone(Option.fromUndefinedOr(organization.templateBootstrap)) && awaitsTemplate({ reservation, server })) {
-        await ctx.db.patch(organization._id, { templateBootstrap: { status: "queued", url: server.url } });
-        await ctx.db.patch(reservation._id, { bootstrapQueued: true });
-        await ctx.scheduler.runAfter(0, internal.organizationBootstraps.run, { organizationId: organization._id });
+      if (Option.isSome(maybePendingId)) {
+        const maybePending = Option.fromNullOr(await ctx.db.get(maybePendingId.value));
+        if (Option.isNone(maybePending) || maybePending.value.accountId !== account._id) {
+          throw new ConvexError("This pending git-host connection is unavailable.");
+        }
+        if (maybePending.value.expiresAt <= Date.now()) {
+          throw new ConvexError("This pending git-host connection has expired. Sign in again.");
+        }
+        if (Option.exists(Option.fromUndefinedOr(maybePending.value.organizationId), (id) => id !== organization._id)) {
+          throw new ConvexError("This pending git-host connection is already attached to another organization.");
+        }
       }
       return { status: "ready" as const, server: publicConvexServerOf(server) };
     }
-    if (Option.isSome(maybeRepository)) {
-      const maybeConflict = await deployingRepositoryConflict(ctx.db, { maybeOrganization: Option.none(), repository: maybeRepository.value });
-      if (Option.isSome(maybeConflict)) throw new ConvexError(maybeConflict.value);
+    const maybeConflict = await deployingRepositoryConflict(ctx.db, { maybeOrganization: Option.none(), repository });
+    if (Option.isSome(maybeConflict)) throw new ConvexError(maybeConflict.value);
+    if (Option.isSome(maybePendingId)) {
+      const maybePending = Option.fromNullOr(await ctx.db.get(maybePendingId.value));
+      if (Option.isNone(maybePending) || maybePending.value.accountId !== account._id) {
+        throw new ConvexError("This pending git-host connection is unavailable.");
+      }
+      if (maybePending.value.expiresAt <= Date.now()) {
+        throw new ConvexError("This pending git-host connection has expired. Sign in again.");
+      }
+      if (Option.isSome(Option.fromUndefinedOr(maybePending.value.organizationId))) {
+        throw new ConvexError("This pending git-host connection is already attached to another organization.");
+      }
     }
     const id = Option.isSome(maybeReservation)
       ? maybeReservation.value._id
@@ -190,14 +185,20 @@ async function deploymentFor(ctx: ActionCtx, api: ManagementApi, { sessionToken,
 
 /** Allocation and recovery share the same fence; an unknown outcome never results in a second create request. */
 export const managed = internalAction({
-  args: { sessionToken: v.string(), name: v.string(), repository: v.optional(deployingRepository) },
+  args: {
+    sessionToken: v.string(),
+    name: v.string(),
+    repository: deployingRepository,
+    pendingConnectionId: v.optional(v.id("pendingGitHostConnections")),
+  },
   returns: publicConvexServer,
-  handler: async (ctx, { sessionToken, name, ...asked }) => {
-    const maybeRepository = Option.fromUndefinedOr(asked.repository);
+  handler: async (ctx, { sessionToken, name, repository, ...asked }) => {
+    const maybePendingId = Option.fromUndefinedOr(asked.pendingConnectionId);
     const reserved = await ctx.runMutation(internal.organizationCreations.reserve, {
       sessionToken,
       name,
-      ...optionalField("repository", maybeRepository),
+      repository,
+      ...optionalField("pendingConnectionId", maybePendingId),
     });
     if (reserved.status === "ready") return reserved.server;
     const api = jiveTeamApi();
@@ -210,7 +211,8 @@ export const managed = internalAction({
     const final = await ctx.runMutation(internal.organizationCreations.reserve, {
       sessionToken,
       name,
-      ...optionalField("repository", maybeRepository),
+      repository,
+      ...optionalField("pendingConnectionId", maybePendingId),
     });
     if (final.status === "ready") return final.server;
     const server = { hosting: "managed" as const, url: deployment.deploymentUrl, team };
@@ -219,8 +221,8 @@ export const managed = internalAction({
       convexServer: server,
       createdByAccountId: reserved.accountId,
       sessionToken,
-      bootstrapTemplate: Option.isNone(maybeRepository),
-      ...optionalField("repository", maybeRepository),
+      repository,
+      ...optionalField("pendingConnectionId", maybePendingId),
     });
     await ctx.runAction(internal.billing.syncOrganizationLimits, { organizationId });
     return publicConvexServerOf(server);

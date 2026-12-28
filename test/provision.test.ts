@@ -510,13 +510,17 @@ describe("signing a pipeline in", () => {
       expect(expiresAt - before).toBeGreaterThan(59 * 60 * 1000);
       expect(expiresAt - Date.now()).toBeLessThanOrEqual(60 * 60 * 1000);
 
-      const stored = await convex(["run", "--inline-query", `return await ctx.db.query("pipelineSessions").withIndex("by_creation_time").take(256)`]);
+      const stored = await convex([
+        "run",
+        "--inline-query",
+        `return await ctx.db.query("pipelineSessions").withIndex("by_creation_time").order("desc").take(256)`,
+      ]);
       expect(stored).toContain("tokenHash");
       expect(stored).not.toContain(sessionToken);
       const scheduled = await convex([
         "run",
         "--inline-query",
-        `return (await ctx.db.system.query("_scheduled_functions").withIndex("by_creation_time").take(256)).filter((job) => job.name.startsWith("pipelineSessions"))`,
+        `return (await ctx.db.system.query("_scheduled_functions").withIndex("by_creation_time").order("desc").take(256)).filter((job) => job.name.startsWith("pipelineSessions"))`,
       ]);
       expect(scheduled).toContain(`"scheduledTime": ${expiresAt}`);
     },
@@ -554,7 +558,7 @@ describe("signing a pipeline in", () => {
         await convex([
           "run",
           "--inline-query",
-          `return (await ctx.db.query("pipelineSessions").withIndex("by_creation_time").take(256)).map(({ _id }) => ({ _id }))`,
+          `return (await ctx.db.query("pipelineSessions").withIndex("by_creation_time").order("desc").take(256)).map(({ _id }) => ({ _id }))`,
         ]),
       );
       for (const { _id: id } of rows) await convex(["run", "pipelineSessions:deleteSession", JSON.stringify({ id })]);
@@ -905,9 +909,30 @@ const run_ = run;
 describe("organizations and their Convex servers", () => {
   const KIND_CONVEX = "convex-deployment";
   const run = Date.now().toString(36);
+  const numericHashOf = (text: string): string => {
+    let hash = 2166136261n;
+    for (let i = 0; i < text.length; i += 1) {
+      hash ^= BigInt(text.charCodeAt(i));
+      hash = (hash * 16777619n) & 0xffffffffffffffffn;
+    }
+    return String((hash % 8_000_000_000n) + 1_000_000_000n);
+  };
+  const defaultRepositoryFor = (name: string) => {
+    const owner = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(name) ? name : "test-owner";
+    return {
+      owner,
+      name: `${owner}-organization`,
+      immutableId: numericHashOf(`repo:${run}:${name}`),
+      ownerImmutableId: numericHashOf(`owner:${run}:${name}`),
+    };
+  };
   const provisionServer = (sessionToken: string, name: string) => provision(sessionToken, { kind: KIND_CONVEX, instance: { name } });
-  const createOrganization = (sessionToken: string, name: string, convexServer: unknown) =>
-    callAction("organizations:create", { sessionToken, name, convexServer });
+  const createOrganization = (
+    sessionToken: string,
+    name: string,
+    convexServer: unknown,
+    repository: { owner: string; name: string; immutableId: string; ownerImmutableId: string } = defaultRepositoryFor(name),
+  ) => callAction("organizations:create", { sessionToken, name, convexServer, repository });
   test(
     "managed allocation fence: both registered names refuse create and preserve their existing deployments",
     async () => {
@@ -1033,7 +1058,7 @@ describe("organizations and their Convex servers", () => {
     const registered = await convex([
       "run",
       "--inline-query",
-      `return (await ctx.db.query("codeRepositories").withIndex("by_creation_time").take(256)).map((row) => row.repositoryId)`,
+      `return (await ctx.db.query("codeRepositories").withIndex("by_creation_time").order("desc").take(256)).map((row) => row.repositoryId)`,
     ]);
     if (registered.includes(`"${repository.repositoryId}"`)) return;
     mkdirSync(resolve(SERVER_DIR, ".test-home"), { recursive: true });
@@ -1131,10 +1156,10 @@ describe("organizations and their Convex servers", () => {
         await convex([
           "run",
           "--inline-query",
-          `return { organizations: (await ctx.db.query("organizations").withIndex("by_creation_time").take(256)).filter((row) => row._id === "${organizationId}").length, memberships: (await ctx.db.query("organizationMemberships").withIndex("by_organization_and_account", (q) => q.eq("organizationId", "${organizationId}")).take(256)).length, implementations: (await ctx.db.query("resourceImplementations").withIndex("by_organization_and_kind", (q) => q.eq("organizationId", "${organizationId}")).take(256)).length }`,
+          `return { organizations: (await ctx.db.get("${organizationId}")) === null ? 0 : 1, memberships: (await ctx.db.query("organizationMemberships").withIndex("by_organization_and_account", (q) => q.eq("organizationId", "${organizationId}")).take(256)).length, implementations: (await ctx.db.query("resourceImplementations").withIndex("by_organization_and_kind", (q) => q.eq("organizationId", "${organizationId}")).take(256)).length, repositories: (await ctx.db.query("codeRepositories").withIndex("by_organization", (q) => q.eq("organizationId", "${organizationId}")).take(256)).length }`,
         ]),
       );
-      expect(leftOver).toEqual({ organizations: 0, memberships: 0, implementations: 0 });
+      expect(leftOver).toEqual({ organizations: 0, memberships: 0, implementations: 0, repositories: 0 });
       const credential = await convex([
         "run",
         "--component",
@@ -1215,17 +1240,30 @@ describe("organizations and their Convex servers", () => {
     "a self-hosted organization records the address it was given, and its deploy job gets that address and the admin key",
     async () => {
       const name = `selfhosted-${run}`;
-      const created = await createOrganization(person.sessionToken, name, {
-        hosting: "selfHosted",
-        url: "https://convex.acme.example",
-        adminKey: "acme-admin-key",
+      const repo = defaultRepositoryFor(name);
+      const created = await createOrganization(
+        person.sessionToken,
+        name,
+        {
+          hosting: "selfHosted",
+          url: "https://convex.acme.example",
+          adminKey: "acme-admin-key",
+        },
+        repo,
+      );
+      expect(created.body.value).toEqual({
+        name,
+        convexServer: { hosting: "selfHosted", url: "https://convex.acme.example" },
+        repository: { owner: repo.owner, name: repo.name },
+        awaitingFirstDeploy: true,
       });
-      expect(created.body.value).toEqual({ name, convexServer: { hosting: "selfHosted", url: "https://convex.acme.example" } });
       const listed = await new ConvexHttpClient(convexUrl).query(api.organizations.list, { sessionToken: person.sessionToken });
       expect(Option.getOrThrow(Arr.findFirst(listed, (organization) => organization.name === name))).toEqual({
         name,
-        codeRepositories: [],
+        codeRepositories: [{ owner: repo.owner, name: repo.name }],
         convexServer: { hosting: "selfHosted", url: "https://convex.acme.example" },
+        awaitingFirstDeploy: true,
+        deployingRepository: { owner: repo.owner, name: repo.name },
       });
       expect(JSON.stringify(listed)).not.toContain("acme-admin-key");
       const anyone = new ConvexHttpClient(convexUrl);
@@ -1234,7 +1272,13 @@ describe("organizations and their Convex servers", () => {
       expect(await present(anyone.query(api.organizations.convexServerUrl, { name, sessionToken: person.sessionToken }))).toBe("https://convex.acme.example");
       expect(await maybe(anyone.query(api.organizations.convexServerUrl, { name: `missing-${run}` }))).toEqual(Option.none());
 
-      const { body } = await provisionServer(await deployJobOf(name, "s"), name);
+      const job = await signedIn({
+        repository_id: repo.immutableId,
+        repository_owner_id: repo.ownerImmutableId,
+        repository: `${repo.owner}/${repo.name}`,
+        workflow_ref: `${repo.owner}/${repo.name}/.github/workflows/pipeline.yml@refs/heads/main`,
+      });
+      const { body } = await provisionServer(job, name);
       expect(body.value).toEqual({
         status: "ready",
         instanceId: expect.any(String),
@@ -1299,17 +1343,28 @@ describe("organizations and their Convex servers", () => {
     "a managed organization gets a project and production deployment in Jive's own team, and each deploy a key of its own that expires in an hour; none is stored",
     async () => {
       const name = `managed-${run}`;
-      const created = await createOrganization(person.sessionToken, name, { hosting: "managed" });
+      const repo = defaultRepositoryFor(name);
+      const created = await createOrganization(person.sessionToken, name, { hosting: "managed" }, repo);
       expect(created.body).toMatchObject({ status: "success" });
       const deployment = lastOf(convexCloud.deployments);
       expect(lastOf(convexCloud.projects)).toEqual({ id: deployment.projectId, slug: name, team: CONVEX_TEAM });
       // Its project's default production: with none, Convex's dashboard creates a second one when someone opens that page.
       expect(deployment).toMatchObject({ deploymentType: "prod", kind: "cloud", reference: "production", region: "aws-us-east-1", isDefault: true });
-      expect(created.body.value).toEqual({ name, convexServer: { hosting: "managed", url: deployment.deploymentUrl } });
+      expect(created.body.value).toEqual({
+        name,
+        convexServer: { hosting: "managed", url: deployment.deploymentUrl },
+        repository: { owner: repo.owner, name: repo.name },
+        awaitingFirstDeploy: true,
+      });
       const minted = () => convexCloud.deployKeys.filter((key) => key.deployment === deployment.name);
       expect(minted()).toEqual([]);
 
-      const job = await deployJobOf(name, "m");
+      const job = await signedIn({
+        repository_id: repo.immutableId,
+        repository_owner_id: repo.ownerImmutableId,
+        repository: `${repo.owner}/${repo.name}`,
+        workflow_ref: `${repo.owner}/${repo.name}/.github/workflows/pipeline.yml@refs/heads/main`,
+      });
       for (let deploy = 1; deploy <= 2; deploy += 1) {
         const before = Date.now();
         const { body } = await provisionServer(job, name);
@@ -1358,11 +1413,18 @@ describe("organizations and their Convex servers", () => {
         { label: "tag-unprotected", claims: { ref: "refs/tags/v1", ref_protected: "false" }, reason: "only a job on the default branch" },
       ]) {
         const name = `job-${label}-${run}`;
-        expect((await createOrganization(person.sessionToken, name, { hosting: "managed" })).body.status).toBe("success");
-        const job = await jobOfRepository(name, `${run}-${label}`, claims);
+        const repo = defaultRepositoryFor(name);
+        expect((await createOrganization(person.sessionToken, name, { hosting: "managed" }, repo)).body.status).toBe("success");
+        const job = await signedIn({
+          repository_id: repo.immutableId,
+          repository_owner_id: repo.ownerImmutableId,
+          repository: `${repo.owner}/${repo.name}`,
+          workflow_ref: `${repo.owner}/${repo.name}/.github/workflows/pipeline.yml@refs/heads/main`,
+          ...claims,
+        });
         const deployKeys = convexCloud.deployKeys.length;
         expect((await provisionServer(job, name)).body.value).toMatchObject({ status: "refused", reason: expect.stringContaining(reason) });
-        expect(await boundTo(name)).toBe("unbound");
+        expect(await boundTo(name)).toBe(repo.immutableId);
         expect(convexCloud.deployKeys.length).toBe(deployKeys);
       }
     },
@@ -1370,13 +1432,20 @@ describe("organizations and their Convex servers", () => {
   );
 
   test(
-    "a deploy job on an unprotected main gets its organization a key and binds its repository",
+    "a deploy job on an unprotected main gets its organization a key and keeps its bound repository",
     async () => {
       const name = `unprotected-main-${run}`;
-      expect((await createOrganization(person.sessionToken, name, { hosting: "managed" })).body.status).toBe("success");
-      const job = await jobOfRepository(name, `${run}-unprotected-main`, { ref_protected: "false" });
+      const repo = defaultRepositoryFor(name);
+      expect((await createOrganization(person.sessionToken, name, { hosting: "managed" }, repo)).body.status).toBe("success");
+      const job = await signedIn({
+        repository_id: repo.immutableId,
+        repository_owner_id: repo.ownerImmutableId,
+        repository: `${repo.owner}/${repo.name}`,
+        workflow_ref: `${repo.owner}/${repo.name}/.github/workflows/pipeline.yml@refs/heads/main`,
+        ref_protected: "false",
+      });
       expect((await provisionServer(job, name)).body.value).toMatchObject({ status: "ready", outputs: { hosting: "managed" } });
-      expect(await boundTo(name)).toBe(`${run}-unprotected-main`);
+      expect(await boundTo(name)).toBe(repo.immutableId);
       // The binding holds there too: another repository of the organization, as unprotected, gets no key.
       const sibling = await jobOfRepository(name, `${run}-unprotected-sibling`, { ref_protected: "false" });
       const deployKeys = convexCloud.deployKeys.length;
@@ -1387,12 +1456,10 @@ describe("organizations and their Convex servers", () => {
   );
 
   test(
-    "the first repository to provision is bound, and any other of the same organization is refused, with no key and the binding kept",
+    "the repository bound at creation deploys the server, and any other of the same organization is refused, with no key and the binding kept",
     async () => {
-      for (const { name, first } of [
-        { name: `managed-${run}`, first: `${run}-m` },
-        { name: `selfhosted-${run}`, first: `${run}-s` },
-      ]) {
+      for (const name of [`managed-${run}`, `selfhosted-${run}`]) {
+        const first = defaultRepositoryFor(name).immutableId;
         expect(await boundTo(name)).toBe(first);
         const deployKeys = convexCloud.deployKeys.length;
         const { body } = await provisionServer(await jobOfRepository(name, `${run}-sibling-${name}`), name);
@@ -1425,7 +1492,7 @@ describe("organizations and their Convex servers", () => {
         await convex([
           "run",
           "--inline-query",
-          `return (await ctx.db.query("codeRepositories").withIndex("by_creation_time").take(256)).find((r) => r.repositoryId === "${intruder}")._id`,
+          `return (await ctx.db.query("codeRepositories").withIndex("by_creation_time").order("desc").take(256)).find((r) => r.repositoryId === "${intruder}")._id`,
         ]),
       );
       await convex([
@@ -1530,7 +1597,13 @@ describe("organizations and their Convex servers", () => {
     "no key is minted when this server's own project, or its deployment, can't be found",
     async () => {
       const name = `managed-${run}`;
-      const job = await deployJobOf(name, "m");
+      const repo = defaultRepositoryFor(name);
+      const job = await signedIn({
+        repository_id: repo.immutableId,
+        repository_owner_id: repo.ownerImmutableId,
+        repository: `${repo.owner}/${repo.name}`,
+        workflow_ref: `${repo.owner}/${repo.name}/.github/workflows/pipeline.yml@refs/heads/main`,
+      });
       const refusal = { status: "refused", reason: expect.stringContaining("this server's own deployment could not be found") };
       for (const part of ["projects", "deployments"] as const) {
         const { projects, deployments } = convexCloud;
@@ -1789,7 +1862,12 @@ describe("organizations and their Convex servers", () => {
   test(
     "a deploy job naming another organization, or of an organization with no server, is refused",
     async () => {
-      const sessionToken = await deployJobOf(`selfhosted-${run}`, "s");
+      const sessionToken = await signedIn({
+        repository_id: defaultRepositoryFor(`selfhosted-${run}`).immutableId,
+        repository_owner_id: defaultRepositoryFor(`selfhosted-${run}`).ownerImmutableId,
+        repository: `${defaultRepositoryFor(`selfhosted-${run}`).owner}/${defaultRepositoryFor(`selfhosted-${run}`).name}`,
+        workflow_ref: `${defaultRepositoryFor(`selfhosted-${run}`).owner}/${defaultRepositoryFor(`selfhosted-${run}`).name}/.github/workflows/pipeline.yml@refs/heads/main`,
+      });
       expect((await provisionServer(sessionToken, "jive-sh")).body.value).toMatchObject({
         status: "refused",
         reason: expect.stringContaining(`naming the repository's organization, selfhosted-${run}`),
@@ -1837,7 +1915,7 @@ describe("organizations and their Convex servers", () => {
       const registered = await convex([
         "run",
         "--inline-query",
-        `return (await ctx.db.query("codeRepositories").withIndex("by_creation_time").take(256)).filter((row) => row.name === "open-empires-organization")`,
+        `return (await ctx.db.query("codeRepositories").withIndex("by_creation_time").order("desc").take(256)).filter((row) => row.name === "open-empires-organization")`,
       ]);
       expect(registered.split("1475377365")).toHaveLength(2);
       const jiveShRows = await convex([
@@ -1891,11 +1969,17 @@ describe("organizations and their Convex servers", () => {
       await registerRepository(organizationName, repository);
       return { owner: repository.owner, name: repository.name };
     };
-    /** A managed organization the owner created, unbound, with a repository registered to it. */
+    /** A managed organization the owner created, bound to its repository. */
     const ownedOrganization = async (suffix: string) => {
       const name = `person-${suffix}-${run}`;
-      expect((await createOrganization(person.sessionToken, name, { hosting: "managed" })).body.status).toBe("success");
-      return { name, repository: await registered(name, suffix) };
+      const boundRepo = {
+        owner: name,
+        name: `app-${suffix}`,
+        immutableId: numericHashOf(`person-repo:${run}:${suffix}`),
+        ownerImmutableId: numericHashOf(`person-owner:${run}:${suffix}`),
+      };
+      expect((await createOrganization(person.sessionToken, name, { hosting: "managed" }, boundRepo)).body.status).toBe("success");
+      return { name, repository: { owner: boundRepo.owner, name: boundRepo.name }, boundRepo };
     };
     let ownerId: string;
     let otherId: string;
@@ -1909,7 +1993,7 @@ describe("organizations and their Convex servers", () => {
     test(
       "the owner gets the server's address and a key of its own that expires in an hour, not logged or stored, and the server is bound to the repository they named",
       async () => {
-        const { name, repository } = await ownedOrganization("owner");
+        const { name, repository, boundRepo } = await ownedOrganization("owner");
         const before = Date.now();
         const { body } = await provisionServerFor(person.sessionToken, name, repository);
         const key = lastOf(convexCloud.deployKeys);
@@ -1924,7 +2008,7 @@ describe("organizations and their Convex servers", () => {
         expect(key.expiresAt).toBeLessThanOrEqual(Date.now() + 60 * 60 * 1000);
         expect(JSON.stringify(body.logLines)).not.toContain(key.value);
         expect(await storedKeyOf(await organizationIdOf(name))).toEqual([]);
-        expect(await boundTo(name)).toBe(`${run}-p-owner`);
+        expect(await boundTo(name)).toBe(boundRepo.immutableId);
       },
       TIMEOUT,
     );
@@ -1947,13 +2031,13 @@ describe("organizations and their Convex servers", () => {
     test(
       "another account gets no key and binds nothing, whether it owns no organization or one of its own",
       async () => {
-        const { name, repository } = await ownedOrganization("another");
+        const { name, repository, boundRepo } = await ownedOrganization("another");
         const keys = keyCount();
         expect((await provisionServerFor(other.sessionToken, name, repository)).body.value).toEqual(notOwned(repository));
         await importRows("organizations", [{ name: `others-own-${run}`, seeded: true, ownerAccountId: otherId }]);
         expect((await provisionServerFor(other.sessionToken, name, repository)).body.value).toEqual(notOwned(repository));
         expect(keyCount()).toBe(keys);
-        expect(await boundTo(name)).toBe("unbound");
+        expect(await boundTo(name)).toBe(boundRepo.immutableId);
       },
       TIMEOUT,
     );
@@ -2008,7 +2092,7 @@ describe("organizations and their Convex servers", () => {
     test(
       "a signed-out session, an expired one and a made-up token are refused",
       async () => {
-        const { name, repository } = await ownedOrganization("dead");
+        const { name, repository, boundRepo } = await ownedOrganization("dead");
         const signedOut = await sessionOfPlatformAdmin();
         await new ConvexHttpClient(convexUrl).mutation(api.sessions.signOut, { sessionToken: signedOut });
         const expired = `jive_expired-${crypto.randomUUID()}`;
@@ -2020,7 +2104,7 @@ describe("organizations and their Convex servers", () => {
           expect((await provisionServerFor(sessionToken, name, repository)).body.value).toEqual(NO_SESSION);
         }
         expect(keyCount()).toBe(keys);
-        expect(await boundTo(name)).toBe("unbound");
+        expect(await boundTo(name)).toBe(boundRepo.immutableId);
       },
       TIMEOUT,
     );
@@ -2028,7 +2112,7 @@ describe("organizations and their Convex servers", () => {
     test(
       "a person's session can't act as a pipeline: it names one, carries no claims, and is handed no connector's credential",
       async () => {
-        const { name, repository } = await ownedOrganization("pose");
+        const { name, repository, boundRepo } = await ownedOrganization("pose");
         const keys = keyCount();
         expect((await provision(person.sessionToken, { kind: KIND_CONVEX, instance: { name } })).body).toMatchObject({
           status: "success",
@@ -2056,7 +2140,7 @@ describe("organizations and their Convex servers", () => {
           value: { issued: {}, refused: [{ variable: "NPM_TOKEN", reason: expect.stringContaining("no live pipeline session") }] },
         });
         expect(keyCount()).toBe(keys);
-        expect(await boundTo(name)).toBe("unbound");
+        expect(await boundTo(name)).toBe(boundRepo.immutableId);
       },
       TIMEOUT,
     );
@@ -2064,7 +2148,7 @@ describe("organizations and their Convex servers", () => {
     test(
       "a deploy job names no pipeline, its own or another's: its claims say which it is",
       async () => {
-        const { name, repository } = await ownedOrganization("jobnames");
+        const { name, repository, boundRepo } = await ownedOrganization("jobnames");
         const job = await jobOfRepository(name, `${run}-jobnames`);
         const keys = keyCount();
         expect((await provisionServerFor(job, name, repository)).body.value).toEqual({
@@ -2072,7 +2156,7 @@ describe("organizations and their Convex servers", () => {
           reason: "a deploy job provisions for its own pipeline and names none",
         });
         expect(keyCount()).toBe(keys);
-        expect(await boundTo(name)).toBe("unbound");
+        expect(await boundTo(name)).toBe(boundRepo.immutableId);
       },
       TIMEOUT,
     );
@@ -2080,7 +2164,7 @@ describe("organizations and their Convex servers", () => {
     test(
       "a person's deploy target is decided as a deploy job's is: the instance, the binding and the registration",
       async () => {
-        const { name, repository } = await ownedOrganization("target");
+        const { name, repository, boundRepo } = await ownedOrganization("target");
         const second = await registered(name, "target-second");
         expect((await provisionServerFor(person.sessionToken, name, repository)).body.value).toMatchObject({ status: "ready" });
         const keys = keyCount();
@@ -2098,7 +2182,7 @@ describe("organizations and their Convex servers", () => {
           reason: "the Convex server of open-empires is deployed by the repository its registration names",
         });
         expect(keyCount()).toBe(keys);
-        expect(await boundTo(name)).toBe(`${run}-p-target`);
+        expect(await boundTo(name)).toBe(boundRepo.immutableId);
         expect(await boundTo("open-empires")).toBe("1475377365");
       },
       TIMEOUT,
@@ -2152,12 +2236,12 @@ describe("organizations and their Convex servers", () => {
     test(
       "whether the person still owns the organization is decided again before and inside the binding",
       async () => {
-        const { name } = await ownedOrganization("again");
+        const { name, boundRepo } = await ownedOrganization("again");
         const codeRepositoryId = printedText(
           await convex([
             "run",
             "--inline-query",
-            `return (await ctx.db.query("codeRepositories").withIndex("by_creation_time").take(256)).find((r) => r.repositoryId === "${run}-p-again")._id`,
+            `return (await ctx.db.query("codeRepositories").withIndex("by_creation_time").order("desc").take(256)).find((r) => r.repositoryId === "${boundRepo.immutableId}")._id`,
           ]),
         );
         const target = { organizationId: await organizationIdOf(name), codeRepositoryId };
@@ -2167,7 +2251,7 @@ describe("organizations and their Convex servers", () => {
             reason: "This organization is unavailable to this account.",
           });
         }
-        expect(await boundTo(name)).toBe("unbound");
+        expect(await boundTo(name)).toBe(boundRepo.immutableId);
         expect(printedFields(await convex(["run", "organizations:bindConvexServer", JSON.stringify({ ...target, askedByAccountId: ownerId })]))).toMatchObject({
           status: "allowed",
         });
@@ -2178,10 +2262,10 @@ describe("organizations and their Convex servers", () => {
     test(
       "a registered repository's row takes the owner and name its verified claims give it at each sign-in, so a name it gave up is no longer it",
       async () => {
-        const { name, repository } = await ownedOrganization("renamed");
+        const { name, repository, boundRepo } = await ownedOrganization("renamed");
         const claims = (owner: string, repositoryName: string) => ({
-          repository_id: `${run}-p-renamed`,
-          repository_owner_id: `${run}-po-renamed`,
+          repository_id: boundRepo.immutableId,
+          repository_owner_id: boundRepo.ownerImmutableId,
           repository: `${owner}/${repositoryName}`,
           workflow_ref: `${owner}/${repositoryName}/.github/workflows/pipeline.yml@refs/heads/main`,
         });
@@ -2190,7 +2274,7 @@ describe("organizations and their Convex servers", () => {
             await convex([
               "run",
               "--inline-query",
-              `const r = (await ctx.db.query("codeRepositories").withIndex("by_creation_time").take(256)).filter((r) => r.repositoryId === "${run}-p-renamed"); return r.map(({ owner, name, organizationId }) => ({ owner, name, organizationId }))`,
+              `const r = (await ctx.db.query("codeRepositories").withIndex("by_creation_time").order("desc").take(256)).filter((r) => r.repositoryId === "${boundRepo.immutableId}"); return r.map(({ owner, name, organizationId }) => ({ owner, name, organizationId }))`,
             ]),
           );
         const organizationId = await organizationIdOf(name);
@@ -2221,7 +2305,7 @@ describe("organizations and their Convex servers", () => {
             await convex([
               "run",
               "--inline-query",
-              `const r = (await ctx.db.query("codeRepositories").withIndex("by_creation_time").take(256)).filter((r) => r.repositoryId === "${repository.repositoryId}"); return r.map(({ owner, name }) => ({ owner, name }))`,
+              `const r = (await ctx.db.query("codeRepositories").withIndex("by_creation_time").order("desc").take(256)).filter((r) => r.repositoryId === "${repository.repositoryId}"); return r.map(({ owner, name }) => ({ owner, name }))`,
             ]),
           );
         await seed();
@@ -2241,13 +2325,13 @@ describe("organizations and their Convex servers", () => {
     test(
       "a name two registered repositories carry picks neither",
       async () => {
-        const { name, repository } = await ownedOrganization("twice");
+        const { name, repository, boundRepo } = await ownedOrganization("twice");
         await registerRepository(name, { repositoryId: `${run}-p-twice-again`, repositoryOwnerId: `${run}-po-twice-again`, ...repository });
         expect((await provisionServerFor(person.sessionToken, name, repository)).body.value).toEqual({
           status: "refused",
           reason: `several registered code repositories are named ${name}/app-twice, so Jive picks none`,
         });
-        expect(await boundTo(name)).toBe("unbound");
+        expect(await boundTo(name)).toBe(boundRepo.immutableId);
       },
       TIMEOUT,
     );
@@ -2256,8 +2340,14 @@ describe("organizations and their Convex servers", () => {
       "no person is handed a self-hosted organization's admin key, its owner included, and its deploy job still is",
       async () => {
         const name = `person-selfhosted-${run}`;
-        await createOrganization(person.sessionToken, name, { hosting: "selfHosted", url: "https://own.example", adminKey: "own-admin-key" });
-        const repository = await registered(name, "selfhosted");
+        const boundRepo = {
+          owner: name,
+          name: "app-selfhosted",
+          immutableId: numericHashOf(`person-selfhosted-repo:${run}`),
+          ownerImmutableId: numericHashOf(`person-selfhosted-owner:${run}`),
+        };
+        await createOrganization(person.sessionToken, name, { hosting: "selfHosted", url: "https://own.example", adminKey: "own-admin-key" }, boundRepo);
+        const repository = { owner: boundRepo.owner, name: boundRepo.name };
         const answer = await provisionServerFor(other.sessionToken, name, repository);
         expect(answer.body.value).toEqual(notOwned(repository));
         expect(JSON.stringify(answer.body)).not.toContain("own-admin-key");
@@ -2270,11 +2360,11 @@ describe("organizations and their Convex servers", () => {
           },
         });
         expect(JSON.stringify(owner.body)).not.toContain("own-admin-key");
-        expect(await boundTo(name)).toBe("unbound");
+        expect(await boundTo(name)).toBe(boundRepo.immutableId);
         const { body } = await provisionServer(
           await signedIn({
-            repository_id: `${run}-p-selfhosted`,
-            repository_owner_id: `${run}-po-selfhosted`,
+            repository_id: boundRepo.immutableId,
+            repository_owner_id: boundRepo.ownerImmutableId,
             repository: `${repository.owner}/${repository.name}`,
             workflow_ref: `${repository.owner}/${repository.name}/.github/workflows/pipeline.yml@refs/heads/main`,
           }),

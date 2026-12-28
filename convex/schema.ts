@@ -448,8 +448,14 @@ export default defineSchema({
     name: v.string(),
     githubOwner: v.optional(v.object({ id: v.string(), login: v.string() })),
     convexServer: v.optional(convexServer),
-    /** The one-time template bootstrap of an organization created through organizations:create. */
+    /** Legacy field from before 0.74.0; nothing writes here. Kept for existing production documents. */
     templateBootstrap: v.optional(organizationBootstrap),
+    /** True on organizations created since 0.74.0 until their bound repository's first deploy completes (`organizationHandoff:markDeployed`). */
+    awaitingFirstDeploy: v.optional(v.boolean()),
+    /** When the organization's bound deploying repository first completed a deploy (`organizationHandoff:markDeployed`). */
+    firstDeployedAt: v.optional(v.number()),
+    /** When the organization's single-use pending `git-host` connector handoff was claimed by its deploying repository. */
+    pendingHandoffClaimedAt: v.optional(v.number()),
     /** The account that created it with `organizations:create`, since 0.22.3. */
     createdByAccountId: v.optional(v.id("accounts")),
     /**
@@ -505,9 +511,51 @@ export default defineSchema({
     .index("by_organization", ["organizationId"]),
 
   /**
-   * The instance chosen for each generic resource an organization requires (`model/requiredResources.ts`), recorded
-   * once by its owner when it is created. The record points to the verified code repository. One per
-   * organization and resource name.
+   * Short-lived pending `git-host` connector device sign-in requests started before an organization exists.
+   * Scoped strictly to `accountId`; `sealedDeviceCode` is sealed under `@jive-sh/server`'s `deploymentKey()`.
+   */
+  pendingGitHostSignIns: defineTable({
+    accountId: v.id("accounts"),
+    system: v.string(),
+    requestId: v.string(),
+    sealedDeviceCode: v.object({ sealed: v.string(), keyVersion: v.number() }),
+    verificationUrl: v.string(),
+    userCode: v.string(),
+    pollAfterMs: v.number(),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+  })
+    .index("by_request_id", ["requestId"])
+    .index("by_account_and_system", ["accountId", "system"])
+    .index("by_expiry", ["expiresAt"]),
+
+  /**
+   * Short-lived (30-minute TTL) `git-host` connections completed during organization creation, sealed under
+   * `@jive-sh/server`'s `deploymentKey()`. Attached to the new organization on `organizations:create`, claimed once by
+   * the organization's bound deploying repository's OIDC deploy job (`organizationHandoff:claimPendingConnection`), and
+   * immediately deleted on claim or expiry.
+   */
+  pendingGitHostConnections: defineTable({
+    accountId: v.id("accounts"),
+    system: v.string(),
+    mount: v.string(),
+    packageName: v.string(),
+    account: v.object({ id: v.string(), name: v.string() }),
+    sealed: v.object({ sealed: v.string(), keyVersion: v.number() }),
+    tokenExpiresAt: v.union(v.number(), v.null()),
+    refreshable: v.boolean(),
+    resources: v.array(v.object({ provider: v.string(), resourceType: v.string() })),
+    createdAt: v.number(),
+    expiresAt: v.number(),
+    organizationId: v.optional(v.id("organizations")),
+    reach: v.optional(v.array(v.string())),
+  })
+    .index("by_account", ["accountId"])
+    .index("by_organization", ["organizationId"])
+    .index("by_expiry", ["expiresAt"]),
+
+  /**
+   * Legacy table from before 0.74.0; nothing writes here. Kept for existing production documents.
    */
   organizationRequiredResources: defineTable({
     organizationId: v.id("organizations"),

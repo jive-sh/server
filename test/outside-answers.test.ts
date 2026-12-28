@@ -2,16 +2,15 @@ import { afterEach, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { ConvexError } from "convex/values";
 import { api, internal } from "../convex/_generated/api";
-import { verifyRequiredRepository } from "../convex/model/requiredResources";
 import { utcMonth } from "../convex/model/organizationSnapshot";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
 import { answerRequests, rememberVariables } from "./support/calls";
 import { Option, Schema } from "effect";
 
-/** What this server does with the answers of npm, of Convex's API and of an organization's own server. */
+/** What this server does with the answers of npm and Convex's API. */
 
-const restoreVariables = rememberVariables(["CONVEX_TEAM_ID", "CONVEX_TEAM_ACCESS_TOKEN", "CONVEX_MANAGEMENT_API_URL", "FEEDBACK_NPM_REGISTRY_URL"]);
+const restoreVariables = rememberVariables(["FEEDBACK_NPM_REGISTRY_URL"]);
 let restoreFetch = () => {};
 afterEach(() => {
   restoreFetch();
@@ -27,46 +26,6 @@ async function refusal(call: Promise<unknown>): Promise<unknown> {
   if (!(answer instanceof ConvexError)) throw new Error("the call wasn't refused");
   return answer.data;
 }
-
-test("a repository is taken as verified only from the recorded server, in a full answer, and only the one asked about", async () => {
-  Object.assign(process.env, { CONVEX_TEAM_ID: "7", CONVEX_TEAM_ACCESS_TOKEN: "team-token", CONVEX_MANAGEMENT_API_URL: "https://management.example" });
-  const url = "https://acme.convex.cloud";
-  const repository = { id: "acme/infra", immutableId: "1", ownerImmutableId: "2", owner: "acme", name: "infra" };
-  const verified = { status: "success", value: { status: "verified", repository } };
-  const deployment = (name: string, deploymentUrl: string) => [{ name, deploymentUrl, deploymentType: "prod", kind: "cloud" }];
-  const ask = async (serverAnswer: () => Response, server: { readonly team: number; readonly url: string }) => {
-    let asked = 0;
-    answerWith((request) => {
-      const path = new URL(request.url);
-      if (path.origin !== "https://management.example") {
-        asked += 1;
-        return serverAnswer();
-      }
-      if (path.pathname.endsWith("/projects/acme")) return Response.json({ id: 1, slug: "acme" });
-      if (path.pathname.endsWith("/projects/jive-server")) return Response.json({ id: 2, slug: "jive-server" });
-      return Response.json(path.pathname.startsWith("/projects/1/") ? deployment("acme-1", url) : deployment("own-1", "https://own.convex.cloud"));
-    });
-    const answer = await verifyRequiredRepository({
-      organization: "acme",
-      server: { hosting: "managed", ...server },
-      ownerToken: "owner",
-      choice: { resource: "infrastructureRepository", connection: "github:1", instance: repository.id },
-    });
-    return { answer, asked };
-  };
-  const recorded = { team: 7, url };
-  expect(await ask(() => Response.json(verified), recorded)).toEqual({ answer: { status: "verified", repository }, asked: 1 });
-  expect(await ask(() => Response.json(verified), { team: 8, url })).toEqual({
-    answer: { status: "refused", reason: "the Convex server of acme is not in Jive's Convex team" },
-    asked: 0,
-  });
-  expect(await ask(() => Response.json(verified, { status: 500 }), recorded)).toMatchObject({ answer: { status: "refused" }, asked: 1 });
-  const another = { status: "success", value: { status: "verified", repository: { ...repository, id: "acme/other" } } };
-  expect(await ask(() => Response.json(another), recorded)).toEqual({
-    answer: { status: "refused", reason: "The organization server verified a different repository." },
-    asked: 1,
-  });
-});
 
 test("a billing reading is saved only for the server and the team it was made of", async () => {
   const t = convexTest(schema, {

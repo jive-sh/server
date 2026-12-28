@@ -14,7 +14,7 @@ import type { Row } from "./support/calls";
 /** Whose an organization's name, server, repositories and readings are, when somebody else asks or something changed meanwhile. */
 
 const realFetch = globalThis.fetch;
-const variables = ["CONVEX_TEAM_ID", "CONVEX_TEAM_ACCESS_TOKEN", "CONVEX_MANAGEMENT_API_URL", "ORGANIZATION_BOOTSTRAP_COMPUTE"];
+const variables = ["CONVEX_TEAM_ID", "CONVEX_TEAM_ACCESS_TOKEN", "CONVEX_MANAGEMENT_API_URL"];
 const before = Object.fromEntries(Object.entries(process.env).filter(([name]) => variables.includes(name)));
 afterEach(() => {
   globalThis.fetch = realFetch;
@@ -32,12 +32,17 @@ const actForTeam = () => {
 
 const URL_OF_SERVER = "https://acme.convex.cloud";
 const managed = (url = URL_OF_SERVER, team = 7) => ({ hosting: "managed" as const, url, team });
+const sampleRepository = (seed: number, name = `repo-${seed}`) => ({
+  owner: `owner-${seed}`,
+  name,
+  immutableId: String(500_000 + seed),
+  ownerImmutableId: String(600_000 + seed),
+});
 
 function setUp() {
   const t = convexTest(schema, {
     "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
     "../convex/organizations.ts": () => import("../convex/organizations"),
-    "../convex/organizationBootstraps.ts": () => import("../convex/organizationBootstraps"),
     "../convex/organizationCreations.ts": () => import("../convex/organizationCreations"),
     "../convex/organizationSnapshots.ts": () => import("../convex/organizationSnapshots"),
     "../convex/seed.ts": () => import("../convex/seed"),
@@ -73,14 +78,22 @@ test("a name is reserved by a signed-in account, for itself alone", async () => 
   const { t, account, reservation } = setUp();
   const first = await account("first", { platformRole: "admin" });
   const second = await account("second", { platformRole: "admin" });
-  const reserve = (sessionToken: string) => t.mutation(internal.organizationCreations.reserve, { sessionToken, name: "acme" });
+  const reserve = (sessionToken: string) =>
+    t.mutation(internal.organizationCreations.reserve, { sessionToken, name: "acme", repository: sampleRepository(1, "acme") });
   expect(await refusal(reserve("nobody"))).toBe(NOT_SIGNED_IN);
   const id = await reservation(first);
   expect(await refusal(reserve("second"))).toBe("This account may not create this organization.");
   expect(await reserve("first")).toMatchObject({ status: "pending", id });
   const claim = (sessionToken: string) => t.mutation(internal.organizationCreations.claim, { id, sessionToken, step: "project" });
   for (const sessionToken of ["nobody", "second"]) expect(await refusal(claim(sessionToken))).toBe(NOT_SIGNED_IN);
-  const insert = () => t.mutation(internal.organizations.insert, { name: "acme", convexServer: managed(), createdByAccountId: second, sessionToken: "second" });
+  const insert = () =>
+    t.mutation(internal.organizations.insert, {
+      name: "acme",
+      convexServer: managed(),
+      createdByAccountId: second,
+      sessionToken: "second",
+      repository: sampleRepository(1, "acme"),
+    });
   expect(await refusal(insert())).toBe("The organization name is reserved for managed creation.");
   expect(await claim("first")).toBe(true);
   expect(await claim("first")).toBe(false);
@@ -105,33 +118,44 @@ test("no organization takes this server's own project, a registered name or a na
   const other = await account("other", {});
   actForTeam();
   answerWith(({ pathname }) => (pathname === "/token_details" ? Response.json({ type: "teamToken", teamId: 7 }) : new Response("", { status: 500 })));
-  expect(await refusal(t.action(internal.organizationCreations.managed, { sessionToken: "admin", name: "jive-server" }))).toBe(
-    "This is not an organization deployment target.",
-  );
+  expect(
+    await refusal(
+      t.action(internal.organizationCreations.managed, {
+        sessionToken: "admin",
+        name: "jive-server",
+        repository: sampleRepository(2, "jive-server"),
+      }),
+    ),
+  ).toBe("This is not an organization deployment target.");
   const create = t.action(api.organizations.create, {
     sessionToken: "other",
     name: "jive-sh",
     convexServer: { hosting: "selfHosted", url: "https://own.example", adminKey: "key" },
+    repository: sampleRepository(3, "jive-sh"),
   });
   expect(await refusal(create)).toBe("An organization named jive-sh already exists.");
   await reservation(admin);
   await organization({ name: "acme", createdByAccountId: other, convexServer: managed() }, { owner: admin });
   expect(
-    await refusal(t.mutation(internal.organizations.insert, { name: "acme", convexServer: managed(), createdByAccountId: admin, sessionToken: "admin" })),
+    await refusal(
+      t.mutation(internal.organizations.insert, {
+        name: "acme",
+        convexServer: managed(),
+        createdByAccountId: admin,
+        sessionToken: "admin",
+        repository: sampleRepository(4, "acme"),
+      }),
+    ),
   ).toBe("An organization named acme already exists.");
   expect((await t.run(({ db }) => db.query("organizations").withIndex("by_creation_time").take(256))).map(({ name }) => name)).toEqual(["acme"]);
 });
 
-test("only an owner removes an organization, and a registered one asks for no resources", async () => {
+test("only an owner removes an organization", async () => {
   const { t, account, organization } = setUp();
   const owner = await account("owner", {});
   const member = await account("member", {});
   await organization({ name: "acme", convexServer: { hosting: "selfHosted", url: "https://own.example" } }, { owner, member });
   expect(await refusal(t.mutation(api.organizations.remove, { sessionToken: "member", name: "acme" }))).toBe(NOT_THE_OWNER);
-  for (const name of ["jive-sh", "another"]) await organization({ name, convexServer: managed() }, { owner });
-  const required = (name: string) => t.query(api.organizations.requiredResources, { sessionToken: "owner", name });
-  expect(await required("jive-sh")).toEqual([]);
-  expect((await required("another")).map(({ chosen }) => chosen)).toContain(false);
 });
 
 test("a repository and a GitHub account stay with the organization they are registered to", async () => {
@@ -170,55 +194,4 @@ test("a reading is saved only for the server it was read from, for this month, a
   expect(await saved()).toMatchObject([Option.some({ sampledAt: 5 })]);
   await publish(target, month, 6);
   expect(await saved()).toMatchObject([Option.some({ sampledAt: 6 })]);
-});
-
-test("a template goes only to the managed server it was queued for, unchanged and over https", async () => {
-  const { t, organization } = setUp();
-  actForTeam();
-  process.env["ORGANIZATION_BOOTSTRAP_COMPUTE"] = JSON.stringify({
-    organization: "compute",
-    connection: "connection",
-    holder: "holder",
-    pool: "pool",
-    image: `image@sha256:${"a".repeat(64)}`,
-    abstractVersion: "0.24.0",
-  });
-  const outcomeOf = async <Field extends keyof Row<"organizations">>(
-    name: string,
-    input: { readonly url: string; readonly queuedFor: string; readonly meanwhile: Pick<Row<"organizations">, Field> },
-  ): Promise<unknown> => {
-    const organizationId = await organization({ name, convexServer: managed(input.url), templateBootstrap: { status: "queued", url: input.queuedFor } });
-    const asked: string[] = [];
-    answerWith(async (url) => {
-      asked.push(url.origin);
-      if (url.origin === new URL(input.url).origin) {
-        await t.run(({ db }) => db.patch(organizationId, input.meanwhile));
-        return Response.json({ moduleHashes: [] });
-      }
-      if (url.pathname.endsWith("/create_deploy_key")) return Response.json({ deployKey: "deploy-key" });
-      if (url.pathname.endsWith("/projects/jive-server")) return Response.json({ id: 1, slug: "jive-server" });
-      if (url.pathname.endsWith(`/projects/${name}`)) return Response.json({ id: 2, slug: name });
-      const own = url.pathname.startsWith("/projects/1/");
-      return Response.json([
-        { name: own ? "own-1" : "acme-1", deploymentUrl: own ? "https://own.convex.cloud" : input.url, deploymentType: "prod", kind: "cloud" },
-      ]);
-    });
-    await t.action(internal.organizationBootstraps.run, { organizationId });
-    const outcomes = (await t.run(({ db }) => db.query("organizations").withIndex("by_creation_time").take(256)))
-      .filter(({ _id }) => _id === organizationId)
-      .flatMap((row) => Option.toArray(Option.fromUndefinedOr(row.templateBootstrap)));
-    return { outcomes, reached: asked.includes(new URL(input.url).origin) };
-  };
-  const changed = [{ status: "refused", reason: "targetChanged" }];
-  expect(await outcomeOf("queued-for-another", { url: URL_OF_SERVER, queuedFor: "https://other.convex.cloud", meanwhile: {} })).toEqual({
-    outcomes: changed,
-    reached: false,
-  });
-  expect(
-    await outcomeOf("changed-meanwhile", { url: URL_OF_SERVER, queuedFor: URL_OF_SERVER, meanwhile: { convexServer: managed("https://other.convex.cloud") } }),
-  ).toEqual({ outcomes: changed, reached: true });
-  expect(await outcomeOf("not-https", { url: "http://acme.example", queuedFor: "http://acme.example", meanwhile: {} })).toEqual({
-    outcomes: [{ status: "refused", reason: "targetVerificationFailed" }],
-    reached: false,
-  });
 });

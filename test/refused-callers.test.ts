@@ -6,7 +6,6 @@ import type { Id } from "../convex/_generated/dataModel";
 import { api, internal } from "../convex/_generated/api";
 import { SHARED_PIPELINE_WORKFLOW_REF, authorizeSharedPipelineCiJob } from "../convex/model/connectorPermissions";
 import { authorizePipelineCiIdentity } from "../convex/model/pipelineCaller";
-import { SERVER_DEPLOYING_RESOURCES } from "../convex/model/requiredResources";
 import { SESSION_ADMIN_REQUIRED } from "../convex/model/sessionAdmins";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
@@ -102,7 +101,7 @@ test("an organization whose recorded owner's account was deleted gets no members
   expect(await t.run(({ db }) => db.query("organizationMemberships").withIndex("by_creation_time").take(256))).toEqual([]);
 });
 
-test("a repository chosen as required manages no environment for an organization bound to another GitHub account", async () => {
+test("a repository bound to an organization manages no environment when its owner mismatches the organization's githubOwner", async () => {
   const { t } = await twoAccounts();
   const ids = await t.run(async ({ db }) => {
     const organizationId = await db.insert("organizations", { name: "acme", seeded: true, githubOwner: { id: "1", login: "acme" } });
@@ -114,8 +113,6 @@ test("a repository chosen as required manages no environment for an organization
       name: "infra",
     });
     await db.patch(organizationId, { convexServer: { hosting: "managed", url: "https://acme.convex.cloud", team: 1, codeRepositoryId } });
-    for (const name of SERVER_DEPLOYING_RESOURCES)
-      await db.insert("organizationRequiredResources", { organizationId, name, provider: "git-host", type: "repository", codeRepositoryId });
     return { organizationId, codeRepositoryId };
   });
   expect(await t.query(internal.organizations.deployTarget, ids)).toMatchObject({ status: "allowed", mayManageEnvironment: false });

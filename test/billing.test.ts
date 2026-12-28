@@ -61,8 +61,15 @@ async function setUp() {
 
 type Fixture = Awaited<ReturnType<typeof setUp>>;
 
-const reserveManaged = (t: Fixture["t"], account: Fixture["person"], name: string) =>
-  t.mutation(internal.organizationCreations.reserve, { sessionToken: account.sessionToken, name });
+const sampleRepository = (seed: number, name = `repo-${seed}`) => ({
+  owner: `owner-${seed}`,
+  name,
+  immutableId: String(100_000 + seed),
+  ownerImmutableId: String(200_000 + seed),
+});
+
+const reserveManaged = (t: Fixture["t"], account: Fixture["person"], name: string, seed = 1) =>
+  t.mutation(internal.organizationCreations.reserve, { sessionToken: account.sessionToken, name, repository: sampleRepository(seed, name) });
 
 const requireBilling = (t: Fixture["t"], required: boolean) => t.mutation(internal.billing.setManagedOrganizationsNeedBilling, { required });
 
@@ -105,7 +112,12 @@ describe("the managed creation gate", () => {
     });
     await expect(reserveManaged(t, person, "persons-managed")).rejects.toThrow(MANAGED_REFUSALS.comingSoon);
     await expect(
-      t.action(api.organizations.create, { sessionToken: person.sessionToken, name: "persons-managed", convexServer: { hosting: "managed" } }),
+      t.action(api.organizations.create, {
+        sessionToken: person.sessionToken,
+        name: "persons-managed",
+        convexServer: { hosting: "managed" },
+        repository: sampleRepository(10, "persons-managed"),
+      }),
     ).rejects.toThrow(MANAGED_REFUSALS.comingSoon);
     expect((await t.query(api.billing.mine, { sessionToken: admin.sessionToken })).managed).toEqual({ status: "allowed" });
     await expect(t.action(api.billing.accessToken, { sessionToken: person.sessionToken })).rejects.toThrow("Billing details aren't available yet.");
@@ -116,15 +128,21 @@ describe("the managed creation gate", () => {
     await requireBilling(t, true);
     const refusedEverywhere = async (message: string) => {
       await expect(
-        t.action(api.organizations.create, { sessionToken: person.sessionToken, name: "persons-managed", convexServer: { hosting: "managed" } }),
+        t.action(api.organizations.create, {
+          sessionToken: person.sessionToken,
+          name: "persons-managed",
+          convexServer: { hosting: "managed" },
+          repository: sampleRepository(11, "persons-managed"),
+        }),
       ).rejects.toThrow(message);
-      await expect(reserveManaged(t, person, "persons-managed")).rejects.toThrow(message);
+      await expect(reserveManaged(t, person, "persons-managed", 11)).rejects.toThrow(message);
       await expect(
         t.mutation(internal.organizations.insert, {
           name: "persons-managed",
           convexServer: { hosting: "managed", url: "https://persons.convex.cloud", team: 1 },
           createdByAccountId: person.accountId,
           sessionToken: person.sessionToken,
+          repository: sampleRepository(11, "persons-managed"),
         }),
       ).rejects.toThrow(message);
       expect(await t.run((ctx) => ctx.db.query("organizationCreations").withIndex("by_creation_time").take(256))).toEqual([]);
@@ -153,6 +171,7 @@ describe("the managed creation gate", () => {
       convexServer: { hosting: "selfHosted", url: "https://persons-own.example" },
       createdByAccountId: person.accountId,
       sessionToken: person.sessionToken,
+      repository: sampleRepository(12, "persons-own"),
     });
   });
 
@@ -252,20 +271,22 @@ test("an account that created a managed organization with billing details pays f
   const { t, admin, person } = await setUp();
   await requireBilling(t, true);
   await t.mutation(internal.billing.recordStatus, { account: person.accountId, status: "cardOnFile", changedAt: 1 });
-  const insertManaged = (account: Fixture["person"], name: string) =>
+  const insertManaged = (account: Fixture["person"], name: string, seed: number) =>
     t.mutation(internal.organizations.insert, {
       name,
       convexServer: { hosting: "managed", url: `https://${name}.convex.cloud`, team: 1 },
       createdByAccountId: account.accountId,
       sessionToken: account.sessionToken,
+      repository: sampleRepository(seed, name),
     });
-  await insertManaged(person, "persons-managed");
-  await insertManaged(admin, "admins-managed");
+  await insertManaged(person, "persons-managed", 20);
+  await insertManaged(admin, "admins-managed", 21);
   await t.mutation(internal.organizations.insert, {
     name: "persons-own",
     convexServer: { hosting: "selfHosted", url: "https://persons-own.example" },
     createdByAccountId: person.accountId,
     sessionToken: person.sessionToken,
+    repository: sampleRepository(22, "persons-own"),
   });
 
   expect(await t.query(api.billing.payer, { sessionToken: person.sessionToken, name: "persons-managed" })).toEqual({
@@ -297,6 +318,7 @@ test("a creation that claimed its project finishes for its account, whatever its
     convexServer: { hosting: "managed", url: "https://persons-managed.convex.cloud", team: 1 },
     createdByAccountId: person.accountId,
     sessionToken: person.sessionToken,
+    repository: sampleRepository(1, "persons-managed"),
   });
   expect(await t.query(api.billing.payer, { sessionToken: person.sessionToken, name: "persons-managed" })).toEqual({
     kind: "account",

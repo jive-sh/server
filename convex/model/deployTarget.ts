@@ -18,15 +18,12 @@ export type DeployTarget =
  *   every call, whatever the row is bound to;
  * - any other server by the repository it is bound to, or by the first when it is bound to none.
  * The deploy job manages the server's environment only when the repository is the bound one and its owner is verified:
- * the GitHub account the organization is bound to, its registration's ids, or the repository its owner chose as the
- * organization's required infra-as-code repository (`chosenAsRequired`), whose row a job reaches only with both of
- * the repository's and its owner's ids (`pipelineSessions.ts`).
+ * the GitHub account the organization is bound to, or its registration's ids.
  */
 export function deployTargetOf(input: {
   readonly maybeOrganization: Option.Option<Doc<"organizations">>;
   readonly maybeRepository: Option.Option<Doc<"codeRepositories">>;
   readonly maybeBoundRepository: Option.Option<Doc<"codeRepositories">>;
-  readonly chosenAsRequired: boolean;
 }): DeployTarget {
   const refused = (reason: string): DeployTarget => ({ status: "refused", reason });
   if (Option.isNone(input.maybeOrganization)) return refused("the organization is not registered with Jive");
@@ -52,14 +49,11 @@ export function deployTargetOf(input: {
   const verifiedOwnerMatches = Option.match(Option.fromUndefinedOr(organization.githubOwner), {
     onSome: ({ id }) => id === repository.repositoryOwnerId,
     onNone: () =>
-      Option.match(maybeRegistration, {
-        onSome: ({ repositories }) =>
-          repositories.some(
-            ({ repositoryId, repositoryOwnerId }) => repositoryId === repository.repositoryId && repositoryOwnerId === repository.repositoryOwnerId,
-          ),
-        // A chosen repository verifies its owner only for an organization nothing else binds: a registration's ids or a bound GitHub account decide otherwise.
-        onNone: () => input.chosenAsRequired,
-      }),
+      Option.exists(maybeRegistration, ({ repositories }) =>
+        repositories.some(
+          ({ repositoryId, repositoryOwnerId }) => repositoryId === repository.repositoryId && repositoryOwnerId === repository.repositoryOwnerId,
+        ),
+      ),
   });
   return { status: "allowed", convexServer, mayManageEnvironment: Option.contains(maybeBound, repository._id) && verifiedOwnerMatches };
 }

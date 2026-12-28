@@ -607,6 +607,7 @@ export type DataModel = {
   };
   organizations: {
     document: {
+      awaitingFirstDeploy?: boolean;
       billingTier?: "free" | "pro" | "scale";
       convexServer?:
         | {
@@ -621,11 +622,13 @@ export type DataModel = {
             url: string;
           };
       createdByAccountId?: Id<"accounts">;
+      firstDeployedAt?: number;
       githubOwner?: { id: string; login: string };
       membershipsInitialized?: boolean;
       name: string;
       ownerAccountId?: Id<"accounts">;
       paidByAccountId?: Id<"accounts">;
+      pendingHandoffClaimedAt?: number;
       seeded?: boolean;
       templateBootstrap?:
         | { status: "queued"; url: string }
@@ -661,6 +664,7 @@ export type DataModel = {
     fieldPaths:
       | "_creationTime"
       | "_id"
+      | "awaitingFirstDeploy"
       | "billingTier"
       | "convexServer"
       | "convexServer.codeRepositoryId"
@@ -668,6 +672,7 @@ export type DataModel = {
       | "convexServer.team"
       | "convexServer.url"
       | "createdByAccountId"
+      | "firstDeployedAt"
       | "githubOwner"
       | "githubOwner.id"
       | "githubOwner.login"
@@ -675,6 +680,7 @@ export type DataModel = {
       | "name"
       | "ownerAccountId"
       | "paidByAccountId"
+      | "pendingHandoffClaimedAt"
       | "seeded"
       | "templateBootstrap"
       | "templateBootstrap.claimedAt"
@@ -787,6 +793,92 @@ export type DataModel = {
       by_creation_time: ["_creationTime"];
       by_account: ["accountId", "_creationTime"];
       by_credential_id: ["credentialId", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
+  pendingGitHostConnections: {
+    document: {
+      account: { id: string; name: string };
+      accountId: Id<"accounts">;
+      createdAt: number;
+      expiresAt: number;
+      mount: string;
+      organizationId?: Id<"organizations">;
+      packageName: string;
+      reach?: Array<string>;
+      refreshable: boolean;
+      resources: Array<{ provider: string; resourceType: string }>;
+      sealed: { keyVersion: number; sealed: string };
+      system: string;
+      tokenExpiresAt: number | null;
+      _id: Id<"pendingGitHostConnections">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "account"
+      | "account.id"
+      | "account.name"
+      | "accountId"
+      | "createdAt"
+      | "expiresAt"
+      | "mount"
+      | "organizationId"
+      | "packageName"
+      | "reach"
+      | "refreshable"
+      | "resources"
+      | "sealed"
+      | "sealed.keyVersion"
+      | "sealed.sealed"
+      | "system"
+      | "tokenExpiresAt";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_account: ["accountId", "_creationTime"];
+      by_expiry: ["expiresAt", "_creationTime"];
+      by_organization: ["organizationId", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
+  pendingGitHostSignIns: {
+    document: {
+      accountId: Id<"accounts">;
+      createdAt: number;
+      expiresAt: number;
+      pollAfterMs: number;
+      requestId: string;
+      sealedDeviceCode: { keyVersion: number; sealed: string };
+      system: string;
+      userCode: string;
+      verificationUrl: string;
+      _id: Id<"pendingGitHostSignIns">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "accountId"
+      | "createdAt"
+      | "expiresAt"
+      | "pollAfterMs"
+      | "requestId"
+      | "sealedDeviceCode"
+      | "sealedDeviceCode.keyVersion"
+      | "sealedDeviceCode.sealed"
+      | "system"
+      | "userCode"
+      | "verificationUrl";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_account_and_system: ["accountId", "system", "_creationTime"];
+      by_expiry: ["expiresAt", "_creationTime"];
+      by_request_id: ["requestId", "_creationTime"];
     };
     searchIndexes: {};
     vectorIndexes: {};

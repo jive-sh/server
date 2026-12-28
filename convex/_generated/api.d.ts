@@ -869,6 +869,41 @@ export declare const api: {
       null | string
     >;
   };
+  organizationHandoff: {
+    claimPendingConnection: FunctionReference<
+      "action",
+      "public",
+      { organization: string; sessionToken: string },
+      | {
+          connection: {
+            account: { id: string; name: string };
+            credential: string;
+            expiresAt: number | null;
+            mount: string;
+            organization: string;
+            packageName: string;
+            reach: Array<string>;
+            refreshable: boolean;
+            resources: Array<{ provider: string; resourceType: string }>;
+            system: string;
+          };
+          status: "claimed";
+        }
+      | { reason: string; status: "refused" }
+    >;
+    markDeployed: FunctionReference<
+      "action",
+      "public",
+      { organization: string; sessionToken: string },
+      | {
+          awaitingFirstDeploy: false;
+          firstDeployedAt: number;
+          organization: string;
+          status: "recorded";
+        }
+      | { reason: string; status: "refused" }
+    >;
+  };
   organizationMemberships: {
     add: FunctionReference<
       "mutation",
@@ -1000,19 +1035,6 @@ export declare const api: {
         };
       }
     >;
-    chooseRequiredResource: FunctionReference<
-      "action",
-      "public",
-      {
-        connection: string;
-        instance: string;
-        name: string;
-        resource: string;
-        sessionToken: string;
-      },
-      | { repository: { name: string; owner: string }; status: "recorded" }
-      | { reason: string; status: "refused" }
-    >;
     connectorGroups: FunctionReference<
       "query",
       "public",
@@ -1097,7 +1119,8 @@ export declare const api: {
           | { hosting: "managed" }
           | { adminKey: string; hosting: "selfHosted"; url: string };
         name: string;
-        repository?: {
+        pendingConnectionId?: Id<"pendingGitHostConnections">;
+        repository: {
           immutableId: string;
           name: string;
           owner: string;
@@ -1106,11 +1129,13 @@ export declare const api: {
         sessionToken: string;
       },
       {
+        awaitingFirstDeploy: boolean;
         convexServer:
           | { hosting: "managed"; url: string }
           | { hosting: "selfHosted"; url: string };
         name: string;
-        repository?: { name: string; owner: string };
+        repository: { name: string; owner: string };
+        starterCommitSha?: string;
       }
     >;
     list: FunctionReference<
@@ -1118,10 +1143,12 @@ export declare const api: {
       "public",
       { sessionToken: string },
       Array<{
+        awaitingFirstDeploy: boolean;
         codeRepositories: Array<{ name: string; owner: string }>;
         convexServer?:
           | { hosting: "managed"; url: string }
           | { hosting: "selfHosted"; url: string };
+        deployingRepository?: { name: string; owner: string };
         name: string;
       }>
     >;
@@ -1130,18 +1157,6 @@ export declare const api: {
       "public",
       { name: string; sessionToken: string },
       null
-    >;
-    requiredResources: FunctionReference<
-      "query",
-      "public",
-      { name: string; sessionToken: string },
-      Array<{
-        chosen: boolean;
-        label: string;
-        name: string;
-        provider: string;
-        type: string;
-      }>
     >;
     usage: FunctionReference<
       "action",
@@ -1223,6 +1238,134 @@ export declare const api: {
       { packageName: string; registry: "npm"; sessionToken: string },
       | { status: "ready" }
       | { status: "inProgress" }
+      | { reason: string; status: "refused" }
+    >;
+  };
+  pendingGitHostConnections: {
+    cancel: FunctionReference<
+      "mutation",
+      "public",
+      {
+        pendingConnectionId: Id<"pendingGitHostConnections">;
+        sessionToken: string;
+      },
+      null
+    >;
+    list: FunctionReference<
+      "query",
+      "public",
+      { sessionToken: string },
+      Array<{
+        account: { id: string; name: string };
+        attachedOrganizationId?: Id<"organizations">;
+        expiresAt: number;
+        id: Id<"pendingGitHostConnections">;
+        mount: string;
+        packageName: string;
+        system: string;
+      }>
+    >;
+    listRepositories: FunctionReference<
+      "action",
+      "public",
+      {
+        owner?: string;
+        pendingConnectionId: Id<"pendingGitHostConnections">;
+        sessionToken: string;
+      },
+      | {
+          account: { id: string; name: string };
+          repositories: Array<{
+            canPush: boolean;
+            defaultBranch: string;
+            fullName: string;
+            immutableId: string;
+            name: string;
+            owner: string;
+            ownerImmutableId: string;
+            ownerType: "user" | "organization";
+            url: string;
+            visibility: "public" | "private";
+          }>;
+          status: "ok";
+        }
+      | { reason: string; status: "refused" }
+    >;
+    options: FunctionReference<
+      "query",
+      "public",
+      { sessionToken: string },
+      Array<{
+        connect: {
+          inputs: Array<{
+            input:
+              { _tag: "FreeText" } | { _tag: "Choice"; options: Array<string> };
+            name: string;
+          }>;
+          steps: Array<{ kind: "device-code" | "oauth-pkce" | "done" }>;
+        };
+        mount: string;
+        name: string;
+        offers: Array<{
+          description: string;
+          label: string;
+          provider: string;
+          resourceType: string;
+        }>;
+        packageName: string;
+        system: string;
+      }>
+    >;
+    pollSignIn: FunctionReference<
+      "action",
+      "public",
+      { requestId: string; sessionToken: string; system: string },
+      | {
+          requestId: string;
+          status: "waiting";
+          step:
+            | {
+                expiresAt: number;
+                kind: "device-code";
+                pollAfterMs: number;
+                userCode: string;
+                verificationUrl: string;
+                verificationUrlComplete?: string;
+              }
+            | {
+                authorizationUrl: string;
+                expiresAt: number;
+                kind: "oauth-pkce";
+                pollAfterMs: number;
+              };
+        }
+      | { status: "completed"; step: { connectionId: string; kind: "done" } }
+      | { reason: string; status: "refused" }
+    >;
+    startSignIn: FunctionReference<
+      "action",
+      "public",
+      { inputs?: Record<string, string>; sessionToken: string; system: string },
+      | {
+          requestId: string;
+          status: "waiting";
+          step:
+            | {
+                expiresAt: number;
+                kind: "device-code";
+                pollAfterMs: number;
+                userCode: string;
+                verificationUrl: string;
+                verificationUrlComplete?: string;
+              }
+            | {
+                authorizationUrl: string;
+                expiresAt: number;
+                kind: "oauth-pkce";
+                pollAfterMs: number;
+              };
+        }
+      | { status: "completed"; step: { connectionId: string; kind: "done" } }
       | { reason: string; status: "refused" }
     >;
   };
@@ -2130,46 +2273,6 @@ export declare const internal: {
       null
     >;
   };
-  organizationBootstraps: {
-    claim: FunctionReference<
-      "mutation",
-      "internal",
-      { organizationId: Id<"organizations"> },
-      null | { name: string; team: number; url: string }
-    >;
-    record: FunctionReference<
-      "mutation",
-      "internal",
-      {
-        organizationId: Id<"organizations">;
-        outcome:
-          | { status: "submitted"; workerId: string }
-          | {
-              reason:
-                | "computeConfiguration"
-                | "targetChanged"
-                | "targetNotEmpty"
-                | "targetVerificationFailed"
-                | "workerRefused"
-                | "workerResponseUnknown";
-              status: "blocked" | "refused" | "unknown";
-            };
-      },
-      null
-    >;
-    run: FunctionReference<
-      "action",
-      "internal",
-      { organizationId: Id<"organizations"> },
-      null
-    >;
-    targetMatches: FunctionReference<
-      "query",
-      "internal",
-      { organizationId: Id<"organizations">; team: number; url: string },
-      boolean
-    >;
-  };
   organizationCreations: {
     claim: FunctionReference<
       "mutation",
@@ -2186,7 +2289,8 @@ export declare const internal: {
       "internal",
       {
         name: string;
-        repository?: {
+        pendingConnectionId?: Id<"pendingGitHostConnections">;
+        repository: {
           immutableId: string;
           name: string;
           owner: string;
@@ -2211,7 +2315,8 @@ export declare const internal: {
       "internal",
       {
         name: string;
-        repository?: {
+        pendingConnectionId?: Id<"pendingGitHostConnections">;
+        repository: {
           immutableId: string;
           name: string;
           owner: string;
@@ -2232,6 +2337,49 @@ export declare const internal: {
           projectRequested: boolean;
           status: "pending";
         }
+    >;
+  };
+  organizationHandoff: {
+    claimRow: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        codeRepositoryId: Id<"codeRepositories">;
+        organizationId: Id<"organizations">;
+        organizationName: string;
+      },
+      | {
+          row: {
+            account: { id: string; name: string };
+            accountId: Id<"accounts">;
+            mount: string;
+            packageName: string;
+            reach: Array<string>;
+            refreshable: boolean;
+            resources: Array<{ provider: string; resourceType: string }>;
+            sealed: { keyVersion: number; sealed: string };
+            system: string;
+            tokenExpiresAt: number | null;
+          };
+          status: "claimed";
+        }
+      | { reason: string; status: "refused" }
+    >;
+    recordDeployed: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        codeRepositoryId: Id<"codeRepositories">;
+        organizationId: Id<"organizations">;
+        organizationName: string;
+      },
+      | {
+          awaitingFirstDeploy: false;
+          firstDeployedAt: number;
+          organization: string;
+          status: "recorded";
+        }
+      | { reason: string; status: "refused" }
     >;
   };
   organizationMemberships: {
@@ -2354,7 +2502,6 @@ export declare const internal: {
       "mutation",
       "internal",
       {
-        bootstrapTemplate?: boolean;
         convexServer:
           | {
               codeRepositoryId?: Id<"codeRepositories">;
@@ -2369,7 +2516,8 @@ export declare const internal: {
             };
         createdByAccountId: Id<"accounts">;
         name: string;
-        repository?: {
+        pendingConnectionId?: Id<"pendingGitHostConnections">;
+        repository: {
           immutableId: string;
           name: string;
           owner: string;
@@ -2423,6 +2571,26 @@ export declare const internal: {
       | { status: "ownsNone" }
       | { status: "notSignedIn" }
     >;
+    preflightCreate: FunctionReference<
+      "query",
+      "internal",
+      {
+        hosting: "managed" | "selfHosted";
+        name: string;
+        pendingConnectionId?: Id<"pendingGitHostConnections">;
+        repository: {
+          immutableId: string;
+          name: string;
+          owner: string;
+          ownerImmutableId: string;
+        };
+        sessionToken: string;
+      },
+      {
+        accountId: Id<"accounts">;
+        existingOrganizationId?: Id<"organizations">;
+      }
+    >;
     recordConvexServer: FunctionReference<
       "mutation",
       "internal",
@@ -2448,53 +2616,6 @@ export declare const internal: {
       "internal",
       { organizationName: string },
       boolean
-    >;
-    recordRequiredResource: FunctionReference<
-      "mutation",
-      "internal",
-      {
-        name: string;
-        repository: {
-          id: string;
-          immutableId: string;
-          name: string;
-          owner: string;
-          ownerImmutableId: string;
-        };
-        resource: string;
-        sessionToken: string;
-        verifiedServer:
-          | {
-              codeRepositoryId?: Id<"codeRepositories">;
-              hosting: "managed";
-              team: number;
-              url: string;
-            }
-          | {
-              codeRepositoryId?: Id<"codeRepositories">;
-              hosting: "selfHosted";
-              url: string;
-            };
-      },
-      | { repository: { name: string; owner: string }; status: "recorded" }
-      | { reason: string; status: "refused" }
-    >;
-    requiredResourceOwner: FunctionReference<
-      "query",
-      "internal",
-      { name: string; sessionToken: string },
-      | null
-      | {
-          codeRepositoryId?: Id<"codeRepositories">;
-          hosting: "managed";
-          team: number;
-          url: string;
-        }
-      | {
-          codeRepositoryId?: Id<"codeRepositories">;
-          hosting: "selfHosted";
-          url: string;
-        }
     >;
     workerAuthority: FunctionReference<
       "query",
@@ -2589,6 +2710,109 @@ export declare const internal: {
       "internal",
       { listed: Array<string> },
       Array<string>
+    >;
+  };
+  pendingGitHostConnections: {
+    bumpSignInPoll: FunctionReference<
+      "mutation",
+      "internal",
+      { id: Id<"pendingGitHostSignIns">; pollAfterMs: number },
+      null
+    >;
+    completeSignIn: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        account: { id: string; name: string };
+        accountId: Id<"accounts">;
+        mount: string;
+        packageName: string;
+        refreshable: boolean;
+        resources: Array<{ provider: string; resourceType: string }>;
+        sealed: { keyVersion: number; sealed: string };
+        signInId: Id<"pendingGitHostSignIns">;
+        system: string;
+        tokenExpiresAt: number | null;
+      },
+      Id<"pendingGitHostConnections">
+    >;
+    deleteConnection: FunctionReference<
+      "mutation",
+      "internal",
+      { id: Id<"pendingGitHostConnections"> },
+      null
+    >;
+    deleteSignIn: FunctionReference<
+      "mutation",
+      "internal",
+      { id: Id<"pendingGitHostSignIns"> },
+      null
+    >;
+    pruneExpired: FunctionReference<
+      "mutation",
+      "internal",
+      {},
+      { connections: number; signIns: number }
+    >;
+    readOwnedConnection: FunctionReference<
+      "query",
+      "internal",
+      {
+        pendingConnectionId: Id<"pendingGitHostConnections">;
+        sessionToken: string;
+      },
+      | {
+          connection: {
+            account: { id: string; name: string };
+            accountId: Id<"accounts">;
+            expiresAt: number;
+            id: Id<"pendingGitHostConnections">;
+            mount: string;
+            organizationId?: Id<"organizations">;
+            packageName: string;
+            sealed: { keyVersion: number; sealed: string };
+            system: string;
+          };
+          status: "ok";
+        }
+      | { reason: string; status: "refused" }
+    >;
+    readSignIn: FunctionReference<
+      "query",
+      "internal",
+      { accountId: Id<"accounts">; requestId: string; system: string },
+      null | {
+        accountId: Id<"accounts">;
+        expiresAt: number;
+        id: Id<"pendingGitHostSignIns">;
+        pollAfterMs: number;
+        requestId: string;
+        sealedDeviceCode: { keyVersion: number; sealed: string };
+        system: string;
+        userCode: string;
+        verificationUrl: string;
+      }
+    >;
+    sessionAccount: FunctionReference<
+      "query",
+      "internal",
+      { sessionToken: string },
+      null | Id<"accounts">
+    >;
+    storeSignIn: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        accountId: Id<"accounts">;
+        expiresAt: number;
+        pollAfterMs: number;
+        requestId: string;
+        sealedDeviceCode: { keyVersion: number; sealed: string };
+        system: string;
+        userCode: string;
+        verificationUrl: string;
+      },
+      Id<"pendingGitHostSignIns">
     >;
   };
   pipelineSessions: {

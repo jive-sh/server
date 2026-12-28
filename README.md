@@ -200,7 +200,7 @@ its ID, when it was added, whether it opened or approved this session, and its n
 Use `keychain:renamePasskey` to name one.
 
 **Organizations.** An organization is a Convex server: the Convex app its organization package
-(`jive-abstract-organization`) deploys. `organizations:create({ sessionToken, name, convexServer, repository? })` creates one for a
+(`jive-abstract-organization`) deploys. `organizations:create({ sessionToken, name, convexServer, repository, pendingConnectionId? })` creates one for a
 signed-in person, who chooses how its server is hosted (`convex/model/convexServers.ts`):
 
 - `{ hosting: "managed" }`: Jive creates the server in its own Convex team (Alex, 2026-11-29: "for now the managed orgs
@@ -217,17 +217,49 @@ code repository that deploys to it (`convex/model/deployTarget.ts`). A name alre
 3 to 64 lowercase letters, digits and inner hyphens, or a self-hosted address that isn't an http or https URL is
 refused before anything is created in Convex.
 
-When `repository: { owner, name, immutableId, ownerImmutableId }` is passed to `organizations:create` (repo-creates-org),
-the server atomically creates the organization's `codeRepositories` row, binds `convexServer.codeRepositoryId` and
-`githubOwner`, and skips `organizationBootstraps` — the deploying repository's GitHub Actions OIDC token is accepted by
-`organizationBuildPlan:authenticatedUrl`, `pipelineSessions:signIn`, and `provision` (`convex-deployment`, with
-`mayManageEnvironment: true`) immediately. For an already-created unbound organization, an owner can call
-`organizations:bindRepository({ sessionToken, organization, repository })` to bind its deploying repository once (refusing
-non-owners, registered organizations, already-bound servers, conflicting rows/owners, and non-numeric or invalid GitHub
-identities). Without `repository`, a created organization starts unbound.
+Every `organizations:create` call requires a valid, non-conflicting `repository: { owner, name, immutableId, ownerImmutableId }`
+(`validateDeployingRepository` and `deployingRepositoryConflict`), so an unbound organization can never be created.
+The server atomically creates the organization's `codeRepositories` row, binds `convexServer.codeRepositoryId` and
+`githubOwner`, and marks `awaitingFirstDeploy: true` until the bound deploying repository completes its first CI deploy
+(`organizationHandoff:markDeployed`). For repairing legacy unbound organizations, an owner can call
+`organizations:bindRepository({ sessionToken, organization, repository })` once (refusing non-owners, registered
+organizations, already-bound servers, conflicting rows/owners, and invalid GitHub identities). The legacy unbound
+`organizationBootstraps` and `organizations:chooseRequiredResource` (`"Infrastructure repository"`) paths were removed
+in `0.74.0`.
 
-`organizations:list` returns only the organizations the account is a member of, with their registered repositories and
-`convexServer` (`{ hosting, url }`) when present. `organizations:convexServerUrl({ name, sessionToken })` reads a member's
+**Pending `git-host` connector setup and single-use OIDC handoff (`convex/pendingGitHostConnections.ts`, `convex/organizationHandoff.ts`).**
+Before an organization exists (`+ New` and `jive org create`), a signed-in person sets up a `git-host` connector using
+the same connector sign-in protocol as organization connectors:
+- `pendingGitHostConnections:options({ sessionToken })` lists available `git-host` connectors (starting with GitHub
+  `jive-connector-github`, extensible via `convex/model/gitHostConnectors.ts`).
+- `pendingGitHostConnections:startSignIn({ sessionToken, system, inputs? })` and
+  `pendingGitHostConnections:pollSignIn({ sessionToken, system, requestId })` run the connector sign-in flow (GitHub
+  OAuth device flow requesting `repo` and `read:org`), sealing device codes and credentials at rest under
+  `@jive-sh/server`'s `deploymentKey()` (`CONNECTION_KEY`) scoped strictly to `accountId` with a 30-minute TTL
+  (`expiresAt`), scheduled per-row deletion, and hourly expiry cleanup (`crons.ts`).
+- `pendingGitHostConnections:list({ sessionToken })` and `:cancel({ sessionToken, pendingConnectionId })` list or delete
+  the caller's own unattached pending connections (never returning credentials).
+- `pendingGitHostConnections:listRepositories({ sessionToken, pendingConnectionId, owner? })` lists writable and
+  read-only repositories across both personal GitHub accounts (`/user/repos?affiliation=owner`, never hitting
+  `/orgs/<personal>/repos`) and GitHub organizations (`/user/orgs` + `/orgs/<org>/repos`).
+- Passing `pendingConnectionId` to `organizations:create` verifies caller ownership, unexpired TTL, push access,
+  immutable repository identity, and absence of a conflicting `package.json` before allocating any Convex project;
+  atomically creates the organization with the pending connection attached for single-use handoff; and commits the
+  starter `jive-abstract-organization` package (preinstalling the chosen `git-host` connector in `package.json`,
+  `src/convex/installed.ts`, and `src/convex/convex.config.ts`, plus `.github/workflows/pipeline.yml`) to the
+  repository's default branch (initializing empty repositories cleanly).
+- `organizationHandoff:claimPendingConnection({ sessionToken, organization })` accepts **only** a live GitHub Actions
+  OIDC pipeline session (`pipelineSessions:signIn`) from the organization's bound deploying repository running Jive's
+  shared pipeline on `main`, returns the handoff connection payload (`organization`, `system`, `mount`, `packageName`,
+  opened `credential`, `expiresAt`, `refreshable`, `account`, `reach`, `resources`) for the first deploy to import via
+  `connectors:sealForImport` / `connection:importSealed`, and **immediately deletes** the pending connection row
+  (refusing wrong org, sibling repos, non-deploy jobs, person sessions, expired, or already-claimed rows).
+- `organizationHandoff:markDeployed({ sessionToken, organization })` accepts the same bound deploying repository OIDC
+  pipeline session and idempotently marks `awaitingFirstDeploy: false` and `firstDeployedAt`.
+
+`organizations:list` returns only the organizations the account is a member of, with their registered repositories,
+`convexServer` (`{ hosting, url }`) when present, `awaitingFirstDeploy`, and `deployingRepository` (`{ owner, name }`)
+when bound. `organizations:convexServerUrl({ name, sessionToken })` reads a member's
 recorded server address, or null. Without a live session or membership it returns null, just as for a missing name.
 CI jobs call `organizationBuildPlan:authenticatedUrl({ name })` with an Actions ID token passed through
 `ConvexHttpClient.setAuth`, audience `https://api.jive.sh`, never as a function argument. Convex verifies the JWT;

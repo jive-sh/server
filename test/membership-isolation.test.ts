@@ -72,6 +72,7 @@ test("legacy owner gets explicit memberships and nested repositories; migration 
     name: "org-a",
     codeRepositories: [{ owner: "repo-owner", name: "a" }],
     convexServer: { hosting: "selfHosted", url: "https://a.example" },
+    awaitingFirstDeploy: false,
   });
   expect(await present(t.query(api.organizations.convexServerUrl, { name: "org-a", sessionToken: token }))).toBe("https://a.example");
   expect(
@@ -179,6 +180,7 @@ test("new organization insertion creates its owner's membership in the same tran
     name: "new-org",
     createdByAccountId: other,
     convexServer: { hosting: "selfHosted", url: "https://new.example" },
+    repository: { owner: "new-org-owner", name: "new-org", immutableId: "700001", ownerImmutableId: "700002" },
   });
   expect((await t.query(api.organizations.list, { sessionToken: otherToken })).map((org) => org.name)).toEqual(["new-org"]);
   expect(await present(t.run(async (ctx) => Option.getOrThrow(Option.fromNullishOr((await present(ctx.db.get(created))).membershipsInitialized))))).toBe(true);

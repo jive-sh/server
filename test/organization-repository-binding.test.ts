@@ -80,7 +80,6 @@ async function setUp(input: { readonly existingProject: boolean } = { existingPr
   const t = convexTest(schema, {
     "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
     "../convex/billing.ts": () => import("../convex/billing"),
-    "../convex/organizationBootstraps.ts": () => import("../convex/organizationBootstraps"),
     "../convex/organizationBuildPlan.ts": () => import("../convex/organizationBuildPlan"),
     "../convex/organizationCreations.ts": () => import("../convex/organizationCreations"),
     "../convex/organizations.ts": () => import("../convex/organizations"),
@@ -197,6 +196,7 @@ describe("repo-creates-org: organizations:create with repository", () => {
       name: "ozyman42",
       convexServer: { hosting: "managed", url: DEPLOYMENT_URL },
       repository: { owner: "ozyman42", name: "jive-organization" },
+      awaitingFirstDeploy: true,
     });
 
     await t.finishAllScheduledFunctions(() => {});
@@ -229,8 +229,17 @@ describe("repo-creates-org: organizations:create with repository", () => {
     );
     expect(Option.fromUndefinedOr(creation.bootstrapQueued)).toEqual(Option.none());
 
-    // Compatibility with jive.sh: requiredResources reports infrastructureRepository as already chosen.
-    expect(firstOf(await t.query(api.organizations.requiredResources, { sessionToken: "owner", name: "ozyman42" })).chosen).toBe(true);
+    // organizations:list exposes awaitingFirstDeploy: true and deployingRepository until the first deploy completes.
+    const listed = await t.query(api.organizations.list, { sessionToken: "owner" });
+    expect(listed).toEqual([
+      {
+        name: "ozyman42",
+        codeRepositories: [{ owner: "ozyman42", name: "jive-organization" }],
+        convexServer: { hosting: "managed", url: DEPLOYMENT_URL },
+        awaitingFirstDeploy: true,
+        deployingRepository: { owner: "ozyman42", name: "jive-organization" },
+      },
+    ]);
 
     // Idempotent retry with the same repository succeeds without re-allocating; retry with another repository is refused.
     expect(
@@ -305,6 +314,7 @@ describe("repo-creates-org: organizations:create with repository", () => {
       name: "ozyman42",
       convexServer: { hosting: "selfHosted", url: selfUrl },
       repository: { owner: "ozyman42", name: "jive-organization" },
+      awaitingFirstDeploy: true,
     });
 
     const org = await rowOf("ozyman42");
@@ -414,10 +424,9 @@ describe("owner-bound repository registration: organizations:bindRepository", ()
       maybeEnvironment: Option.some("latest"),
     });
 
-    // Before binding: OIDC calls are refused and requiredResources reports chosen: false.
+    // Before binding: OIDC calls are refused.
     expect(await maybe(t.withIdentity(ciIdentity).query(api.organizationBuildPlan.authenticatedUrl, { name: "ozyman42" }))).toEqual(Option.none());
     expect(await t.withIdentity(deployIdentity).action(api.pipelineSessions.signIn, {})).toMatchObject({ status: "refused" });
-    expect(firstOf(await t.query(api.organizations.requiredResources, { sessionToken: "owner", name: "ozyman42" })).chosen).toBe(false);
 
     // Owner binds ozyman42/jive-organization directly.
     const bound = await t.mutation(api.organizations.bindRepository, {
@@ -435,7 +444,6 @@ describe("owner-bound repository registration: organizations:bindRepository", ()
       Option.some({ hosting: "managed", url: DEPLOYMENT_URL, team: TEAM_ID, codeRepositoryId: repo._id }),
     );
     expect(Option.fromUndefinedOr(org.githubOwner)).toEqual(Option.some({ id: "5025138", login: "ozyman42" }));
-    expect(firstOf(await t.query(api.organizations.requiredResources, { sessionToken: "owner", name: "ozyman42" })).chosen).toBe(true);
 
     // 1. organizationBuildPlan:authenticatedUrl
     expect(await present(t.withIdentity(ciIdentity).query(api.organizationBuildPlan.authenticatedUrl, { name: "ozyman42" }))).toBe(DEPLOYMENT_URL);

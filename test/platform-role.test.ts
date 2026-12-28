@@ -48,12 +48,20 @@ const mayCreateManaged = async (t: Fixture["t"], account: Account) => {
   return creator.status === "signedIn" && Option.isNone(Option.fromNullishOr(creator.managedRefusal));
 };
 
-const insertSelfHosted = (t: Fixture["t"], account: Account, name: string) =>
+const sampleRepository = (seed: number, name = `repo-${seed}`) => ({
+  owner: `owner-${seed}`,
+  name,
+  immutableId: String(300_000 + seed),
+  ownerImmutableId: String(400_000 + seed),
+});
+
+const insertSelfHosted = (t: Fixture["t"], account: Account, name: string, seed = 1) =>
   t.mutation(internal.organizations.insert, {
     name,
     convexServer: { hosting: "selfHosted", url: `https://${name}.example` },
     createdByAccountId: account.accountId,
     sessionToken: account.sessionToken,
+    repository: sampleRepository(seed, name),
   });
 
 test("any signed-in account creates a self-hosted organization it owns; only an admin may start a managed one", async () => {
@@ -77,10 +85,15 @@ test("any signed-in account creates a self-hosted organization it owns; only an 
       sessionToken: Option.getOrThrow(Option.fromNullishOr(other)).sessionToken,
       name: "others-managed",
       convexServer: { hosting: "managed" },
+      repository: sampleRepository(2, "others-managed"),
     }),
   ).rejects.toThrow(MANAGED_NEEDS_BILLING);
   await expect(
-    t.mutation(internal.organizationCreations.reserve, { sessionToken: Option.getOrThrow(Option.fromNullishOr(other)).sessionToken, name: "others-managed" }),
+    t.mutation(internal.organizationCreations.reserve, {
+      sessionToken: Option.getOrThrow(Option.fromNullishOr(other)).sessionToken,
+      name: "others-managed",
+      repository: sampleRepository(2, "others-managed"),
+    }),
   ).rejects.toThrow(MANAGED_NEEDS_BILLING);
   await expect(
     t.mutation(internal.organizations.insert, {
@@ -88,6 +101,7 @@ test("any signed-in account creates a self-hosted organization it owns; only an 
       convexServer: { hosting: "managed", url: "https://others.convex.cloud", team: 1 },
       createdByAccountId: Option.getOrThrow(Option.fromNullishOr(other)).accountId,
       sessionToken: Option.getOrThrow(Option.fromNullishOr(other)).sessionToken,
+      repository: sampleRepository(2, "others-managed"),
     }),
   ).rejects.toThrow(MANAGED_NEEDS_BILLING);
   expect(await t.run((ctx) => ctx.db.query("organizationCreations").withIndex("by_creation_time").take(256))).toEqual([]);
@@ -99,6 +113,7 @@ test("any signed-in account creates a self-hosted organization it owns; only an 
       await t.mutation(internal.organizationCreations.reserve, {
         sessionToken: Option.getOrThrow(Option.fromNullishOr(admin)).sessionToken,
         name: "admins-managed",
+        repository: sampleRepository(3, "admins-managed"),
       })
     ).status,
   ).toBe("pending");
@@ -111,6 +126,7 @@ test("a self-hosted organization is created for no one without a live session, n
       sessionToken: "made-up",
       name: "nobodys",
       convexServer: { hosting: "selfHosted", url: "https://x.example", adminKey: "k" },
+      repository: sampleRepository(4, "nobodys"),
     }),
   ).rejects.toThrow("no live session");
   await expect(
@@ -119,6 +135,7 @@ test("a self-hosted organization is created for no one without a live session, n
       convexServer: { hosting: "selfHosted", url: "https://x.example" },
       createdByAccountId: Option.getOrThrow(Option.fromNullishOr(second)).accountId,
       sessionToken: Option.getOrThrow(Option.fromNullishOr(first)).sessionToken,
+      repository: sampleRepository(5, "seconds"),
     }),
   ).rejects.toThrow();
   expect(await t.run((ctx) => ctx.db.query("organizations").withIndex("by_creation_time").take(256))).toEqual([]);
@@ -151,9 +168,13 @@ test("changing the chosen username grants no managed creation, and an account gi
     return { username: account.username, accountId, sessionToken };
   });
   expect(await mayCreateManaged(t, sameName)).toBe(false);
-  await expect(t.mutation(internal.organizationCreations.reserve, { sessionToken: sameName.sessionToken, name: "same-name" })).rejects.toThrow(
-    MANAGED_NEEDS_BILLING,
-  );
+  await expect(
+    t.mutation(internal.organizationCreations.reserve, {
+      sessionToken: sameName.sessionToken,
+      name: "same-name",
+      repository: sampleRepository(6, "same-name"),
+    }),
+  ).rejects.toThrow(MANAGED_NEEDS_BILLING);
 
   // The admin renaming itself keeps the role.
   await t.mutation(api.accounts.setUsername, { sessionToken: Option.getOrThrow(Option.fromNullishOr(admin)).sessionToken, username: "admin-renamed" });
