@@ -49,7 +49,8 @@ import {
   preflightGitHubRepository,
 } from "./model/gitHostConnectors";
 import { isRegisteredName } from "./model/registrations";
-import { extendedSession, liveSession, notSignedIn } from "./model/sessions";
+import { backfillSessionOrgMaster as backfillSessionOrgMasterInDb, extendedSession, liveSession, notSignedIn, sealOrgMasterForSession } from "./model/sessions";
+import { syncCtxOf } from "./model/sessionSync";
 import { initializeOwnerMembership, isOwnerOf, membershipIn, NOT_A_MEMBER, organizationNamed, organizationsForMember } from "./model/organizationMembership";
 import { grantableWorkerAuthority } from "./model/workerGrants";
 import { deploymentKey } from "./model/sealing";
@@ -157,6 +158,8 @@ const role = v.union(v.literal("owner"), v.literal("member"));
 const accessTokenAuthorityAnswer = v.object({
   organizationId: v.id("organizations"),
   account: v.id("accounts"),
+  sessionId: v.id("sessions"),
+  needsOrgMasterBackfill: v.boolean(),
   role,
   sessionExpiresAt: v.number(),
   device: v.optional(v.object({ id: v.id("linkedDevices"), name: v.string(), publicKey: v.string() })),
@@ -172,7 +175,14 @@ export const accessTokenAuthority = internalQuery({
     const maybeSession = await liveSession(ctx.db, sessionToken);
     const { account, organization, role } = await memberOf(ctx.db, { maybeSession, name });
     const session = Option.getOrThrowWith(maybeSession, notSignedIn);
-    const membership = { organizationId: organization._id, account: account._id, role, sessionExpiresAt: session.expiresAt };
+    const membership = {
+      organizationId: organization._id,
+      account: account._id,
+      sessionId: session._id,
+      needsOrgMasterBackfill: Option.isNone(Option.fromUndefinedOr(session.sealedOrgMaster)),
+      role,
+      sessionExpiresAt: session.expiresAt,
+    };
     if (Option.isNone(Option.fromUndefinedOr(asked.deviceBound))) return membership;
     const device = Option.getOrThrowWith(await linkedComputerOf(ctx.db, session), () => new ConvexError("This session has no active linked computer key."));
     const maybeDeployment = Option.filter(managedServerOf(Option.fromUndefinedOr(organization.convexServer)), ({ url }) =>
@@ -181,6 +191,17 @@ export const accessTokenAuthority = internalQuery({
     const deployment = Option.getOrThrowWith(maybeDeployment, () => new ConvexError("This organization has no managed worker deployment."));
     return { ...membership, device, workerDeployment: deployment.url };
   },
+});
+
+/** Lazily backfills `sealedOrgMaster` onto a pre-0.75.0 session and enqueues `upsert` to the account's synced orgs. */
+export const backfillSessionOrgMaster = internalMutation({
+  args: {
+    sessionId: v.id("sessions"),
+    sealedOrgMaster: v.string(),
+    orgMasterKeyVersion: v.number(),
+  },
+  returns: v.boolean(),
+  handler: async (ctx, args) => await backfillSessionOrgMasterInDb(syncCtxOf(ctx), args),
 });
 
 /** Whether the authority read again after signing still covers what was signed. */
@@ -237,6 +258,16 @@ export const accessToken = action({
     const latest: AccessTokenAuthority = await ctx.runQuery(internal.organizations.accessTokenAuthority, input);
     const maybeLatestKey = Option.fromNullOr(await ctx.runQuery(components.accountKeys.accessTokenSigningKey.active, {}));
     if (!isSameAuthority(latest, authority) || token.expiresAt > latest.sessionExpiresAt || !isSameKey(maybeLatestKey, signingKey)) throw unavailable();
+    if (latest.needsOrgMasterBackfill) {
+      const maybeSealed = await sealOrgMasterForSession(input.sessionToken);
+      if (Option.isSome(maybeSealed)) {
+        await ctx.runMutation(internal.organizations.backfillSessionOrgMaster, {
+          sessionId: latest.sessionId,
+          sealedOrgMaster: maybeSealed.value.sealed,
+          orgMasterKeyVersion: maybeSealed.value.keyVersion,
+        });
+      }
+    }
     return { ...token, ...Struct.pick(authority, ["workerDeployment"]) };
   },
 });
@@ -507,7 +538,7 @@ export const bindRepository = mutation({
   }),
   handler: async (ctx, { sessionToken, organization: name, repository }) => {
     const { organization, role } = await memberOf(ctx.db, {
-      maybeSession: await extendedSession(ctx.db, sessionToken),
+      maybeSession: await extendedSession(ctx.db, sessionToken, Option.some(ctx.scheduler)),
       name,
     });
     if (role !== "owner") throw new ConvexError(NOT_THE_OWNER);
@@ -748,6 +779,22 @@ export const remove = mutation({
         .take(256);
       if (requests.length === 0) break;
       for (const row of requests) await ctx.db.delete(row._id);
+    }
+    for (;;) {
+      const syncStates = await ctx.db
+        .query("orgSessionSyncState")
+        .withIndex("by_organization", (q) => q.eq("organizationId", organization._id))
+        .take(256);
+      if (syncStates.length === 0) break;
+      for (const row of syncStates) await ctx.db.delete(row._id);
+    }
+    for (;;) {
+      const syncOutbox = await ctx.db
+        .query("orgSessionSyncOutbox")
+        .withIndex("by_organization_and_seq", (q) => q.eq("organizationId", organization._id))
+        .take(256);
+      if (syncOutbox.length === 0) break;
+      for (const row of syncOutbox) await ctx.db.delete(row._id);
     }
     await ctx.runMutation(components.accountKeys.convexServer.remove, { organizationId: organization._id });
     await ctx.db.delete(organization._id);

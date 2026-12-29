@@ -1,15 +1,16 @@
 /**
- * Renders the starter `jive-abstract-organization` (`0.77.0`) package files committed to an organization's deploying
+ * Renders the starter `jive-abstract-organization` (`0.81.0`) package files committed to an organization's deploying
  * repository when created through `organizations:create` with a pending `git-host` connector.
  *
  * Preinstalls the chosen `git-host` connector in `package.json`, `src/convex/installed.ts`, and
  * `src/convex/convex.config.ts`, and wires `organizationDefinition.ts`, `teams.ts`, `teamTables`,
- * `pendingGitHostHandoffTarget`, and `importPendingHandoff` so the first CI deploy boots the organization server
- * ready to claim and import the sealed handoff connection.
+ * `sessionSync.ts`, `sessionSyncTables`, `installSessionSyncHttp`, `pendingGitHostHandoffTarget`, and
+ * `importPendingHandoff` so the first CI deploy boots the organization server ready to claim and import the sealed
+ * handoff connection and receive push-synced sessions.
  */
 
-export const STARTER_ABSTRACT_VERSION = "0.77.0";
-export const STARTER_WORKFLOW_PLATFORM_VERSION = "^5.8.0";
+export const STARTER_ABSTRACT_VERSION = "0.81.0";
+export const STARTER_WORKFLOW_PLATFORM_VERSION = "^5.10.0";
 
 export interface StarterGitHostConnector {
   readonly system: string;
@@ -144,6 +145,7 @@ import {
   dependencyTables,
   keyTables,
   resourceTables,
+  sessionSyncTables,
   spendingLimitTables,
   teamTables,
   workflowAdmissionTables,
@@ -157,6 +159,7 @@ export default defineSchema({
   ...workflowAdmissionTables,
   ...keyTables,
   ...teamTables,
+  ...sessionSyncTables,
 });
 `;
 
@@ -257,7 +260,14 @@ export const { add, additions, recordAddition, bindLockRun, readLockRun, clearLo
 
 const HTTP_TS = `import { componentsGeneric, httpRouter } from "convex/server";
 import { Option } from "effect";
-import { CI_HTTP_DEFAULTS, CONNECTOR_DEFAULTS, connectorFunctions, installCiHttp, lockCallback } from "jive-abstract-organization/app/index.js";
+import {
+  CI_HTTP_DEFAULTS,
+  CONNECTOR_DEFAULTS,
+  connectorFunctions,
+  installCiHttp,
+  installSessionSyncHttp,
+  lockCallback,
+} from "jive-abstract-organization/app/index.js";
 import { connectors, organization } from "./installed";
 
 const http = httpRouter();
@@ -269,7 +279,14 @@ installCiHttp(http, {
   operations: functions.ci,
   maybeLockPreparation: Option.some(lockCallback("dependencies")),
 });
+installSessionSyncHttp(http, { organization });
 export default http;
+`;
+
+const SESSION_SYNC_TS = `import { sessionSyncFunctions } from "jive-abstract-organization/app/index.js";
+import { organization } from "./installed";
+
+export const { _applyEvent, _pruneStaleSnapshotSessions, _resolveSession, pruneExpired } = sessionSyncFunctions({ organization });
 `;
 
 const KEYS_TS = `import { keyFunctions, teamAuth } from "jive-abstract-organization/app/index.js";
@@ -514,6 +531,7 @@ export function starterOrganizationFiles(input: { readonly organizationName: str
     { path: "src/convex/teams.ts", content: TEAMS_TS },
     { path: "src/convex/dependencies.ts", content: DEPENDENCIES_TS },
     { path: "src/convex/http.ts", content: HTTP_TS },
+    { path: "src/convex/sessionSync.ts", content: SESSION_SYNC_TS },
     { path: "src/convex/keys.ts", content: KEYS_TS },
     { path: "src/convex/workflows.ts", content: WORKFLOWS_TS },
     { path: "src/convex/workflowView.ts", content: WORKFLOW_VIEW_TS },

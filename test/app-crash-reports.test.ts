@@ -36,6 +36,7 @@ test("phone diagnostics require the device's live session and secret, and keep t
       origin: "browser",
       maybePasskeyId: Option.none(),
       maybeAddsPasskey: Option.none(),
+      maybeSealedOrgMaster: Option.none(),
     });
   });
   const report = {

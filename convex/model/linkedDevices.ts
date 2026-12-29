@@ -1,11 +1,12 @@
 import { Array as Arr, Option, Struct } from "effect";
-import type { WithoutSystemFields } from "convex/server";
+import type { Scheduler, WithoutSystemFields } from "convex/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
 import { trimEveryOutcome } from "./deviceEvents";
 import { documentOf, everyDocument } from "./documents";
 import { optionalField } from "./optionalField";
 import { SESSION_MS, devicesOf, isRevoked, liveSessionsOnDevice } from "./sessions";
+import { enqueueAccountSessionRevoke, enqueueAccountSessionsRevoke } from "./sessionSync";
 
 /**
  * The devices signed in to an account: one row per device, however many sessions it opens. A device is recognised again
@@ -151,13 +152,27 @@ export async function lastUseOf(db: DatabaseReader, device: Device): Promise<Opt
  * holds about 4,000 of them (4,096 reads, one for each it revokes). Convex refuses the whole call beyond that, so it ends
  * none and never answers as if it had.
  */
-export async function signOutDevice(db: DatabaseWriter, deviceId: Id<"linkedDevices">): Promise<number> {
+export async function signOutDevice(
+  db: DatabaseWriter,
+  deviceId: Id<"linkedDevices">,
+  maybeScheduler: Option.Option<Scheduler> = Option.none(),
+): Promise<number> {
   const now = Date.now();
+  const syncCtx = { db, maybeScheduler };
   let ended = 0;
   for (;;) {
     const live = await liveSessionsOnDevice(db, Option.some(deviceId)).take(256);
     if (live.length === 0) break;
-    for (const session of live) await db.patch(session._id, { revokedAt: now });
+    const byAccount = new Map<Id<"accounts">, Array<Id<"sessions">>>();
+    for (const session of live) {
+      await db.patch(session._id, { revokedAt: now });
+      const maybeIds = Option.fromUndefinedOr(byAccount.get(session.accountId));
+      if (Option.isSome(maybeIds)) maybeIds.value.push(session._id);
+      else byAccount.set(session.accountId, [session._id]);
+    }
+    for (const [accountId, sessionIds] of byAccount) {
+      await enqueueAccountSessionsRevoke(syncCtx, { accountId, sessionIds, revokedAt: now });
+    }
     ended += live.length;
   }
   await turnOffApproval(db, deviceId);
@@ -166,8 +181,20 @@ export async function signOutDevice(db: DatabaseWriter, deviceId: Id<"linkedDevi
 }
 
 /** Delete the device's own records and clear its references in history owned by other devices. */
-export async function forgetDevice(db: DatabaseWriter, device: Device): Promise<void> {
+export async function forgetDevice(db: DatabaseWriter, device: Device, maybeScheduler: Option.Option<Scheduler> = Option.none()): Promise<void> {
   const deviceId = device._id;
+  const now = Date.now();
+  const syncCtx = { db, maybeScheduler };
+  for (;;) {
+    const live = await liveSessionsOnDevice(db, Option.some(deviceId)).take(256);
+    if (live.length === 0) break;
+    const sessionIds: Array<Id<"sessions">> = [];
+    for (const session of live) {
+      await db.patch(session._id, { revokedAt: now });
+      sessionIds.push(session._id);
+    }
+    await enqueueAccountSessionsRevoke(syncCtx, { accountId: device.accountId, sessionIds, revokedAt: now });
+  }
   await turnOffApproval(db, deviceId);
   const approvedForAnother = (request: Doc<"signInRequests">) =>
     Option.exists(Option.fromUndefinedOr(request.approvedAccountId), (accountId) => accountId !== device.accountId);
@@ -301,9 +328,14 @@ export const signedOutSince = (device: Device, at: number): boolean =>
  * sessions move under another's name. A session opened before the device was last signed out ends as it moves: that
  * sign-out would have ended it, had it been known to be the device's.
  */
-export async function joinDevices(db: DatabaseWriter, input: { readonly from: Device; readonly into: Device }): Promise<void> {
+export async function joinDevices(
+  db: DatabaseWriter,
+  input: { readonly from: Device; readonly into: Device },
+  maybeScheduler: Option.Option<Scheduler> = Option.none(),
+): Promise<void> {
   const { from, into } = input;
   if (from._id === into._id || from.accountId !== into.accountId || isRecognisable(from)) return;
+  const syncCtx = { db, maybeScheduler };
   for (;;) {
     const sessions = await db
       .query("sessions")
@@ -312,7 +344,11 @@ export async function joinDevices(db: DatabaseWriter, input: { readonly from: De
     if (sessions.length === 0) break;
     for (const session of sessions) {
       const ended = !isRevoked(session) && signedOutSince(into, session.createdAt);
-      await db.patch(session._id, { deviceId: into._id, ...(ended ? { revokedAt: Date.now() } : {}) });
+      const revokedAt = Date.now();
+      await db.patch(session._id, { deviceId: into._id, ...(ended ? { revokedAt } : {}) });
+      if (ended) {
+        await enqueueAccountSessionRevoke(syncCtx, { accountId: session.accountId, sessionId: session._id, revokedAt });
+      }
     }
   }
   for (;;) {

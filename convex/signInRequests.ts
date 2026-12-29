@@ -24,7 +24,8 @@ import { changeEvent, expireRequestEvents, entryOfRequest, recordEvent } from ".
 import { documentOf } from "./model/documents";
 import { computerWithKey, insertDevice, isUnnamedComputer, joinDevices, signedOutSince } from "./model/linkedDevices";
 import { optionalField } from "./model/optionalField";
-import { extendLiveSession, insertAccountSession, isLive, isRevoked } from "./model/sessions";
+import { extendLiveSession, insertAccountSession, isLive, isRevoked, sealOrgMasterForSession } from "./model/sessions";
+import { enqueueAccountSessionUpsert, syncCtxOf } from "./model/sessionSync";
 import {
   approveSignInRequest,
   awaitsApproval,
@@ -375,10 +376,15 @@ export const claim = action({
       if (!isProven) return { status: "gone" } as const;
     }
     const sessionToken = mintSecret(SESSION_TOKEN_PREFIX);
+    const maybeSealed = await sealOrgMasterForSession(sessionToken);
     const outcome = await ctx.runMutation(internal.signInRequests.claimWithToken, {
       requestId,
       claimSecretHash: await sha256Hex(claimSecret),
       tokenHash: await sha256Hex(sessionToken),
+      ...Option.match(maybeSealed, {
+        onNone: () => ({}),
+        onSome: ({ sealed, keyVersion }) => ({ sealedOrgMaster: sealed, orgMasterKeyVersion: keyVersion }),
+      }),
     });
     return outcome.status === "approved" ? ({ status: "approved", sessionToken, expiresAt: outcome.expiresAt } as const) : outcome;
   },
@@ -400,13 +406,19 @@ async function isApprovalUndone(db: DatabaseReader, request: Doc<"signInRequests
 
 /** Marks the request claimed and opens the program's session in one transaction, so a request yields one session. */
 export const claimWithToken = internalMutation({
-  args: { requestId: v.string(), claimSecretHash: v.string(), tokenHash: v.string() },
+  args: {
+    requestId: v.string(),
+    claimSecretHash: v.string(),
+    tokenHash: v.string(),
+    sealedOrgMaster: v.optional(v.string()),
+    orgMasterKeyVersion: v.optional(v.number()),
+  },
   returns: v.union(
     v.object({ status: v.literal("pending") }),
     v.object({ status: v.literal("approved"), expiresAt: v.number() }),
     v.object({ status: v.literal("gone") }),
   ),
-  handler: async (ctx, { requestId, claimSecretHash, tokenHash }) => {
+  handler: async (ctx, { requestId, claimSecretHash, tokenHash, ...asked }) => {
     const gone = { status: "gone" } as const;
     const maybeRequest = await claimableRequest(ctx.db, { requestId, claimSecretHash });
     const now = Date.now();
@@ -435,7 +447,12 @@ export const claimWithToken = internalMutation({
       deviceId,
       maybePasskeyId,
       maybeAddsPasskey: Option.map(maybeLinkPasskeyId, (authorizedBy) => ({ authorizedBy, until: now + ADD_PASSKEY_MS })),
+      maybeSealedOrgMaster: Option.map(
+        Option.all({ sealed: Option.fromUndefinedOr(asked.sealedOrgMaster), keyVersion: Option.fromUndefinedOr(asked.orgMasterKeyVersion) }),
+        ({ sealed, keyVersion }) => ({ sealed, keyVersion }),
+      ),
     });
+    await enqueueAccountSessionUpsert(syncCtxOf(ctx), { accountId, sessionId });
     if (Option.isSome(maybeLinkPasskeyId)) {
       await recordEvent(ctx.db, {
         accountId,
@@ -564,7 +581,7 @@ export const approveFromDevice = internalMutation({
       maybeTrustedMachineName: Option.fromUndefinedOr(trust.trustedMachineName),
     });
     await ctx.db.patch(passkeyId, { lastUsedAt: Date.now() });
-    await extendLiveSession(ctx.db, session);
+    await extendLiveSession(ctx.db, session, { maybeScheduler: Option.some(ctx.scheduler), maybeSessionToken: Option.some(sessionToken) });
   },
 });
 
@@ -577,7 +594,7 @@ export const refuse = mutation({
   returns: v.null(),
   handler: async (ctx, { sessionToken, requestId }) => {
     const { session, request } = await adminRequest(ctx.db, { sessionToken, requestId });
-    await extendLiveSession(ctx.db, session);
+    await extendLiveSession(ctx.db, session, { maybeScheduler: Option.some(ctx.scheduler), maybeSessionToken: Option.some(sessionToken) });
     await ctx.db.patch(request._id, { refusedAt: Date.now() });
     const maybeEntry = await entryOfRequest(ctx.db, { requestId: request._id, accountId: session.accountId });
     if (Option.isSome(maybeEntry)) await changeEvent(ctx.db, { ...maybeEntry.value, outcome: "refused", decidedBySessionId: session._id });

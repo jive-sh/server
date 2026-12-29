@@ -891,6 +891,18 @@ export declare const api: {
         }
       | { reason: string; status: "refused" }
     >;
+    claimSessionSyncSetup: FunctionReference<
+      "action",
+      "public",
+      { organization: string; sessionToken: string },
+      | {
+          creatorAccountId?: Id<"accounts">;
+          organization: string;
+          status: "claimed";
+          syncSecret: string;
+        }
+      | { reason: string; status: "refused" }
+    >;
     markDeployed: FunctionReference<
       "action",
       "public",
@@ -1655,7 +1667,9 @@ export declare const internal: {
       {
         approvalLinkSecret?: string;
         credentialId: string;
+        orgMasterKeyVersion?: number;
         publicKey: string;
+        sealedOrgMaster?: string;
         signInRequestId?: string;
         tokenHash: string;
         trustedMachineName?: string;
@@ -1676,7 +1690,9 @@ export declare const internal: {
       {
         accountId: Id<"accounts">;
         approvalLinkSecret?: string;
+        orgMasterKeyVersion?: number;
         passkeyId: Id<"passkeys">;
+        sealedOrgMaster?: string;
         signInRequestId?: string;
         tokenHash: string;
         trustedMachineName?: string;
@@ -2393,6 +2409,22 @@ export declare const internal: {
         }
       | { reason: string; status: "refused" }
     >;
+    verifySessionSyncSetup: FunctionReference<
+      "query",
+      "internal",
+      {
+        codeRepositoryId: Id<"codeRepositories">;
+        organizationId: Id<"organizations">;
+        organizationName: string;
+      },
+      | {
+          creatorAccountId?: Id<"accounts">;
+          organizationId: Id<"organizations">;
+          organizationName: string;
+          status: "allowed";
+        }
+      | { reason: string; status: "refused" }
+    >;
   };
   organizationMemberships: {
     set: FunctionReference<
@@ -2414,11 +2446,23 @@ export declare const internal: {
       {
         account: Id<"accounts">;
         device?: { id: Id<"linkedDevices">; name: string; publicKey: string };
+        needsOrgMasterBackfill: boolean;
         organizationId: Id<"organizations">;
         role: "owner" | "member";
         sessionExpiresAt: number;
+        sessionId: Id<"sessions">;
         workerDeployment?: string;
       }
+    >;
+    backfillSessionOrgMaster: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        orgMasterKeyVersion: number;
+        sealedOrgMaster: string;
+        sessionId: Id<"sessions">;
+      },
+      boolean
     >;
     bindConvexServer: FunctionReference<
       "mutation",
@@ -2963,6 +3007,116 @@ export declare const internal: {
       null
     >;
   };
+  sessionSync: {
+    configureOrganization: FunctionReference<
+      "action",
+      "internal",
+      {
+        deferInitialSync?: boolean;
+        organizationId: Id<"organizations">;
+        syncSecret?: string;
+        syncUrlOverride?: string;
+      },
+      { syncSecret: string }
+    >;
+    drainDueRetries: FunctionReference<"mutation", "internal", {}, number>;
+    drainOrganization: FunctionReference<
+      "action",
+      "internal",
+      { organizationId: Id<"organizations"> },
+      { delivered: number; failed: boolean }
+    >;
+    enqueueHeartbeats: FunctionReference<"mutation", "internal", {}, number>;
+    markOutboxDelivered: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        deliveredAt: number;
+        organizationId: Id<"organizations">;
+        outboxId: Id<"orgSessionSyncOutbox">;
+        seq: number;
+      },
+      null
+    >;
+    markOutboxFailed: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        now: number;
+        organizationId: Id<"organizations">;
+        outboxId: Id<"orgSessionSyncOutbox">;
+      },
+      null
+    >;
+    readPendingOutbox: FunctionReference<
+      "query",
+      "internal",
+      { now: number; organizationId: Id<"organizations"> },
+      null | {
+        entries: Array<{
+          attempts: number;
+          event:
+            | { kind: "upsert"; sessionId: Id<"sessions"> }
+            | { kind: "revoke"; revokedAt: number; sessionId: Id<"sessions"> }
+            | {
+                accountId: Id<"accounts">;
+                kind: "revokeAccount";
+                revokedAt: number;
+              }
+            | { kind: "heartbeat" }
+            | { kind: "snapshot" };
+          nextAttemptAt: number;
+          outboxId: Id<"orgSessionSyncOutbox">;
+          seq: number;
+        }>;
+        organizationName: string;
+        sealedSyncSecret: string;
+        syncSecretKeyVersion: number;
+        syncUrl: string;
+      }
+    >;
+    readSessionForUpsert: FunctionReference<
+      "query",
+      "internal",
+      { organizationId: Id<"organizations">; sessionId: Id<"sessions"> },
+      | {
+          accountId: Id<"accounts">;
+          deviceId?: Id<"linkedDevices">;
+          expiresAt: number;
+          orgMasterKeyVersion: number;
+          sealedOrgMaster: string;
+          sessionId: Id<"sessions">;
+          status: "live";
+        }
+      | { revokedAt: number; status: "revoked" }
+      | { status: "skip" }
+    >;
+    readSnapshotSessions: FunctionReference<
+      "query",
+      "internal",
+      { now: number; organizationId: Id<"organizations"> },
+      Array<{
+        accountId: Id<"accounts">;
+        deviceId?: Id<"linkedDevices">;
+        expiresAt: number;
+        orgMasterKeyVersion: number;
+        sealedOrgMaster: string;
+        sessionId: Id<"sessions">;
+      }>
+    >;
+    recordConfiguration: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        deferInitialSync?: boolean;
+        organizationId: Id<"organizations">;
+        sealedSyncSecret: string;
+        syncSecretKeyVersion: number;
+        syncUrlOverride?: string;
+      },
+      null
+    >;
+  };
   signInRequests: {
     appendCaller: FunctionReference<
       "mutation",
@@ -2995,7 +3149,13 @@ export declare const internal: {
     claimWithToken: FunctionReference<
       "mutation",
       "internal",
-      { claimSecretHash: string; requestId: string; tokenHash: string },
+      {
+        claimSecretHash: string;
+        orgMasterKeyVersion?: number;
+        requestId: string;
+        sealedOrgMaster?: string;
+        tokenHash: string;
+      },
       | { status: "pending" }
       | { expiresAt: number; status: "approved" }
       | { status: "gone" }

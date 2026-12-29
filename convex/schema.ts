@@ -234,6 +234,12 @@ export default defineSchema({
     passkeyProviderEnabled: v.optional(v.boolean()),
     /** When this session last reported its OS passkey provider status. */
     passkeyProviderUpdatedAt: v.optional(v.number()),
+    /** Sealed intermediate master (`HMAC-SHA256(sessionToken, "jive-org-master-v1")`) for deriving per-org session token hashes without storing the raw `sessionToken`. */
+    sealedOrgMaster: v.optional(v.string()),
+    /** Version of `CONNECTION_KEY` that sealed `sealedOrgMaster`. */
+    orgMasterKeyVersion: v.optional(v.number()),
+    /** Last `expiresAt` value pushed to subscribed organizations for coarse 6-hour renewal sync. */
+    lastSyncedExpiresAt: v.optional(v.number()),
   })
     .index("by_token_hash", ["tokenHash"])
     .index("by_account", ["accountId"])
@@ -576,4 +582,35 @@ export default defineSchema({
     kind: v.string(),
     implementation: v.string(),
   }).index("by_organization_and_kind", ["organizationId", "kind"]),
+
+  /** Per-organization session push-sync cursor, sealed shared push secret, and last confirmed delivery timestamp. */
+  orgSessionSyncState: defineTable({
+    organizationId: v.id("organizations"),
+    nextSeq: v.number(),
+    lastConfirmedSeq: v.number(),
+    lastConfirmedSyncAt: v.optional(v.number()),
+    sealedSyncSecret: v.string(),
+    syncSecretKeyVersion: v.number(),
+    syncUrlOverride: v.optional(v.string()),
+  })
+    .index("by_organization", ["organizationId"])
+    .index("by_last_confirmed_sync_at", ["lastConfirmedSyncAt"]),
+
+  /** Transactional per-organization outbox for reliable ordered session sync delivery. */
+  orgSessionSyncOutbox: defineTable({
+    organizationId: v.id("organizations"),
+    seq: v.number(),
+    event: v.union(
+      v.object({ kind: v.literal("upsert"), sessionId: v.id("sessions") }),
+      v.object({ kind: v.literal("revoke"), sessionId: v.id("sessions"), revokedAt: v.number() }),
+      v.object({ kind: v.literal("revokeAccount"), accountId: v.id("accounts"), revokedAt: v.number() }),
+      v.object({ kind: v.literal("heartbeat") }),
+      v.object({ kind: v.literal("snapshot") }),
+    ),
+    attempts: v.number(),
+    nextAttemptAt: v.number(),
+    createdAt: v.number(),
+  })
+    .index("by_organization_and_seq", ["organizationId", "seq"])
+    .index("by_next_attempt", ["nextAttemptAt"]),
 });

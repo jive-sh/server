@@ -1,10 +1,12 @@
 import { ConvexError, v } from "convex/values";
+import type { Scheduler } from "convex/server";
 import { Array as Arr, Option } from "effect";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, mutation, query, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
 import { memberOf, type Membership } from "./model/memberOrganization";
 import { membershipIn } from "./model/organizationMembership";
 import { extendedSession, liveSession } from "./model/sessions";
+import { enqueueMemberAdded, enqueueMemberRemoved, syncCtxOf } from "./model/sessionSync";
 import { accountShowing, usernameOf } from "./model/usernames";
 
 /**
@@ -21,8 +23,11 @@ const NOT_AN_OWNER = "Only an owner of this organization may change its users.";
 const LAST_OWNER = "An organization keeps at least one owner.";
 
 /** The caller, as an owner, and the membership of the user they name. Extends the session: it is a use. */
-async function ownerChanging(db: DatabaseWriter, input: { readonly sessionToken: string; readonly name: string }): Promise<Membership> {
-  const caller = await memberOf(db, { maybeSession: await extendedSession(db, input.sessionToken), name: input.name });
+async function ownerChanging(
+  db: DatabaseWriter,
+  input: { readonly sessionToken: string; readonly name: string; readonly scheduler: Scheduler },
+): Promise<Membership> {
+  const caller = await memberOf(db, { maybeSession: await extendedSession(db, input.sessionToken, Option.some(input.scheduler)), name: input.name });
   if (caller.role !== "owner") throw new ConvexError(NOT_AN_OWNER);
   return caller;
 }
@@ -81,11 +86,12 @@ export const add = mutation({
   args: { sessionToken: v.string(), name: v.string(), username: v.string(), role },
   returns: v.object({ accountId: v.id("accounts"), username: v.string() }),
   handler: async (ctx, { sessionToken, name, username: typed, role }) => {
-    const { organization } = await ownerChanging(ctx.db, { sessionToken, name });
+    const { organization } = await ownerChanging(ctx.db, { sessionToken, name, scheduler: ctx.scheduler });
     const username = typedUsername(typed);
     const account = Option.getOrThrowWith(await accountShowing(ctx.db, username), () => new ConvexError(`No account has the username ${username}.`));
     if (Option.isSome(await membershipIn(ctx.db, organization._id, account._id))) throw new ConvexError(`${username} is already a user of this organization.`);
     await ctx.db.insert("organizationMemberships", { organizationId: organization._id, accountId: account._id, role });
+    await enqueueMemberAdded(syncCtxOf(ctx), { organizationId: organization._id, accountId: account._id });
     return { accountId: account._id, username };
   },
 });
@@ -95,7 +101,7 @@ export const setRole = mutation({
   args: { sessionToken: v.string(), name: v.string(), username: v.string(), role },
   returns: v.null(),
   handler: async (ctx, { sessionToken, name, username, role }) => {
-    const { organization } = await ownerChanging(ctx.db, { sessionToken, name });
+    const { organization } = await ownerChanging(ctx.db, { sessionToken, name, scheduler: ctx.scheduler });
     const membership = await userNamed(ctx.db, { organization, typed: username });
     if (role !== "owner") await keepsAnOwner(ctx.db, membership);
     await ctx.db.patch(membership._id, { role });
@@ -107,10 +113,11 @@ export const remove = mutation({
   args: { sessionToken: v.string(), name: v.string(), username: v.string() },
   returns: v.null(),
   handler: async (ctx, { sessionToken, name, username }) => {
-    const { organization } = await ownerChanging(ctx.db, { sessionToken, name });
+    const { organization } = await ownerChanging(ctx.db, { sessionToken, name, scheduler: ctx.scheduler });
     const membership = await userNamed(ctx.db, { organization, typed: username });
     await keepsAnOwner(ctx.db, membership);
     await ctx.db.delete(membership._id);
+    await enqueueMemberRemoved(syncCtxOf(ctx), { organizationId: organization._id, accountId: membership.accountId, revokedAt: Date.now() });
   },
 });
 
@@ -124,9 +131,14 @@ export const set = internalMutation({
     const maybeRole = Option.fromNullOr(asked.role);
     const maybeExisting = await membershipIn(ctx.db, organizationId, accountId);
     if (Option.isNone(maybeRole)) {
-      if (Option.isSome(maybeExisting)) await ctx.db.delete(maybeExisting.value._id);
-    } else if (Option.isNone(maybeExisting)) await ctx.db.insert("organizationMemberships", { organizationId, accountId, role: maybeRole.value });
-    else await ctx.db.patch(maybeExisting.value._id, { role: maybeRole.value });
+      if (Option.isSome(maybeExisting)) {
+        await ctx.db.delete(maybeExisting.value._id);
+        await enqueueMemberRemoved(syncCtxOf(ctx), { organizationId, accountId, revokedAt: Date.now() });
+      }
+    } else if (Option.isNone(maybeExisting)) {
+      await ctx.db.insert("organizationMemberships", { organizationId, accountId, role: maybeRole.value });
+      await enqueueMemberAdded(syncCtxOf(ctx), { organizationId, accountId });
+    } else await ctx.db.patch(maybeExisting.value._id, { role: maybeRole.value });
     await ctx.db.patch(organizationId, { membershipsInitialized: true });
   },
 });

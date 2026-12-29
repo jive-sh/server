@@ -12,7 +12,9 @@ import { recordEvent } from "./model/deviceEvents";
 import { insertDevice } from "./model/linkedDevices";
 import { optionalField } from "./model/optionalField";
 import { passkeysOf } from "./model/passkeys";
-import { accountOf, extendedSession, insertAccountSession, liveSession, permissionToAddPasskey } from "./model/sessions";
+import type { SealedValue } from "./model/sealing";
+import { accountOf, extendedSession, insertAccountSession, liveSession, permissionToAddPasskey, sealOrgMasterForSession } from "./model/sessions";
+import { enqueueAccountSessionUpsert, syncCtxOf } from "./model/sessionSync";
 import { approveSignInRequest } from "./model/signInRequests";
 import { UPDATE_FOR_SESSIONS } from "./model/sessionAdmins";
 import { challengePurpose } from "./schema";
@@ -70,6 +72,20 @@ export const registrationOptions = action({
   },
 });
 
+const sealedOrgMasterFields = {
+  sealedOrgMaster: v.optional(v.string()),
+  orgMasterKeyVersion: v.optional(v.number()),
+};
+
+const sealedOrgMasterOption = (input: {
+  readonly maybeSealedOrgMaster: Option.Option<string>;
+  readonly maybeOrgMasterKeyVersion: Option.Option<number>;
+}): Option.Option<SealedValue> =>
+  Option.map(Option.all({ sealed: input.maybeSealedOrgMaster, keyVersion: input.maybeOrgMasterKeyVersion }), ({ sealed, keyVersion }) => ({
+    sealed,
+    keyVersion,
+  }));
+
 /** Creates the account and its passkey from the browser's registration response, and opens its first session. */
 export const register = action({
   args: { challenge: v.string(), response: v.any(), ...approvedRequest.fields },
@@ -86,10 +102,15 @@ export const register = action({
     const expectedOrigins = await run(allowedOrigins({ relyingParty: party, response }));
     const passkey = await run(verifyRegistration({ relyingParty: party, expectedOrigins, challenge, response }));
     const sessionToken = mintSecret(SESSION_TOKEN_PREFIX);
+    const maybeSealedOrgMaster = await sealOrgMasterForSession(sessionToken);
     const { expiresAt } = await ctx.runMutation(internal.auth.createAccount, {
       ...registration,
       ...passkey,
       tokenHash: await sha256Hex(sessionToken),
+      ...Option.match(maybeSealedOrgMaster, {
+        onNone: () => ({}),
+        onSome: ({ sealed, keyVersion }) => ({ sealedOrgMaster: sealed, orgMasterKeyVersion: keyVersion }),
+      }),
       ...request,
     });
     return { sessionToken, expiresAt, username: registration.username };
@@ -123,10 +144,15 @@ export const signIn = action({
     const expectedOrigins = await run(allowedOrigins({ relyingParty: party, response }));
     await run(verifyAuthentication({ relyingParty: party, expectedOrigins, challenge, response, passkey }));
     const sessionToken = mintSecret(SESSION_TOKEN_PREFIX);
+    const maybeSealedOrgMaster = await sealOrgMasterForSession(sessionToken);
     const opened = await ctx.runMutation(internal.auth.openSession, {
       accountId: passkey.accountId,
       passkeyId: passkey.passkeyId,
       tokenHash: await sha256Hex(sessionToken),
+      ...Option.match(maybeSealedOrgMaster, {
+        onNone: () => ({}),
+        onSome: ({ sealed, keyVersion }) => ({ sealedOrgMaster: sealed, orgMasterKeyVersion: keyVersion }),
+      }),
       ...request,
     });
     return { sessionToken, ...opened };
@@ -214,7 +240,7 @@ export const accountOfSession = internalMutation({
     }),
   ),
   handler: async (ctx, { sessionToken }) => {
-    const maybeSession = await extendedSession(ctx.db, sessionToken);
+    const maybeSession = await extendedSession(ctx.db, sessionToken, Option.some(ctx.scheduler));
     const maybeAccount = await accountOf(ctx.db, maybeSession);
     if (Option.isNone(maybeSession) || Option.isNone(maybeAccount)) return;
     const account = maybeAccount.value;
@@ -359,10 +385,11 @@ async function insertSession(
     readonly accountId: Id<"accounts">;
     readonly passkeyId: Id<"passkeys">;
     readonly tokenHash: string;
+    readonly maybeSealedOrgMaster: Option.Option<SealedValue>;
     readonly request: RequestToApprove;
   },
 ): Promise<{ readonly expiresAt: number }> {
-  const { accountId, passkeyId, tokenHash, request } = input;
+  const { accountId, passkeyId, tokenHash, maybeSealedOrgMaster, request } = input;
   const now = Date.now();
   await ctx.db.patch(passkeyId, { lastUsedAt: now });
   const deviceId = await insertDevice(ctx.db, { accountId, kind: "unknown", trusted: false, firstSeenAt: now, lastSignedInAt: now });
@@ -373,8 +400,10 @@ async function insertSession(
     deviceId,
     maybePasskeyId: Option.some(passkeyId),
     maybeAddsPasskey: Option.none(),
+    maybeSealedOrgMaster,
   });
   await recordEvent(ctx.db, { accountId, deviceId, at: now, event: "signIn", outcome: "signedIn", sessionId });
+  await enqueueAccountSessionUpsert(syncCtxOf(ctx), { accountId, sessionId });
   if (Option.isSome(request.maybeRequestId)) {
     // A page from before approval links names a request with no proof that its link was opened.
     const secret = Option.getOrThrowWith(request.maybeApprovalLinkSecret, () => new ConvexError(UPDATE_FOR_SESSIONS));
@@ -404,6 +433,7 @@ export const createAccount = internalMutation({
     credentialId: v.string(),
     publicKey: v.string(),
     tokenHash: v.string(),
+    ...sealedOrgMasterFields,
     ...approvedRequest.fields,
   },
   returns: v.object({ expiresAt: v.number(), accountId: v.id("accounts") }),
@@ -415,20 +445,38 @@ export const createAccount = internalMutation({
     const now = Date.now();
     const accountId = await ctx.db.insert("accounts", { username, webAuthnUserId, createdAt: now });
     const passkeyId = await ctx.db.insert("passkeys", { accountId, credentialId, publicKey, createdAt: now });
-    const { expiresAt } = await insertSession(ctx, { accountId, passkeyId, tokenHash, request: requestToApprove(request) });
+    const { expiresAt } = await insertSession(ctx, {
+      accountId,
+      passkeyId,
+      tokenHash,
+      maybeSealedOrgMaster: sealedOrgMasterOption({
+        maybeSealedOrgMaster: Option.fromUndefinedOr(request.sealedOrgMaster),
+        maybeOrgMasterKeyVersion: Option.fromUndefinedOr(request.orgMasterKeyVersion),
+      }),
+      request: requestToApprove(request),
+    });
     return { expiresAt, accountId };
   },
 });
 
 export const openSession = internalMutation({
-  args: { accountId: v.id("accounts"), passkeyId: v.id("passkeys"), tokenHash: v.string(), ...approvedRequest.fields },
+  args: { accountId: v.id("accounts"), passkeyId: v.id("passkeys"), tokenHash: v.string(), ...sealedOrgMasterFields, ...approvedRequest.fields },
   returns: v.object({ expiresAt: v.number(), username: v.string() }),
   handler: async (ctx, { accountId, passkeyId, tokenHash, ...request }) => {
     const account = Option.getOrThrowWith(Option.fromNullOr(await ctx.db.get(accountId)), notRegistered);
     // The passkey was verified in the action; one removed since opens nothing.
     const maybePasskey = Option.fromNullOr(await ctx.db.get(passkeyId));
     if (!Option.exists(maybePasskey, (passkey) => passkey.accountId === accountId)) throw notRegistered();
-    const { expiresAt } = await insertSession(ctx, { accountId, passkeyId, tokenHash, request: requestToApprove(request) });
+    const { expiresAt } = await insertSession(ctx, {
+      accountId,
+      passkeyId,
+      tokenHash,
+      maybeSealedOrgMaster: sealedOrgMasterOption({
+        maybeSealedOrgMaster: Option.fromUndefinedOr(request.sealedOrgMaster),
+        maybeOrgMasterKeyVersion: Option.fromUndefinedOr(request.orgMasterKeyVersion),
+      }),
+      request: requestToApprove(request),
+    });
     return { expiresAt, username: usernameOf(account) };
   },
 });

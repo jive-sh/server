@@ -126,3 +126,51 @@ export const BILLING_TIERS: ReadonlyArray<BillingTierDefinition> = BILLING_TIER_
 export const billingTierById = (id: BillingTierId): BillingTierDefinition => TIER_BY_ID[id];
 
 export const isBillingTierId = (value: string): value is BillingTierId => BILLING_TIER_IDS.some((id) => id === value);
+
+/**
+ * Domain-separated per-organization session credential derivation, shipped standalone in `@jive-sh/server-client`
+ * so `@jive-sh/app`, `jive`, and `skill-sync` derive the exact same `jive_org_...` bearer token locally from a raw
+ * Jive session token without making a round-trip to `@jive-sh/server`.
+ *
+ * Derivation (two-stage HMAC-SHA256):
+ * 1. `orgMaster = base64url(HMAC-SHA256(key = UTF8(sessionToken), data = UTF8("jive-org-master-v1")))`
+ * 2. `orgToken  = "jive_org_" + base64url(HMAC-SHA256(key = orgMasterBytes, data = UTF8("jive-org-session-v1:" + organization)))`
+ */
+export const ORG_MASTER_LABEL = "jive-org-master-v1";
+export const ORG_SESSION_LABEL_PREFIX = "jive-org-session-v1:";
+export const ORG_SESSION_TOKEN_PREFIX = "jive_org_";
+
+const orgSessionEncoder = new TextEncoder();
+
+function encodeBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+
+function decodeBase64Url(value: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(value.replaceAll("-", "+").replaceAll("_", "/"));
+  return Uint8Array.from({ length: binary.length }, (_, index) => binary.charCodeAt(index));
+}
+
+async function hmacSha256Bytes(keyBytes: Uint8Array<ArrayBuffer>, message: string): Promise<Uint8Array<ArrayBuffer>> {
+  const key = await crypto.subtle.importKey("raw", keyBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", key, orgSessionEncoder.encode(message)));
+}
+
+/** Derives the intermediate organization master secret (base64url, 32 bytes) from a raw Jive session token. */
+export async function deriveOrgMaster(sessionToken: string): Promise<string> {
+  return encodeBase64Url(await hmacSha256Bytes(orgSessionEncoder.encode(sessionToken), ORG_MASTER_LABEL));
+}
+
+/** Derives the per-organization bearer credential (`jive_org_...`) from a session's organization master secret. */
+export async function deriveOrgSessionTokenFromMaster(orgMaster: string, organization: string): Promise<string> {
+  const derived = await hmacSha256Bytes(decodeBase64Url(orgMaster), ORG_SESSION_LABEL_PREFIX + organization);
+  return ORG_SESSION_TOKEN_PREFIX + encodeBase64Url(derived);
+}
+
+/** Derives the per-organization bearer credential (`jive_org_...`) directly from a Jive session token. */
+export async function deriveOrgSessionToken(sessionToken: string, organization: string): Promise<string> {
+  const orgMaster = await deriveOrgMaster(sessionToken);
+  return await deriveOrgSessionTokenFromMaster(orgMaster, organization);
+}

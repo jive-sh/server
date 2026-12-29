@@ -11,6 +11,7 @@ import { typedNickname } from "./model/machines";
 import { optionalField } from "./model/optionalField";
 import { passkeysOf } from "./model/passkeys";
 import { devicesOf, extendedSession, isOnDevice, isSignedIn, liveSession, liveSessionsOfAccount, notSignedIn, permissionToAddPasskey } from "./model/sessions";
+import { enqueueAccountSessionsRevoke, syncCtxOf } from "./model/sessionSync";
 import { SIGN_IN_REQUEST_MS } from "./model/signInRequests";
 import { CLAIM_SECRET_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
 import { authenticationOptions, claimedCredentialId, registrationOptions, verifyAuthentication } from "./model/webAuthn";
@@ -212,7 +213,7 @@ export const storePhoneLink = internalMutation({
   args: { sessionToken: v.string(), passkeyId: v.id("passkeys"), claimSecretHash: v.string() },
   returns: v.object({ requestId: v.string(), expiresAt: v.number() }),
   handler: async (ctx, { sessionToken, passkeyId, claimSecretHash }) => {
-    const session = Option.getOrThrowWith(await extendedSession(ctx.db, sessionToken), notSignedIn);
+    const session = Option.getOrThrowWith(await extendedSession(ctx.db, sessionToken, Option.some(ctx.scheduler)), notSignedIn);
     const maybePasskey = Option.fromNullOr(await ctx.db.get(passkeyId));
     if (!Option.exists(maybePasskey, (passkey) => passkey.accountId === session.accountId)) throw notThisAccountsPasskey();
     const expiresAt = Date.now() + SIGN_IN_REQUEST_MS;
@@ -325,7 +326,7 @@ export const detachPasskey = internalMutation({
   args: { sessionToken: v.string(), passkeyId: v.string(), authorizedBy: v.id("passkeys") },
   returns: v.object({ sessionsEnded: v.number() }),
   handler: async (ctx, { sessionToken, passkeyId, authorizedBy }) => {
-    const caller = Option.getOrThrowWith(await extendedSession(ctx.db, sessionToken), notSignedIn);
+    const caller = Option.getOrThrowWith(await extendedSession(ctx.db, sessionToken, Option.some(ctx.scheduler)), notSignedIn);
     const passkey = await removablePasskey(ctx.db, { accountId: caller.accountId, passkeyId });
     const answering = Option.getOrThrowWith(
       Option.filter(Option.fromNullOr(await ctx.db.get(authorizedBy)), ({ accountId, _id }) => accountId === caller.accountId && _id !== passkey._id),
@@ -334,6 +335,7 @@ export const detachPasskey = internalMutation({
     const now = Date.now();
     const ending = await sessionsEndingWith(ctx.db, { passkey, caller });
     for (const session of ending) await ctx.db.patch(session._id, { revokedAt: now });
+    await enqueueAccountSessionsRevoke(syncCtxOf(ctx), { accountId: caller.accountId, sessionIds: ending.map((session) => session._id), revokedAt: now });
     const endApproval = async (deviceId: Id<"linkedDevices">) => {
       await turnOffApproval(ctx.db, deviceId);
       await ctx.db.patch(deviceId, { sessionAdmin: false });
@@ -404,7 +406,7 @@ export const renamePasskey = mutation({
   args: { sessionToken: v.string(), passkeyId: v.string(), name: v.string() },
   returns: v.null(),
   handler: async (ctx, { sessionToken, passkeyId, name }) => {
-    const session = Option.getOrThrowWith(await extendedSession(ctx.db, sessionToken), notSignedIn);
+    const session = Option.getOrThrowWith(await extendedSession(ctx.db, sessionToken, Option.some(ctx.scheduler)), notSignedIn);
     const passkey = await ownPasskey(ctx.db, { accountId: session.accountId, passkeyId });
     await ctx.db.replace(passkey._id, { ...Struct.omit(passkey, ["name"]), ...optionalField("name", typedNickname(name)) });
   },

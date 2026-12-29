@@ -1,9 +1,13 @@
+import type { Scheduler } from "convex/server";
 import { ConvexError } from "convex/values";
-import { Array as Arr, Option, Schema, pipe } from "effect";
+import { Array as Arr, Effect, Option, Result, Schema, pipe } from "effect";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
 import { documentOf, everyDocument } from "./documents";
 import { optionalField } from "./optionalField";
+import { deriveOrgMaster } from "./orgSessionToken";
+import { sealWithDeploymentKey, type SealedValue } from "./sealing";
+import { enqueueAccountSessionUpsert, needsCoarseRenewalSync, type SessionSyncMutationCtx } from "./sessionSync";
 import { sha256Hex } from "./tokens";
 
 /**
@@ -43,19 +47,53 @@ export async function insertAccountSession(
     readonly maybePasskeyId: Option.Option<Id<"passkeys">>;
     /** Only for a session a phone link opened: what lets it add one passkey. */
     readonly maybeAddsPasskey: Option.Option<PermissionToAddPasskey>;
+    readonly maybeSealedOrgMaster: Option.Option<SealedValue>;
   },
 ): Promise<{ readonly sessionId: Id<"sessions">; readonly expiresAt: number }> {
-  const { maybePasskeyId, maybeAddsPasskey, ...named } = input;
+  const { maybePasskeyId, maybeAddsPasskey, maybeSealedOrgMaster, ...named } = input;
   const now = Date.now();
   const expiresAt = now + SESSION_MS;
   const sessionId = await db.insert("sessions", {
     ...named,
     ...optionalField("passkeyId", maybePasskeyId),
     ...optionalField("addsPasskey", maybeAddsPasskey),
+    ...Option.match(maybeSealedOrgMaster, {
+      onNone: () => ({}),
+      onSome: ({ sealed, keyVersion }) => ({ sealedOrgMaster: sealed, orgMasterKeyVersion: keyVersion, lastSyncedExpiresAt: expiresAt }),
+    }),
     createdAt: now,
     expiresAt,
   });
   return { sessionId, expiresAt };
+}
+
+/** Derives and seals a session's intermediate `orgMaster` under `CONNECTION_KEY`, or none when sealing is unavailable. */
+export async function sealOrgMasterForSession(sessionToken: string): Promise<Option.Option<SealedValue>> {
+  const orgMaster = await deriveOrgMaster(sessionToken);
+  const sealed = await Effect.runPromise(Effect.result(sealWithDeploymentKey(orgMaster)));
+  return Result.isSuccess(sealed) ? Option.some(sealed.success) : Option.none();
+}
+
+/** Lazily backfills `sealedOrgMaster` onto a live pre-0.75.0 session and enqueues `upsert` for every org the account belongs to. */
+export async function backfillSessionOrgMaster(
+  ctx: SessionSyncMutationCtx,
+  input: {
+    readonly sessionId: Id<"sessions">;
+    readonly sealedOrgMaster: string;
+    readonly orgMasterKeyVersion: number;
+  },
+): Promise<boolean> {
+  const maybeSession = Option.fromNullOr(await ctx.db.get(input.sessionId));
+  if (Option.isNone(maybeSession) || !isLive(maybeSession.value)) return false;
+  const session = maybeSession.value;
+  if (Option.isSome(Option.fromUndefinedOr(session.sealedOrgMaster))) return false;
+  await ctx.db.patch(session._id, {
+    sealedOrgMaster: input.sealedOrgMaster,
+    orgMasterKeyVersion: input.orgMasterKeyVersion,
+    lastSyncedExpiresAt: session.expiresAt,
+  });
+  await enqueueAccountSessionUpsert(ctx, { accountId: session.accountId, sessionId: session._id });
+  return true;
 }
 
 /** What lets a session a phone link opened add its one passkey; none when nothing does, or it was used or ran out. */
@@ -142,9 +180,20 @@ export async function liveSession(db: DatabaseReader, sessionToken: string): Pro
  * Queries cannot write. A foreground client calls sessions:renew to account for time spent reading.
  * Presence checks and background work use `liveSession` without moving the expiry.
  */
-export async function extendedSession(db: DatabaseWriter, sessionToken: string): Promise<Option.Option<Doc<"sessions">>> {
+export async function extendedSession(
+  db: DatabaseWriter,
+  sessionToken: string,
+  maybeScheduler: Option.Option<Scheduler> = Option.none(),
+): Promise<Option.Option<Doc<"sessions">>> {
   const maybeSession = await liveSession(db, sessionToken);
-  return Option.isNone(maybeSession) ? maybeSession : Option.some(await extendLiveSession(db, maybeSession.value));
+  return Option.isNone(maybeSession)
+    ? maybeSession
+    : Option.some(
+        await extendLiveSession(db, maybeSession.value, {
+          maybeSessionToken: Option.some(sessionToken),
+          maybeScheduler,
+        }),
+      );
 }
 
 /** The account of a session; none when there is no session, or its account was deleted. */
@@ -154,11 +203,46 @@ export const accountOf = (db: DatabaseReader, maybeSession: Option.Option<Doc<"s
     Option.map(maybeSession, ({ accountId }) => accountId),
   );
 
+export interface ExtendSessionOptions {
+  readonly maybeScheduler: Option.Option<Scheduler>;
+  readonly maybeSessionToken: Option.Option<string>;
+}
+
+const NO_EXTEND_OPTIONS: ExtendSessionOptions = {
+  maybeScheduler: Option.none(),
+  maybeSessionToken: Option.none(),
+};
+
 /** Call after resolving the live session and checking any device proof in this transaction. */
-export async function extendLiveSession(db: DatabaseWriter, session: Doc<"sessions">): Promise<Doc<"sessions">> {
+export async function extendLiveSession(
+  db: DatabaseWriter,
+  session: Doc<"sessions">,
+  options: ExtendSessionOptions = NO_EXTEND_OPTIONS,
+): Promise<Doc<"sessions">> {
   const expiresAt = Date.now() + SESSION_MS;
-  await db.patch(session._id, { expiresAt });
-  return { ...session, expiresAt };
+  const { maybeScheduler, maybeSessionToken } = options;
+  const syncCtx: SessionSyncMutationCtx = { db, maybeScheduler };
+  const hasSealedMaster = Option.isSome(Option.fromUndefinedOr(session.sealedOrgMaster));
+  if (!hasSealedMaster && Option.isSome(maybeSessionToken)) {
+    const maybeSealed = await sealOrgMasterForSession(maybeSessionToken.value);
+    if (Option.isSome(maybeSealed)) {
+      const { sealed, keyVersion } = maybeSealed.value;
+      await db.patch(session._id, {
+        expiresAt,
+        sealedOrgMaster: sealed,
+        orgMasterKeyVersion: keyVersion,
+        lastSyncedExpiresAt: expiresAt,
+      });
+      await enqueueAccountSessionUpsert(syncCtx, { accountId: session.accountId, sessionId: session._id });
+      return { ...session, expiresAt, sealedOrgMaster: sealed, orgMasterKeyVersion: keyVersion, lastSyncedExpiresAt: expiresAt };
+    }
+  }
+  const shouldSync = hasSealedMaster && needsCoarseRenewalSync(session, expiresAt);
+  await db.patch(session._id, { expiresAt, ...(shouldSync ? { lastSyncedExpiresAt: expiresAt } : {}) });
+  if (shouldSync) {
+    await enqueueAccountSessionUpsert(syncCtx, { accountId: session.accountId, sessionId: session._id });
+  }
+  return { ...session, expiresAt, ...(shouldSync ? { lastSyncedExpiresAt: expiresAt } : {}) };
 }
 
 export interface PasskeyProviderReport {

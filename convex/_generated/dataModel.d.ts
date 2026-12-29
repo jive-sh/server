@@ -768,6 +768,79 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
+  orgSessionSyncOutbox: {
+    document: {
+      attempts: number;
+      createdAt: number;
+      event:
+        | { kind: "upsert"; sessionId: Id<"sessions"> }
+        | { kind: "revoke"; revokedAt: number; sessionId: Id<"sessions"> }
+        | {
+            accountId: Id<"accounts">;
+            kind: "revokeAccount";
+            revokedAt: number;
+          }
+        | { kind: "heartbeat" }
+        | { kind: "snapshot" };
+      nextAttemptAt: number;
+      organizationId: Id<"organizations">;
+      seq: number;
+      _id: Id<"orgSessionSyncOutbox">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "attempts"
+      | "createdAt"
+      | "event"
+      | "event.accountId"
+      | "event.kind"
+      | "event.revokedAt"
+      | "event.sessionId"
+      | "nextAttemptAt"
+      | "organizationId"
+      | "seq";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_next_attempt: ["nextAttemptAt", "_creationTime"];
+      by_organization_and_seq: ["organizationId", "seq", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
+  orgSessionSyncState: {
+    document: {
+      lastConfirmedSeq: number;
+      lastConfirmedSyncAt?: number;
+      nextSeq: number;
+      organizationId: Id<"organizations">;
+      sealedSyncSecret: string;
+      syncSecretKeyVersion: number;
+      syncUrlOverride?: string;
+      _id: Id<"orgSessionSyncState">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "lastConfirmedSeq"
+      | "lastConfirmedSyncAt"
+      | "nextSeq"
+      | "organizationId"
+      | "sealedSyncSecret"
+      | "syncSecretKeyVersion"
+      | "syncUrlOverride";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_last_confirmed_sync_at: ["lastConfirmedSyncAt", "_creationTime"];
+      by_organization: ["organizationId", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
   passkeys: {
     document: {
       accountId: Id<"accounts">;
@@ -1011,11 +1084,14 @@ export type DataModel = {
       createdAt: number;
       deviceId?: Id<"linkedDevices">;
       expiresAt: number;
+      lastSyncedExpiresAt?: number;
+      orgMasterKeyVersion?: number;
       origin: "browser" | "signInRequest";
       passkeyId?: Id<"passkeys">;
       passkeyProviderEnabled?: boolean;
       passkeyProviderUpdatedAt?: number;
       revokedAt?: number;
+      sealedOrgMaster?: string;
       tokenHash: string;
       _id: Id<"sessions">;
       _creationTime: number;
@@ -1030,11 +1106,14 @@ export type DataModel = {
       | "createdAt"
       | "deviceId"
       | "expiresAt"
+      | "lastSyncedExpiresAt"
+      | "orgMasterKeyVersion"
       | "origin"
       | "passkeyId"
       | "passkeyProviderEnabled"
       | "passkeyProviderUpdatedAt"
       | "revokedAt"
+      | "sealedOrgMaster"
       | "tokenHash";
     indexes: {
       by_id: ["_id"];
