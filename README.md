@@ -223,15 +223,15 @@ The server atomically creates the organization's `codeRepositories` row, binds `
 `githubOwner`, and marks `awaitingFirstDeploy: true` until the bound deploying repository completes its first CI deploy
 (`organizationHandoff:markDeployed`). For repairing legacy unbound organizations, an owner can call
 `organizations:bindRepository({ sessionToken, organization, repository })` once (refusing non-owners, registered
-organizations, already-bound servers, conflicting rows/owners, and invalid GitHub identities). The legacy unbound
-`organizationBootstraps` and `organizations:chooseRequiredResource` (`"Infrastructure repository"`) paths were removed
-in `0.74.0`.
+organizations, already-bound servers, conflicting rows/owners, and invalid GitHub identities). The legacy unbound `organizationBootstraps` and `organizations:chooseRequiredResource` (`"Infrastructure repository"`)
+paths were removed in `0.74.0`; `organizations:requiredResources` stays as a read-only compatibility shim returning `[]`
+for authenticated members on pre-`0.84.0` clients.
 
 **Pending `git-host` connector setup and single-use OIDC handoff (`convex/pendingGitHostConnections.ts`, `convex/organizationHandoff.ts`).**
 Before an organization exists (`+ New` and `jive org create`), a signed-in person sets up a `git-host` connector using
 the same connector sign-in protocol as organization connectors:
-- `pendingGitHostConnections:options({ sessionToken })` lists available `git-host` connectors (starting with GitHub
-  `jive-connector-github`, extensible via `convex/model/gitHostConnectors.ts`).
+- `pendingGitHostConnections:options({ sessionToken })` lists available `git-host` connectors and their
+  `resourcePermissions` (starting with GitHub `jive-connector-github`, extensible via `convex/model/gitHostConnectors.ts`).
 - `pendingGitHostConnections:startSignIn({ sessionToken, system, inputs? })` and
   `pendingGitHostConnections:pollSignIn({ sessionToken, system, requestId })` run the connector sign-in flow (GitHub
   OAuth device flow requesting `repo` and `read:org`), sealing device codes and credentials at rest under

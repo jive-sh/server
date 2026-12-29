@@ -23,7 +23,7 @@ const EXPIRING_TOKEN_SCOPE = "offline_access";
 const GITHUB_SCOPES = ["repo", "read:org"] as const;
 const GITHUB_RESOURCES = EVERY_RESOURCE_TYPE;
 
-const GITHUB_OFFERS = [
+const GITHUB_RESOURCE_PERMISSIONS = [
   { provider: "git-host", resourceType: "organization", label: "Organizations", description: "Read GitHub organizations your account belongs to." },
   { provider: "git-host", resourceType: "repository", label: "Repositories", description: "Read and commit to repositories you can push to." },
   { provider: "git-host", resourceType: "pullRequest", label: "Pull requests", description: "Read and manage pull requests in your repositories." },
@@ -34,7 +34,7 @@ export interface GitHostConnectorSpec extends StarterGitHostConnector {
   readonly name: string;
   readonly connect: ConnectDeclaration;
   readonly resources: ReadonlyArray<{ readonly provider: string; readonly resourceType: string }>;
-  readonly offers: ReadonlyArray<{
+  readonly resourcePermissions: ReadonlyArray<{
     readonly provider: string;
     readonly resourceType: string;
     readonly label: string;
@@ -47,12 +47,12 @@ const GITHUB_CONNECTOR_SPEC: GitHostConnectorSpec = {
   name: githubIdentity.name,
   mount: "github",
   packageName: "jive-connector-github",
-  packageVersion: "0.7.0",
+  packageVersion: "0.13.0",
   identityExport: "githubIdentity",
   configEnv: { REQUIRE_ACCOUNT_ACTIVATION: "true" },
   connect: wireDeclaration(githubIdentity.signIn.declaration),
   resources: GITHUB_RESOURCES,
-  offers: GITHUB_OFFERS,
+  resourcePermissions: GITHUB_RESOURCE_PERMISSIONS,
 };
 
 /** Registry of `git-host` connectors available during organization creation. Extensible to future `git-host` packages. */

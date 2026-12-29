@@ -1158,6 +1158,18 @@ export declare const api: {
       { name: string; sessionToken: string },
       null
     >;
+    requiredResources: FunctionReference<
+      "query",
+      "public",
+      { name: string; sessionToken: string },
+      Array<{
+        chosen: boolean;
+        label: string;
+        name: string;
+        provider: string;
+        type: string;
+      }>
+    >;
     usage: FunctionReference<
       "action",
       "public",
@@ -1306,13 +1318,13 @@ export declare const api: {
         };
         mount: string;
         name: string;
-        offers: Array<{
+        packageName: string;
+        resourcePermissions: Array<{
           description: string;
           label: string;
           provider: string;
           resourceType: string;
         }>;
-        packageName: string;
         system: string;
       }>
     >;

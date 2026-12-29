@@ -1,13 +1,15 @@
 /**
- * Renders the starter `jive-abstract-organization` package files committed to an organization's deploying repository
- * when created through `organizations:create` with a pending `git-host` connector.
+ * Renders the starter `jive-abstract-organization` (`0.77.0`) package files committed to an organization's deploying
+ * repository when created through `organizations:create` with a pending `git-host` connector.
  *
  * Preinstalls the chosen `git-host` connector in `package.json`, `src/convex/installed.ts`, and
- * `src/convex/convex.config.ts` so the first CI deploy boots the organization server ready to claim the sealed
- * handoff connection.
+ * `src/convex/convex.config.ts`, and wires `organizationDefinition.ts`, `teams.ts`, `teamTables`,
+ * `pendingGitHostHandoffTarget`, and `importPendingHandoff` so the first CI deploy boots the organization server
+ * ready to claim and import the sealed handoff connection.
  */
 
-export const STARTER_ABSTRACT_VERSION = "0.39.0";
+export const STARTER_ABSTRACT_VERSION = "0.77.0";
+export const STARTER_WORKFLOW_PLATFORM_VERSION = "^5.8.0";
 
 export interface StarterGitHostConnector {
   readonly system: string;
@@ -113,35 +115,66 @@ package.schema.json
 .files
 `;
 
-const ORGANIZATION_TS = `import manifest from "../../package.json"
+const ORGANIZATION_TS = `import manifest from "../../package.json";
 
 /**
  * The Jive organization this server is, as \`package.json\` names it for the deploy (\`jive.organization.name\`): the name
  * its connectors keep its connections under, and the audience of every token for it.
  */
-export const organization: string = manifest.jive.organization.name
+export const organization: string = manifest.jive.organization.name;
 `;
 
-const SCHEMA_TS = `import { defineSchema } from "convex/server"
-import { connectorCliTables, dependencyTables, keyTables, resourceTables, spendingLimitTables, workflowAdmissionTables } from "jive-abstract-organization/app/index.js"
+const ORGANIZATION_DEFINITION_TS = `import { createOrganization, ORGANIZATION_DEFAULTS } from "jive-abstract-organization/app/index.js";
+import { connectors, organization, workflowNames } from "./installed";
+import { workflows } from "./installedWorkflows";
 
-export default defineSchema({ ...resourceTables, ...connectorCliTables, ...dependencyTables, ...spendingLimitTables, ...workflowAdmissionTables, ...keyTables })
+export const organizationDefinition = createOrganization({
+  ...ORGANIZATION_DEFAULTS,
+  name: organization,
+  connectors,
+  workflowNames,
+  workflows,
+  teams: [],
+});
 `;
 
-const AUTH_CONFIG_TS = `import { organizationAuthConfig } from "jive-abstract-organization/app/auth-config.js"
-import { connectors, organization } from "./installed"
+const SCHEMA_TS = `import { defineSchema } from "convex/server";
+import {
+  connectorCliTables,
+  dependencyTables,
+  keyTables,
+  resourceTables,
+  spendingLimitTables,
+  teamTables,
+  workflowAdmissionTables,
+} from "jive-abstract-organization/app/index.js";
 
-export default organizationAuthConfig({ organization, installed: connectors })
+export default defineSchema({
+  ...resourceTables,
+  ...connectorCliTables,
+  ...dependencyTables,
+  ...spendingLimitTables,
+  ...workflowAdmissionTables,
+  ...keyTables,
+  ...teamTables,
+});
 `;
 
-const INSTALLED_WORKFLOWS_TS = `import type { Workflow } from "@jive-sh/workflow-platform"
+const AUTH_CONFIG_TS = `import { organizationAuthConfig } from "jive-abstract-organization/app/auth-config.js";
+import { connectors, organization } from "./installed";
 
-export const workflows: ReadonlyArray<Workflow.WorkflowDefinition<any, any>> = []
+export default organizationAuthConfig({ organization, installed: connectors });
 `;
 
-const CONNECTORS_TS = `import { componentsGeneric } from "convex/server"
-import { connectorFunctions } from "jive-abstract-organization/app/index.js"
-import { connectors, organization } from "./installed"
+const INSTALLED_WORKFLOWS_TS = `import type { OrganizationWorkflow } from "jive-abstract-organization/app/index.js";
+
+export const workflows: ReadonlyArray<OrganizationWorkflow> = [];
+`;
+
+const CONNECTORS_TS = `import { componentsGeneric } from "convex/server";
+import { CONNECTOR_DEFAULTS, connectorFunctions, teamAuth } from "jive-abstract-organization/app/index.js";
+import { connectors, organization } from "./installed";
+import { organizationDefinition } from "./organizationDefinition";
 
 export const {
   connections,
@@ -149,12 +182,15 @@ export const {
   configurePasskeySigners,
   signPasskey,
   runDeploySetup,
+  removeResource,
   call,
   issue,
   allow,
   caller,
   connectFromVariable,
   sealForImport,
+  pendingGitHostHandoffTarget,
+  importPendingHandoff,
   groups,
   startSignIn,
   pollSignIn,
@@ -177,35 +213,68 @@ export const {
   _recordPendingConnect,
   _readPendingConnect,
   _clearPendingConnect,
-} = connectorFunctions({ organization, installed: connectors, components: componentsGeneric() })
+} = connectorFunctions({
+  ...CONNECTOR_DEFAULTS,
+  ...teamAuth(organizationDefinition.policy),
+  organization,
+  installed: connectors,
+  declaredResources: organizationDefinition.resources,
+  workflows: organizationDefinition.workflows,
+  components: componentsGeneric(),
+});
 `;
 
-const DEPENDENCIES_TS = `import { componentsGeneric } from "convex/server"
-import { dependencyFunctions } from "jive-abstract-organization/app/index.js"
-import manifest from "../../package.json"
-import { connectors, organization } from "./installed"
+const TEAMS_TS = `import { componentsGeneric } from "convex/server";
+import { teamFunctions } from "jive-abstract-organization/app/index.js";
+import { organizationDefinition } from "./organizationDefinition";
+
+export const { listTeams, listMemberships, myTeams, setMemberTeams, removeMember, syncResourceGrants, _accountTeams } = teamFunctions({
+  organization: organizationDefinition,
+  components: componentsGeneric(),
+});
+`;
+
+const DEPENDENCIES_TS = `import { componentsGeneric } from "convex/server";
+import { Option } from "effect";
+import { DEPENDENCY_DEFAULTS, dependencyFunctions, teamAuth } from "jive-abstract-organization/app/index.js";
+import manifest from "../../package.json";
+import { connectors, organization } from "./installed";
+import { organizationDefinition } from "./organizationDefinition";
 
 export const { add, additions, recordAddition, bindLockRun, readLockRun, clearLockRun, acceptLockResult } = dependencyFunctions({
+  ...DEPENDENCY_DEFAULTS,
+  ...teamAuth(organizationDefinition.policy),
   organization,
   connectors,
   components: componentsGeneric(),
   dependencies: manifest.dependencies,
   module: "dependencies",
-})
+  maybeRepositoryAccounts: Option.none(),
+  checkWriteAccess: false,
+  maybeSourceHead: Option.none(),
+});
 `;
 
-const HTTP_TS = `import { componentsGeneric, httpRouter } from "convex/server"
-import { connectorFunctions, installCiHttp, lockCallback } from "jive-abstract-organization/app/index.js"
-import { connectors, organization } from "./installed"
+const HTTP_TS = `import { componentsGeneric, httpRouter } from "convex/server";
+import { Option } from "effect";
+import { CI_HTTP_DEFAULTS, CONNECTOR_DEFAULTS, connectorFunctions, installCiHttp, lockCallback } from "jive-abstract-organization/app/index.js";
+import { connectors, organization } from "./installed";
 
-const http = httpRouter()
-const functions = connectorFunctions({ organization, installed: connectors, components: componentsGeneric() })
-installCiHttp(http, { organization, installed: connectors, operations: functions.ci, lockPreparation: lockCallback("dependencies") })
-export default http
+const http = httpRouter();
+const functions = connectorFunctions({ ...CONNECTOR_DEFAULTS, organization, installed: connectors, components: componentsGeneric() });
+installCiHttp(http, {
+  ...CI_HTTP_DEFAULTS,
+  organization,
+  installed: connectors,
+  operations: functions.ci,
+  maybeLockPreparation: Option.some(lockCallback("dependencies")),
+});
+export default http;
 `;
 
-const KEYS_TS = `import { keyFunctions } from "jive-abstract-organization/app/index.js"
-import { organization } from "./organization"
+const KEYS_TS = `import { keyFunctions, teamAuth } from "jive-abstract-organization/app/index.js";
+import { organization } from "./organization";
+import { organizationDefinition } from "./organizationDefinition";
 
 export const {
   initialize,
@@ -223,13 +292,14 @@ export const {
   _passkeyForSigning,
   _storeSshKey,
   _sshForSigning,
-} = keyFunctions({ organization })
+} = keyFunctions({ organization }, teamAuth(organizationDefinition.policy));
 `;
 
-const WORKFLOWS_TS = `import { componentsGeneric } from "convex/server"
-import { workflowFunctions } from "jive-abstract-organization/app/index.js"
-import { connectors, organization, workflowNames } from "./installed"
-import { workflows } from "./installedWorkflows"
+const WORKFLOWS_TS = `import { componentsGeneric } from "convex/server";
+import { teamAuth, workflowFunctions } from "jive-abstract-organization/app/index.js";
+import { connectors, organization, workflowNames } from "./installed";
+import { workflows } from "./installedWorkflows";
+import { organizationDefinition } from "./organizationDefinition";
 
 export const {
   list,
@@ -270,27 +340,51 @@ export const {
   heartbeat,
   startSubWorkflowTasks,
   subWorkflowTaskEnded,
+  emitStepTelemetry,
   sweepSubWorkflowTasks,
   resourceOfRun,
   callResource,
-} = workflowFunctions({ workflowNames, workflows, components: componentsGeneric(), connectors: { organization, installed: connectors } })
+} = workflowFunctions(
+  {
+    workflowNames,
+    workflows,
+    components: componentsGeneric(),
+    connectors: { organization, installed: connectors },
+    workerModelResources: {},
+    otherUses: [],
+  },
+  teamAuth(organizationDefinition.policy),
+);
 `;
 
-const WORKFLOW_VIEW_TS = `import { componentsGeneric } from "convex/server"
-import { workflowViewFunctions } from "jive-abstract-organization/app/index.js"
-import { organization } from "./installed"
-import { workflows } from "./installedWorkflows"
+const WORKFLOW_VIEW_TS = `import { componentsGeneric } from "convex/server";
+import { teamAuth, workflowViewFunctions } from "jive-abstract-organization/app/index.js";
+import { organization } from "./installed";
+import { workflows } from "./installedWorkflows";
+import { organizationDefinition } from "./organizationDefinition";
 
 export const {
-  list, workflow, activityRuntime, counts, tasksAt, stepStats, stepRuns, task,
-  setBudgets, setRunLimit, spendingLimit, setSpendingLimit, workflowPause, setWorkflowPause,
-} = workflowViewFunctions({ organization, workflows, components: componentsGeneric() })
+  list,
+  workflow,
+  activityRuntime,
+  counts,
+  tasksAt,
+  stepStats,
+  stepRuns,
+  task,
+  setBudgets,
+  setRunLimit,
+  spendingLimit,
+  setSpendingLimit,
+  workflowPause,
+  setWorkflowPause,
+} = workflowViewFunctions({ organization, workflows, components: componentsGeneric() }, teamAuth(organizationDefinition.policy));
 `;
 
 function renderPackageJson(organizationName: string, gitHost: StarterGitHostConnector): string {
   const dependencies: Record<string, string> = {
     "@effect/platform-bun": "4.1.7",
-    "@jive-sh/workflow-platform": "^4.3.0",
+    "@jive-sh/workflow-platform": STARTER_WORKFLOW_PLATFORM_VERSION,
     convex: "1.51.0",
     effect: "4.1.7",
     "jive-abstract-organization": STARTER_ABSTRACT_VERSION,
@@ -348,16 +442,16 @@ function renderPackageJson(organizationName: string, gitHost: StarterGitHostConn
 }
 
 function renderInstalledTs(gitHost: StarterGitHostConnector): string {
-  return `import { ${gitHost.identityExport} } from "${gitHost.packageName}"
-import type { InstalledConnector } from "jive-abstract-organization/app/index.js"
+  return `import { ${gitHost.identityExport} } from "${gitHost.packageName}";
+import type { InstalledConnector } from "jive-abstract-organization/app/index.js";
 
-export { organization } from "./organization"
+export { organization } from "./organization";
 
-export const workflowNames: ReadonlyArray<string> = []
+export const workflowNames: ReadonlyArray<string> = [];
 
 export const connectors: ReadonlyArray<InstalledConnector> = [
-  { mount: "${gitHost.mount}", identity: ${gitHost.identityExport}, requestedResources: true },
-]
+  { mount: "${gitHost.mount}", identity: ${gitHost.identityExport}, requestedResources: true, modelGroups: false, movesFrom: [] },
+];
 `;
 }
 
@@ -365,20 +459,26 @@ function renderConvexConfigTs(gitHost: StarterGitHostConnector): string {
   const envEntries = Object.entries(gitHost.configEnv)
     .map(([key, value]) => `${key}: ${JSON.stringify(value)}`)
     .join(", ");
-  const componentSpec = envEntries.length > 0 ? `{ component: ${gitHost.mount}, env: { ${envEntries} } }` : `{ component: ${gitHost.mount} }`;
-  return `import { defineApp } from "convex/server"
-import workflowPlatform from "@jive-sh/workflow-platform/component/convex.config.js"
-import ${gitHost.mount} from "${gitHost.packageName}/convex.config.js"
-import { connectorAppEnv, installConnectors, installWorkflows } from "jive-abstract-organization/app/index.js"
-import { connectors, workflowNames } from "./installed"
+  const manifestIdent = `${gitHost.mount}Manifest`;
+  const componentSpec =
+    envEntries.length > 0
+      ? `{ component: ${gitHost.mount}, manifest: ${manifestIdent}, env: { ${envEntries} } }`
+      : `{ component: ${gitHost.mount}, manifest: ${manifestIdent} }`;
+  return `import { defineApp } from "convex/server";
+import workflowPlatform from "@jive-sh/workflow-platform/component/convex.config.js";
+import ${gitHost.mount} from "${gitHost.packageName}/convex.config.js";
+import ${manifestIdent} from "${gitHost.packageName}/package.json";
+import { connectorAppEnv, installConnectors, installWorkflows } from "jive-abstract-organization/app/index.js";
+import { connectors, workflowNames } from "./installed";
 
-const app = defineApp({ env: connectorAppEnv })
-installWorkflows({ app, component: workflowPlatform, workflowNames })
-installConnectors({ app, installed: connectors, components: {
+const components = {
   ${gitHost.mount}: ${componentSpec},
-} })
+};
+const app = defineApp({ env: connectorAppEnv(components) });
+installWorkflows({ app, component: workflowPlatform, workflowNames });
+installConnectors({ app, installed: connectors, components });
 
-export default app
+export default app;
 `;
 }
 
@@ -404,12 +504,14 @@ export function starterOrganizationFiles(input: { readonly organizationName: str
     { path: ".github/workflows/pipeline.yml", content: PIPELINE_YML },
     { path: "src/convex/tsconfig.json", content: CONVEX_TSCONFIG_JSON },
     { path: "src/convex/organization.ts", content: ORGANIZATION_TS },
+    { path: "src/convex/organizationDefinition.ts", content: ORGANIZATION_DEFINITION_TS },
     { path: "src/convex/installed.ts", content: renderInstalledTs(gitHost) },
     { path: "src/convex/installedWorkflows.ts", content: INSTALLED_WORKFLOWS_TS },
     { path: "src/convex/convex.config.ts", content: renderConvexConfigTs(gitHost) },
     { path: "src/convex/schema.ts", content: SCHEMA_TS },
     { path: "src/convex/auth.config.ts", content: AUTH_CONFIG_TS },
     { path: "src/convex/connectors.ts", content: CONNECTORS_TS },
+    { path: "src/convex/teams.ts", content: TEAMS_TS },
     { path: "src/convex/dependencies.ts", content: DEPENDENCIES_TS },
     { path: "src/convex/http.ts", content: HTTP_TS },
     { path: "src/convex/keys.ts", content: KEYS_TS },

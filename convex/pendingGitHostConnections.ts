@@ -42,7 +42,7 @@ const gitHostOption = v.object({
   packageName: v.string(),
   mount: v.string(),
   connect: connectDeclaration,
-  offers: v.array(
+  resourcePermissions: v.array(
     v.object({
       provider: v.string(),
       resourceType: v.string(),
@@ -64,7 +64,7 @@ export const options = query({
       packageName: spec.packageName,
       mount: spec.mount,
       connect: spec.connect,
-      offers: spec.offers.map((offer) => ({ ...offer })),
+      resourcePermissions: spec.resourcePermissions.map((permission) => ({ ...permission })),
     }));
   },
 });

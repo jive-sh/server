@@ -990,6 +990,24 @@ export const connectorGroups = query({
   },
 });
 
+const requiredResourceAnswer = v.object({
+  name: v.string(),
+  provider: v.string(),
+  type: v.string(),
+  label: v.string(),
+  chosen: v.boolean(),
+});
+
+/** Read-only compatibility shim for pre-0.84.0 clients: every organization is now bound at creation. */
+export const requiredResources = query({
+  args: namedOrganization,
+  returns: v.array(requiredResourceAnswer),
+  handler: async (ctx, named) => {
+    await readingMember(ctx.db, named);
+    return [];
+  },
+});
+
 type Workflow = Extract<PublishedWorkflowMetadata, { status: "ready" }>["workflows"][number];
 type WorkflowResource = Workflow["resources"][number];
 type ResourceConnection = Awaited<ReturnType<typeof readWorkflowResourceConnections>>[number];
