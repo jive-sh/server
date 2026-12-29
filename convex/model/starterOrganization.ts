@@ -1,5 +1,5 @@
 /**
- * Renders the starter `jive-abstract-organization` (`0.81.0`) package files committed to an organization's deploying
+ * Renders the starter `jive-abstract-organization` (`0.81.1`) package files committed to an organization's deploying
  * repository when created through `organizations:create` with a pending `git-host` connector.
  *
  * Preinstalls the chosen `git-host` connector in `package.json`, `src/convex/installed.ts`, and
@@ -9,7 +9,7 @@
  * handoff connection and receive push-synced sessions.
  */
 
-export const STARTER_ABSTRACT_VERSION = "0.81.0";
+export const STARTER_ABSTRACT_VERSION = "0.81.1";
 export const STARTER_WORKFLOW_PLATFORM_VERSION = "^5.10.0";
 
 export interface StarterGitHostConnector {
