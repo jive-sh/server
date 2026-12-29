@@ -27,8 +27,8 @@ export interface Connector {
   /** The outside system, as an organization connects it: "npm". */
   readonly name: string;
   /**
-   * The pipeline variables the connector's credential is handed to a job as, the names a package lists in
-   * `jive.cicd.requiredSecrets` (`NPM_TOKEN`). A job asks for variables, so the pipeline needs no list of connectors.
+   * The pipeline variables the connector's credential is handed to a job as, matching deploy task `requiredSecrets`
+   * (`NPM_TOKEN`). A job asks for variables, so the pipeline needs no list of connectors.
    */
   readonly variables: ReadonlyArray<string>;
   /** Whether the job may hold the credential, from its claims alone (`connectorPermissions.ts`). */

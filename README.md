@@ -667,7 +667,8 @@ mint new npm tokens." Before 0.18.0 every repository that published to npm neede
 pasted in by hand. Now the organization connects npm once, Jive holds the token, and a deploy job asks Jive for it.
 
 1. The deploy job of Jive's shared pipeline (jive-sh/jive's `reusable-pipeline.yml`) runs its Setup Secrets step.
-   Every secret its package lists in `jive.cicd.requiredSecrets` that the repository doesn't set is asked of Jive.
+   Every secret a deploy task lists in `requiredSecrets` (from unified `jive:cicd:deploy:plan`, or legacy
+   `jive.cicd.requiredSecrets`) that the repository doesn't set is asked of Jive.
 2. The job signs in with its GitHub Actions ID token (`pipelineSessions:signIn`, above).
 3. It calls `connectorCredentials:issue({ sessionToken, variables: ["NPM_TOKEN"] })`. The answer is
    `{ issued: { NPM_TOKEN: "…" }, refused: [{ variable, reason }] }`, and the step masks each value before writing it

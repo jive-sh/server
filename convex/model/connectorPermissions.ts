@@ -14,7 +14,7 @@ export class ConnectorCredentialRefused extends Data.TaggedError("ConnectorCrede
 export const SHARED_PIPELINE_WORKFLOW = "jive-sh/jive/.github/workflows/reusable-pipeline.yml";
 
 /**
- * The default branch, by Jive's convention: every Jive package deploys from `main` (`jive.cicd.deploy.branches`), and
+ * The default branch, by Jive's convention: every Jive package deploys from `main`, and
  * the ID token names no default branch, so a repository whose default branch is another is refused, never guessed.
  */
 export const DEFAULT_BRANCH_REF = "refs/heads/main";
