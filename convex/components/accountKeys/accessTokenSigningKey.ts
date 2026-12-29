@@ -5,10 +5,7 @@ import { action, internalMutation, query, type DatabaseReader } from "./_generat
 import { sealWithDeploymentKey } from "../../model/sealing";
 import { toBase64Url } from "../../model/tokens";
 
-/**
- * Jive's one key for organization access tokens, which the installing app signs with after authorizing the caller
- * (`organizations:accessToken`). It is never a worker key and never touches `workerSigningKeys`.
- */
+/** The signing key for `billing:accessToken`. */
 
 const publicKey = v.object({
   kty: v.literal("EC"),

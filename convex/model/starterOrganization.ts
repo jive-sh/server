@@ -1,5 +1,5 @@
 /**
- * Renders the starter `jive-abstract-organization` (`0.81.1`) package files committed to an organization's deploying
+ * Renders the starter `jive-abstract-organization` (`0.83.0`) package files committed to an organization's deploying
  * repository when created through `organizations:create` with a pending `git-host` connector.
  *
  * Preinstalls the chosen `git-host` connector in `package.json`, `src/convex/installed.ts`, and
@@ -9,8 +9,8 @@
  * handoff connection and receive push-synced sessions.
  */
 
-export const STARTER_ABSTRACT_VERSION = "0.81.1";
-export const STARTER_WORKFLOW_PLATFORM_VERSION = "^5.10.0";
+export const STARTER_ABSTRACT_VERSION = "0.83.0";
+export const STARTER_WORKFLOW_PLATFORM_VERSION = "^6.0.0";
 
 export interface StarterGitHostConnector {
   readonly system: string;
@@ -120,7 +120,7 @@ const ORGANIZATION_TS = `import manifest from "../../package.json";
 
 /**
  * The Jive organization this server is, as \`package.json\` names it for the deploy (\`jive.organization.name\`): the name
- * its connectors keep its connections under, and the audience of every token for it.
+ * used to derive its session credentials and identify its connections.
  */
 export const organization: string = manifest.jive.organization.name;
 `;
@@ -163,10 +163,9 @@ export default defineSchema({
 });
 `;
 
-const AUTH_CONFIG_TS = `import { organizationAuthConfig } from "jive-abstract-organization/app/auth-config.js";
-import { connectors, organization } from "./installed";
+const AUTH_CONFIG_TS = `import type { AuthConfig } from "convex/server";
 
-export default organizationAuthConfig({ organization, installed: connectors });
+export default { providers: [] } satisfies AuthConfig;
 `;
 
 const INSTALLED_WORKFLOWS_TS = `import type { OrganizationWorkflow } from "jive-abstract-organization/app/index.js";
@@ -231,7 +230,7 @@ const TEAMS_TS = `import { componentsGeneric } from "convex/server";
 import { teamFunctions } from "jive-abstract-organization/app/index.js";
 import { organizationDefinition } from "./organizationDefinition";
 
-export const { listTeams, listMemberships, myTeams, setMemberTeams, removeMember, syncResourceGrants, _accountTeams } = teamFunctions({
+export const { bootstrapAdmin, listTeams, listMemberships, myTeams, setMemberTeams, removeMember, syncResourceGrants, _accountTeams } = teamFunctions({
   organization: organizationDefinition,
   components: componentsGeneric(),
 });
@@ -286,7 +285,7 @@ export default http;
 const SESSION_SYNC_TS = `import { sessionSyncFunctions } from "jive-abstract-organization/app/index.js";
 import { organization } from "./installed";
 
-export const { _applyEvent, _pruneStaleSnapshotSessions, _resolveSession, pruneExpired } = sessionSyncFunctions({ organization });
+export const { _applyEvent, _pruneStaleSnapshotSessions, _resolveSession, _resolveWorkerSession, pruneExpired } = sessionSyncFunctions({ organization });
 `;
 
 const KEYS_TS = `import { keyFunctions, teamAuth } from "jive-abstract-organization/app/index.js";
@@ -424,7 +423,7 @@ function renderPackageJson(organizationName: string, gitHost: StarterGitHostConn
           typescript: "5.9.3",
         },
         scripts: {
-          "jive:cicd:get-config": "jive-organization cicd get-config",
+          "jive:cicd:build:plan": "jive-organization cicd build-plan",
           "jive:cicd:build": "jive-organization cicd build",
           "jive:cicd:audit": "jive-organization cicd audit",
           "jive:cicd:deploy:plan": "jive-organization cicd deploy-plan",
@@ -434,19 +433,6 @@ function renderPackageJson(organizationName: string, gitHost: StarterGitHostConn
           test: "bun test test",
         },
         jive: {
-          cicd: {
-            deploy: {
-              verb: "Deploy to",
-              branches: {
-                main: ["Production"],
-              },
-              previews: false,
-              sequentially: true,
-            },
-            runsOnPullRequests: true,
-            runsOn: "ubuntu-latest",
-            requiredSecrets: [],
-          },
           organization: {
             name: organizationName,
           },

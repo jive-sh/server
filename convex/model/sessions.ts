@@ -74,28 +74,6 @@ export async function sealOrgMasterForSession(sessionToken: string): Promise<Opt
   return Result.isSuccess(sealed) ? Option.some(sealed.success) : Option.none();
 }
 
-/** Lazily backfills `sealedOrgMaster` onto a live pre-0.75.0 session and enqueues `upsert` for every org the account belongs to. */
-export async function backfillSessionOrgMaster(
-  ctx: SessionSyncMutationCtx,
-  input: {
-    readonly sessionId: Id<"sessions">;
-    readonly sealedOrgMaster: string;
-    readonly orgMasterKeyVersion: number;
-  },
-): Promise<boolean> {
-  const maybeSession = Option.fromNullOr(await ctx.db.get(input.sessionId));
-  if (Option.isNone(maybeSession) || !isLive(maybeSession.value)) return false;
-  const session = maybeSession.value;
-  if (Option.isSome(Option.fromUndefinedOr(session.sealedOrgMaster))) return false;
-  await ctx.db.patch(session._id, {
-    sealedOrgMaster: input.sealedOrgMaster,
-    orgMasterKeyVersion: input.orgMasterKeyVersion,
-    lastSyncedExpiresAt: session.expiresAt,
-  });
-  await enqueueAccountSessionUpsert(ctx, { accountId: session.accountId, sessionId: session._id });
-  return true;
-}
-
 /** What lets a session a phone link opened add its one passkey; none when nothing does, or it was used or ran out. */
 export const permissionToAddPasskey = (session: Pick<Doc<"sessions">, "addsPasskey">, now: number): Option.Option<PermissionToAddPasskey> =>
   Option.filter(Option.fromUndefinedOr(session.addsPasskey), ({ until }) => until > now);

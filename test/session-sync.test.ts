@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { defineSchema, getFunctionName, queryGeneric } from "convex/server";
+import { defineSchema, queryGeneric } from "convex/server";
 import { v } from "convex/values";
 import { convexTest } from "convex-test";
 import { Effect, Option, Schema } from "effect";
@@ -55,7 +55,6 @@ const CONNECTOR_MOUNTS = ["backendHostConvex", "computeDigitalOcean", "domainHos
 function registerAccountKeys(t: ReturnType<typeof convexTest>) {
   t.registerComponent("accountKeys", accountKeysSchema, {
     "../convex/components/accountKeys/_generated/api.ts": () => import("../convex/components/accountKeys/_generated/api"),
-    "../convex/components/accountKeys/accessTokenSigningKey.ts": () => import("../convex/components/accountKeys/accessTokenSigningKey"),
     "../convex/components/accountKeys/convexServer.ts": () => import("../convex/components/accountKeys/convexServer"),
     "../convex/components/accountKeys/npmConnection.ts": () => import("../convex/components/accountKeys/npmConnection"),
   });
@@ -425,14 +424,10 @@ describe("session push-sync outbox and membership-driven fan-out", () => {
     expect(await t.mutation(internal.sessionSync.enqueueHeartbeats, {})).toBe(0);
     await t.finishInProgressScheduledFunctions();
     expect(pushes.length).toBe(pushesBeforeHol);
-
-    // 9. Phase 1 dual-accept: organizations:accessToken remains available in 0.75.0 so existing clients keep working.
-    expect(getFunctionName(api.organizations.accessToken)).toBe("organizations:accessToken");
   });
 
-  test("lazy sealedOrgMaster backfill syncs pre-existing sessions on sessions:renew and organizations:accessToken without re-login", async () => {
+  test("sessions:renew syncs a pre-existing session to every organization without another sign-in", async () => {
     const t = convexTest(schema, modules);
-    registerAccountKeys(t);
     const pushes: Array<RecordedPush> = [];
 
     restores.push(
@@ -450,7 +445,6 @@ describe("session push-sync outbox and membership-driven fan-out", () => {
     );
 
     const legacyRenewToken = "jive_pre075_legacy_renew_session";
-    const legacyAccessTokenSession = "jive_pre075_legacy_access_token_session";
     const now = Date.now();
 
     const setup = await t.run(async ({ db }) => {
@@ -461,14 +455,6 @@ describe("session push-sync outbox and membership-driven fan-out", () => {
         accountId,
         tokenHash: await sha256Hex(legacyRenewToken),
         origin: "browser",
-        deviceId,
-        createdAt: now - 10_000,
-        expiresAt: now + SESSION_MS - 10_000,
-      });
-      const accessSessionId = await db.insert("sessions", {
-        accountId,
-        tokenHash: await sha256Hex(legacyAccessTokenSession),
-        origin: "signInRequest",
         deviceId,
         createdAt: now - 10_000,
         expiresAt: now + SESSION_MS - 10_000,
@@ -485,10 +471,10 @@ describe("session push-sync outbox and membership-driven fan-out", () => {
       });
       await db.insert("organizationMemberships", { organizationId: orgA, accountId, role: "owner" });
       await db.insert("organizationMemberships", { organizationId: orgB, accountId, role: "member" });
-      return { accountId, deviceId, renewSessionId, accessSessionId, orgA, orgB };
+      return { accountId, deviceId, renewSessionId, orgA, orgB };
     });
 
-    // Configure sync on both orgs. Initial snapshot has 0 sessions because neither legacy session has sealedOrgMaster yet.
+    // The initial snapshots omit the session until renewal seals its organization master.
     await t.action(internal.sessionSync.configureOrganization, { organizationId: setup.orgA });
     await t.action(internal.sessionSync.configureOrganization, { organizationId: setup.orgB });
     await t.finishAllScheduledFunctions(() => {});
@@ -496,7 +482,7 @@ describe("session push-sync outbox and membership-driven fan-out", () => {
     expect(fieldsOf(firstOf(pushes).parsed["event"])).toEqual({ kind: "snapshot", sessions: [] });
     expect(fieldsOf(nthOf(pushes, 1).parsed["event"])).toEqual({ kind: "snapshot", sessions: [] });
 
-    // A. Legacy session calls `sessions:renew` -> lazily seals orgMaster, patches row, and pushes UPSERT to BOTH orgs!
+    // One renewal must send each organization its own session hash.
     const renewed = await present(t.mutation(api.sessions.renew, { sessionToken: legacyRenewToken }));
     expect(renewed.username).toBe("legacy");
     await t.finishAllScheduledFunctions(() => {});
@@ -543,47 +529,6 @@ describe("session push-sync outbox and membership-driven fan-out", () => {
     await t.mutation(api.sessions.renew, { sessionToken: legacyRenewToken });
     await t.finishAllScheduledFunctions(() => {});
     expect(pushes.length).toBe(countAfterFirstRenew);
-
-    // B. Second legacy session calls Phase-1 dual-accept `organizations:accessToken` -> returns JWT AND lazily backfills + syncs to BOTH orgs!
-    const issued = await t.action(api.organizations.accessToken, {
-      sessionToken: legacyAccessTokenSession,
-      organization: "legacy-org-a",
-    });
-    expect(issued.token.split(".")).toHaveLength(3);
-    await t.finishAllScheduledFunctions(() => {});
-
-    const backfilledAccessRow = await present(t.run(({ db }) => db.get(setup.accessSessionId)));
-    expect(Option.isSome(Option.fromUndefinedOr(backfilledAccessRow.sealedOrgMaster))).toBe(true);
-    expect(Option.fromUndefinedOr(backfilledAccessRow.orgMasterKeyVersion)).toEqual(Option.some(1));
-
-    const accessUpserts = pushes.slice(countAfterFirstRenew);
-    expect(accessUpserts).toHaveLength(2);
-    expect(accessUpserts.map((push) => push.parsed)).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          organization: "legacy-org-a",
-          event: {
-            kind: "upsert",
-            session: expect.objectContaining({
-              sessionId: setup.accessSessionId,
-              accountId: setup.accountId,
-              orgTokenHash: await sha256Hex(await deriveOrgSessionToken(legacyAccessTokenSession, "legacy-org-a")),
-            }),
-          },
-        }),
-        expect.objectContaining({
-          organization: "legacy-org-b",
-          event: {
-            kind: "upsert",
-            session: expect.objectContaining({
-              sessionId: setup.accessSessionId,
-              accountId: setup.accountId,
-              orgTokenHash: await sha256Hex(await deriveOrgSessionToken(legacyAccessTokenSession, "legacy-org-b")),
-            }),
-          },
-        }),
-      ]),
-    );
   });
 
   test("organizationHandoff:claimSessionSyncSetup defers initial snapshot until markDeployed flips awaitingFirstDeploy to false, and organizations:remove cleans sync tables", async () => {

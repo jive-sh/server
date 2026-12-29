@@ -581,7 +581,8 @@ the insertion transaction. `organizationMemberships:set`, internal, is a deploym
   (not managed), `jive`, or the paying account's username and whether it is theirs. `billing:accessToken({ sessionToken })` gives any signed-in account a
   ten-minute token for the billing organization's server, with that server's address, refused while billing details
   aren't required (`model/billingAccessToken.ts`: audience `jive-billing:jive-sh`, type `jive-billing-access+jwt`,
-  signed with the access token key, naming only the account). `POST /billing-status` takes `{"token": "…"}` from the
+  signed with the access token key, naming only the account). The public key is available at `GET /.well-known/jwks.json`.
+  `POST /billing-status` takes `{"token": "…"}` from the
   billing organization's server and records the status it names once the token checks against the key that server
   publishes at `/.well-known/organization-worker-jwks.json` on its site, for audience `jive-billing-status`, type
   `jive-billing-status+jwt` and a lifetime of at most five minutes (`model/billingStatusToken.ts`): 204 when recorded
@@ -601,63 +602,16 @@ with `sessions:signOut`. The mint refuses this server's own deployment.
 
 Until 0.22.3 any account could act for any organization; 0.22.3 to 0.23 named the one account in code.
 
-## Worker grants for skill refinement
-
-The installed Skill-sync daemon requests a work or feedback-intake grant through the local Jive daemon. Jive
-signs the organization, purpose, timestamp and session hash with the linked computer's machine key.
-`organizations:workerToken` checks that signature and the session's current owner membership before using
-the signing key for the configured managed `jive-sh` deployment.
-
-The token's audience is that organization and it expires at the earlier of ten minutes or the session's expiry.
-The server reads the current sealed signing key from `accountKeys`. With no active key it refuses grants and
-`GET /.well-known/jwks.json` returns an empty key set. Populating the key store is a separate operation.
-
-The 0.35.0 issuer release uses the existing production deploy key. Its manifest runs no after-deploy hook,
-declares no environment writes, and leaves the current custom domains in place. The backend checks that the
-key names the configured production deployment before pushing functions.
-
 ## Reaching an organization's own server
 
-Each organization's Convex server keeps its connectors and workflows, and this server never queries it
-(design: Alex, 2026-12-02). The app calls the organization's server directly, with a token this server signs. That
-the main server signs it and the organization's server trusts it through `customJwt` and this server's JWKS is a
-default Alex didn't pick: it was recommended in the design and is in effect until he chooses otherwise.
+For each organization, call `deriveOrgSessionToken(sessionToken, organization)` from `@jive-sh/server-client`
+and pass the result as `sessionToken` to that organization’s Convex functions. Keep the global Jive session token
+on the client. Each organization receives only a hash of its own credential, the session and account IDs, an
+optional device ID and the expiry. The organization checks the session locally and applies its own team permissions.
 
-`organizations:accessToken({ sessionToken, organization })` answers `{ token, expiresAt }` to a member of that
-organization whose session is live. It refuses an unknown, expired or signed-out session with the usual
-"Sign in again" refusal, and an account with no membership as it refuses one for an organization that doesn't exist.
-The token is an ES256 JWT signed with Jive's app-access key in `accountKeys.accessTokenSigningKeys`.
-The first successful member request creates that key if needed, sealed under the main server's `CONNECTION_KEY`:
-
-| Part | Value |
-| --- | --- |
-| Header | `alg` `ES256`, `typ` `jive-organization-access+jwt`, `kid` Jive's app-access key id |
-| `iss` | `https://api.jive.sh` |
-| `aud` | `jive-organization-access:<organization name>` |
-| `sub` | the Jive account's id |
-| `organization`, `role` | the organization's name, and `owner` or `member` from the membership when it was signed |
-| `iat`, `exp` | `exp` is ten minutes after `iat`, or the session's end if sooner |
-
-The membership and the key are read again after signing, so a removal, a role change or a new key in between refuses.
-A role change reaches the organization's server with the next token, at most ten minutes later; the app fetches one
-whenever the Convex client asks for it.
-
-An organization's server trusts it with this provider in its `convex/auth.config.ts`:
-
-```ts
-{
-  type: "customJwt",
-  issuer: "https://api.jive.sh",
-  jwks: "https://adventurous-viper-740.convex.site/.well-known/jwks.json",
-  algorithm: "ES256",
-  applicationID: "jive-organization-access:<organization name>",
-}
-```
-
-`applicationID` selects the organization and the app-access audience. A worker token uses a separate key and carries
-`aud` `jive-organization:<organization name>` and `typ` `JWT`. The JWKS on this server's `.convex.site` address serves
-Jive's app-access public key once created and the existing worker public key when present. Worker signing does not
-use the app-access key.
+During deployment, `organizationHandoff:claimSessionSyncSetup` supplies the secret for authenticated pushes.
+After the first deployment, Jive sends a snapshot of live sessions. Subsequent pushes update sessions on sign-in,
+renewal, sign-out and membership changes. Renewing an older session adds any missing credentials for sync.
 
 ## Handing a connector's credential to a pipeline
 
@@ -733,7 +687,7 @@ The pipeline needs no change.
 `convex/schema.ts`: `accounts`, `passkeys`, `webAuthnChallenges`, `sessions`, `pipelineSessions`,
 `signInRequests`, `linkedDevices`, `deviceEvents`, `approvalDevices`, `organizations`, `connectionRequests`, `codeRepositories`, `resourceImplementations`. Other
 components hold the rest:
-- `accountKeys` holds legacy npm connections, access token signing keys, worker signing keys, and each self-hosted Convex server's admin key.
+- `accountKeys` holds legacy npm connections, the billing access token signing key, and each self-hosted Convex server's admin key.
 - The npm connector holds each provisioned package and its claims.
 
 A deploy is pushed over the connections organizations already have, so each connector's new version has to read what the
@@ -813,11 +767,8 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   removing a passkey end every session they should and no other, revoked sessions hide no live one, the device list
   shows every signed-in device, an organization keeps its only owner, and what can't be done whole is refused.
 - `test/organizations.test.ts`: an account with no memberships reads no organizations; a dead session is refused.
-- `test/organization-access-token.test.ts`: organization access tokens on the local backend, verified by a second local
-  backend (`test/support/organizationServer/`) with the `customJwt` provider above: a member's and an owner's token and
-  the identity the organization's server reads from it, the role as it is when signed, refusal of a removed member, a
-  non-member, and an unknown, signed-out or expired session. It also covers session-limited lifetime, first issuance
-  racing safely with zero worker keys, and expiry verification through the shared JWKS. `test/worker-grants.test.ts` and `test/worker-signing-key.test.ts` keep worker tokens as they were.
+- `test/session-sync.test.ts` covers organization-specific credentials, session updates, revocations, snapshots and
+  renewal of sessions created before synchronization was enabled.
 - `test/membership-isolation.test.ts`: exported queries/actions in Convex's in-memory test runtime deny unauthenticated and nonmember reads, isolate A
   from B including nested repositories and npm access, preserve owner membership,
   enforce revocation across repeated migrations, and withhold usage after revocation during its external read.
@@ -890,8 +841,6 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
 
 ## Not built yet
 
-- Creating an organization's signing key: nothing writes `accountKeys.workerSigningKeys` yet, so until a key exists
-  `organizations:accessToken` and `organizations:workerToken` refuse for that organization and its JWKS is empty.
 - The other resources' calls, and a
   GitHub connection (design doc §3, §7).
 - The third way to a session: one Jive mints for a compute provider running an agent workflow, which waits on the

@@ -33,23 +33,6 @@ export const isUnnamedComputer = (device: Device): boolean => device.kind === "c
 
 export const isSessionAdmin = (device: Device): boolean => Option.contains(Option.fromUndefinedOr(device.sessionAdmin), true);
 
-/** The computer a session is on, by the machine key it proved; none for another kind of device, another account's, and one signed out since. */
-export async function linkedComputerOf(
-  db: DatabaseReader,
-  session: Doc<"sessions">,
-): Promise<Option.Option<{ readonly id: Id<"linkedDevices">; readonly name: string; readonly publicKey: string }>> {
-  const maybeComputer = Option.filter(
-    await documentOf(db, Option.fromUndefinedOr(session.deviceId)),
-    (device) => device.kind === "computer" && device.accountId === session.accountId && !signedOutSince(device, session.createdAt),
-  );
-  return Option.flatMap(maybeComputer, (computer) =>
-    Option.map(
-      Option.filter(Option.fromUndefinedOr(computer.publicKey), (publicKey) => publicKey !== ""),
-      (publicKey) => ({ id: computer._id, name: Option.getOrElse(shownNameOf(computer), () => "Computer"), publicKey }),
-    ),
-  );
-}
-
 /** The name the person gave it, or the one it reported; none when neither is known. */
 export const shownNameOf = (device: Device): Option.Option<string> =>
   Option.orElse(Option.fromUndefinedOr(device.nickname), () => Option.fromUndefinedOr(device.osName));

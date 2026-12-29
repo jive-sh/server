@@ -961,12 +961,6 @@ export declare const api: {
     >;
   };
   organizations: {
-    accessToken: FunctionReference<
-      "action",
-      "public",
-      { deviceBound?: true; organization: string; sessionToken: string },
-      { expiresAt: number; token: string; workerDeployment?: string }
-    >;
     billing: FunctionReference<
       "action",
       "public",
@@ -1200,18 +1194,6 @@ export declare const api: {
             }
           | { reason: string; status: "unavailable" };
       }>
-    >;
-    workerToken: FunctionReference<
-      "action",
-      "public",
-      {
-        organization: "jive-sh";
-        purpose: "work" | "intake";
-        sessionToken: string;
-        signature: string;
-        signedAt: number;
-      },
-      { deployment: string; expiresAt: number; token: string }
     >;
     workflowCatalog: FunctionReference<
       "query",
@@ -2439,31 +2421,6 @@ export declare const internal: {
     >;
   };
   organizations: {
-    accessTokenAuthority: FunctionReference<
-      "query",
-      "internal",
-      { deviceBound?: true; organization: string; sessionToken: string },
-      {
-        account: Id<"accounts">;
-        device?: { id: Id<"linkedDevices">; name: string; publicKey: string };
-        needsOrgMasterBackfill: boolean;
-        organizationId: Id<"organizations">;
-        role: "owner" | "member";
-        sessionExpiresAt: number;
-        sessionId: Id<"sessions">;
-        workerDeployment?: string;
-      }
-    >;
-    backfillSessionOrgMaster: FunctionReference<
-      "mutation",
-      "internal",
-      {
-        orgMasterKeyVersion: number;
-        sealedOrgMaster: string;
-        sessionId: Id<"sessions">;
-      },
-      boolean
-    >;
     bindConvexServer: FunctionReference<
       "mutation",
       "internal",
@@ -2672,39 +2629,6 @@ export declare const internal: {
       "internal",
       { organizationName: string },
       boolean
-    >;
-    workerAuthority: FunctionReference<
-      "query",
-      "internal",
-      {
-        organization: "jive-sh";
-        purpose: "work" | "intake";
-        sessionToken: string;
-        signature: string;
-        signedAt: number;
-      },
-      null | {
-        account: Id<"accounts">;
-        deployment: string;
-        device: Id<"linkedDevices">;
-        deviceName: string;
-        organizationId: Id<"organizations">;
-        sessionExpiresAt: number;
-      }
-    >;
-    workerPublicKeys: FunctionReference<
-      "query",
-      "internal",
-      {},
-      Array<{
-        alg: "ES256";
-        crv: "P-256";
-        kid: string;
-        kty: "EC";
-        use: "sig";
-        x: string;
-        y: string;
-      }>
     >;
   };
   organizationSnapshots: {

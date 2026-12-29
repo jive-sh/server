@@ -61,6 +61,7 @@ const StarterManifest = Schema.fromJsonString(
   Schema.Struct({
     name: Schema.String,
     dependencies: Schema.Record(Schema.String, Schema.String),
+    scripts: Schema.Record(Schema.String, Schema.String),
     jive: Schema.Struct({
       organization: Schema.Struct({ name: Schema.String }),
     }),
@@ -463,14 +464,15 @@ describe("pending git-host connector setup, repo listing, starter commit & OIDC 
     });
     expect(state.updatedBranchRef).toEqual(Option.some("cccccccccccccccccccccccccccccccccccccccc"));
 
-    // Verify committed starter files match jive-abstract-organization@0.81.1 with handoff, teams, and session-sync exports.
+    // Verify committed starter files match jive-abstract-organization@0.83.0 with handoff, teams, and session-sync exports.
     const fileMap = new Map(state.committedFiles.map((file) => [file.path, file.content]));
     const fileText = (path: string) => Option.getOrThrow(Option.fromUndefinedOr(fileMap.get(path)));
     const manifestJson = Schema.decodeUnknownSync(StarterManifest)(fileText("package.json"));
     expect(manifestJson.name).toBe("alice-org");
     expect(manifestJson.jive.organization.name).toBe("alice-org");
-    expect(Option.fromUndefinedOr(manifestJson.dependencies["jive-abstract-organization"])).toEqual(Option.some("0.81.1"));
-    expect(Option.fromUndefinedOr(manifestJson.dependencies["@jive-sh/workflow-platform"])).toEqual(Option.some("^5.10.0"));
+    expect(Option.fromUndefinedOr(manifestJson.scripts["jive:cicd:build:plan"])).toEqual(Option.some("jive-organization cicd build-plan"));
+    expect(Option.fromUndefinedOr(manifestJson.dependencies["jive-abstract-organization"])).toEqual(Option.some("0.83.0"));
+    expect(Option.fromUndefinedOr(manifestJson.dependencies["@jive-sh/workflow-platform"])).toEqual(Option.some("^6.0.0"));
     expect(Option.fromUndefinedOr(manifestJson.dependencies["jive-connector-github"])).toEqual(Option.some("0.13.0"));
     expect(fileText("src/convex/installed.ts")).toContain("githubIdentity");
     expect(fileText("src/convex/installed.ts")).toContain("modelGroups: false, movesFrom: []");
@@ -481,6 +483,9 @@ describe("pending git-host connector setup, repo listing, starter commit & OIDC 
     expect(fileText("src/convex/connectors.ts")).toContain("importPendingHandoff");
     expect(fileText("src/convex/organizationDefinition.ts")).toContain("createOrganization");
     expect(fileText("src/convex/teams.ts")).toContain("teamFunctions");
+    expect(fileText("src/convex/teams.ts")).toContain("bootstrapAdmin");
+    expect(fileText("src/convex/teams.ts")).toContain("_accountTeams");
+    expect(fileText("src/convex/auth.config.ts")).toContain("export default { providers: [] } satisfies AuthConfig;");
     expect(fileText("src/convex/schema.ts")).toContain("teamTables");
     expect(fileText("src/convex/schema.ts")).toContain("sessionSyncTables");
     expect(fileText("src/convex/http.ts")).toContain("installSessionSyncHttp(http, { organization })");
@@ -488,6 +493,8 @@ describe("pending git-host connector setup, repo listing, starter commit & OIDC 
     expect(fileText("src/convex/sessionSync.ts")).toContain("_applyEvent");
     expect(fileText("src/convex/sessionSync.ts")).toContain("_pruneStaleSnapshotSessions");
     expect(fileText("src/convex/sessionSync.ts")).toContain("_resolveSession");
+    expect(fileText("src/convex/sessionSync.ts")).toContain("_resolveWorkerSession");
+    expect(fileText("src/convex/sessionSync.ts")).toContain("pruneExpired");
     expect(fileText(".github/workflows/pipeline.yml")).toContain("reusable-pipeline.yml@main");
 
     // Backwards-compatible organizations:requiredResources shim authenticates members and returns [].

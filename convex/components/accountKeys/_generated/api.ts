@@ -107,14 +107,6 @@ export const api: {
       null | { token: string }
     >;
   };
-  workerSigningKeys: {
-    active: FunctionReference<
-      "query",
-      "public",
-      { organizationId: string },
-      any
-    >;
-  };
 } = anyApi as any;
 
 /**

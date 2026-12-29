@@ -118,13 +118,4 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
     };
-    workerSigningKeys: {
-      active: FunctionReference<
-        "query",
-        "internal",
-        { organizationId: string },
-        any,
-        Name
-      >;
-    };
   };

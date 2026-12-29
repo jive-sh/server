@@ -7,7 +7,7 @@ import accountKeysSchema from "../convex/components/accountKeys/schema";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
 import { Array as Arr, Option } from "effect";
-import { maybe } from "./support/calls";
+import { maybe, present } from "./support/calls";
 
 /** When a signed-in account gets a token for the billing organization's server, and which reports of that server count. */
 
@@ -83,6 +83,16 @@ test("a billing token signed with a key that was replaced meanwhile is refused",
     await requireBilling(true);
     expect(await refusal(token()), keyAfterSigning).toBe(UNAVAILABLE);
   }
+});
+
+test("the server publishes only the billing verification key after the first billing token is issued", async () => {
+  const { t, requireBilling, token } = await setUp("same");
+  const jwks = async () => (await t.fetch("/.well-known/jwks.json")).json();
+  expect(await jwks()).toEqual({ keys: [] });
+  await requireBilling(true);
+  await token();
+  const key = await present(t.query(components.accountKeys.accessTokenSigningKey.active, {}));
+  expect(await jwks()).toEqual({ keys: [key.publicKey] });
 });
 
 test("the billing status route refuses a token that doesn't check, and a body without one", async () => {

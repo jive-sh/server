@@ -260,6 +260,20 @@ test("a billing access token names only the account, for the billing audience, a
     exp: Math.floor((now + 120_000) / 1000),
   });
   expect(expiresAt).toBe(Math.floor((now + 120_000) / 1000) * 1000);
+  for (const invalid of [
+    { ...signingKey, keyVersion: signingKey.keyVersion + 1 },
+    { ...signingKey, keyId: "another-key" },
+  ]) {
+    const signed = signBillingAccessToken({
+      signingKey: invalid,
+      sealingKey,
+      organization: "jive-sh",
+      account: "account-1",
+      now,
+      sessionExpiresAt: now + 120_000,
+    });
+    expect(await Effect.runPromise(Effect.result(signed))).toMatchObject({ _tag: "Failure" });
+  }
   expect(
     await Effect.runPromise(
       Effect.result(signBillingAccessToken({ signingKey, sealingKey, organization: "jive-sh", account: "account-1", now, sessionExpiresAt: now })),

@@ -400,7 +400,7 @@ export const accessToken = action({
     );
     if (Result.isFailure(signed)) throw billingUnavailable();
     const { token, signingKey } = signed.success;
-    // Read again after signing, as organizations:accessToken does: a session ended or a key replaced meanwhile refuses.
+    // Refuse if the session ended or the key changed during signing.
     const latest: Infer<typeof accessTokenAuthorityAnswer> = await ctx.runQuery(internal.billing.accessTokenAuthority, { sessionToken });
     const maybeLatestKey = Option.fromNullOr(await ctx.runQuery(components.accountKeys.accessTokenSigningKey.active, {}));
     const isSameKey = Option.exists(maybeLatestKey, ({ keyId, sealed }) => keyId === signingKey.keyId && sealed === signingKey.sealed);
