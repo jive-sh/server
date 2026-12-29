@@ -2,7 +2,7 @@
   "$schema": "./package.schema.json",
   "name": "@jive-sh/server",
   "description": "Jive's central server: the Convex backend that holds accounts, passkeys and sessions, organizations, code repositories, connections and packages; people sign in with jive.sh passkeys, programs through sign-in requests, and pipelines provision packages with their GitHub Actions ID token.",
-  "version": "0.75.0",
+  "version": "0.75.1",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -38,7 +38,7 @@
     "@types/friendly-words": "^1.2.2",
     "@types/validate-npm-package-name": "^4.0.2",
     "convex-test": "^0.0.75",
-    "jive-abstract-backend-convex": "0.9.2"
+    "jive-abstract-backend-convex": "0.15.0"
   },
   "overrides": {
     "effect": "4.1.7",
