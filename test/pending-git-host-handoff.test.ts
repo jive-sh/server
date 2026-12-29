@@ -269,7 +269,7 @@ async function setUp(overrides: SetupOptions = DEFAULT_SETUP) {
         }
         if (url.pathname === "/user") return Response.json({ id: Number(PERSONAL_REPO.ownerImmutableId), login: PERSONAL_REPO.owner });
         if (url.pathname === "/user/repos") {
-          expect(url.searchParams.get("affiliation")).toBe("owner");
+          expect(Option.fromNullOr(url.searchParams.get("affiliation"))).toEqual(Option.some("owner"));
           return Response.json([personalRepoPayload]);
         }
         if (url.pathname === "/user/orgs") return Response.json([{ id: Number(ORG_REPO.ownerImmutableId), login: ORG_REPO.owner }]);
@@ -467,7 +467,7 @@ describe("pending git-host connector setup, repo listing, starter commit & OIDC 
     const manifestJson = Schema.decodeUnknownSync(StarterManifest)(fileText("package.json"));
     expect(manifestJson.name).toBe("alice-org");
     expect(manifestJson.jive.organization.name).toBe("alice-org");
-    expect(manifestJson.dependencies["jive-connector-github"]).toBe("0.7.0");
+    expect(Option.fromUndefinedOr(manifestJson.dependencies["jive-connector-github"])).toEqual(Option.some("0.7.0"));
     expect(fileText("src/convex/installed.ts")).toContain("githubIdentity");
     expect(fileText("src/convex/convex.config.ts")).toContain("jive-connector-github/convex.config.js");
     expect(fileText(".github/workflows/pipeline.yml")).toContain("reusable-pipeline.yml@main");
