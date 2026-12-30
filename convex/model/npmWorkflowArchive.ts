@@ -3,7 +3,9 @@
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { Option, Schema } from "effect";
-import { publishedWorkflows } from "./npmWorkflowDefinition";
+import { publishedCreateInputs, publishedWorkflows } from "./npmWorkflowDefinition";
+import { publishedConnectMethods } from "./npmConnectorInputs";
+import { completionIdentifier, publicInputs, type CompletionMetadata } from "./completionIndex";
 import type { PublishedWorkflowMetadata } from "./workflowCatalog";
 
 const registry = "https://registry.npmjs.org/";
@@ -47,8 +49,9 @@ function archiveSources(compressed: Buffer) {
     const start = offset + 512;
     offset = start + Math.ceil(size / 512) * 512;
     if (offset > archive.length) throw new Error("truncated npm archive");
-    if ((kind === 0 || kind === 48) && path.startsWith("package/src/") && path.endsWith(".ts")) {
-      if (sources.has(path)) throw new Error("duplicate workflow source");
+    const source = path === "package/package.json" || (path.startsWith("package/") && (path.endsWith(".ts") || path.endsWith(".js")));
+    if ((kind === 0 || kind === 48) && source && !path.split("/").includes("..")) {
+      if (sources.has(path) || sources.size >= 8000) throw new Error("invalid package source list");
       sources.set(path, archive.subarray(start, start + size));
     }
   }
@@ -60,26 +63,30 @@ const Manifest = Schema.fromJsonString(
     name: Schema.String,
     version: Schema.String.check(Schema.isPattern(/^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/), Schema.isMaxLength(128)),
     dist: Schema.OptionFromOptionalKey(Schema.Unknown),
+    deprecated: Schema.OptionFromOptionalKey(Schema.String),
+    jive: Schema.OptionFromOptionalKey(Schema.Unknown),
   }),
 );
 const Archive = Schema.Struct({ tarball: Schema.String, integrity: Schema.String });
 
 /** The manifest of the package's latest version, its archive's place and hash still unchecked. */
 async function latestManifest(name: string): Promise<typeof Manifest.Type> {
-  if (!/^jive-agentic-workflow-[a-z0-9][a-z0-9._-]*$/.test(name) || name.length > 214) throw new Error("invalid workflow package name");
+  if (!/^jive-(?:agentic-workflow|abstract|connector)-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 214) {
+    throw new Error("invalid catalog package name");
+  }
   const manifest = Schema.decodeUnknownSync(Manifest)((await readResponse(registry + encodeURIComponent(name) + "/latest", 512_000)).toString("utf8"));
-  if (manifest.name !== name) throw new Error("invalid npm workflow version");
+  if (manifest.name !== name) throw new Error("invalid npm package version");
   return manifest;
 }
 
-async function workflowsOf(name: string, { version, dist }: typeof Manifest.Type) {
+async function sourcesOf(name: string, { version, dist }: typeof Manifest.Type) {
   const archive = Schema.decodeUnknownSync(Archive)(Option.getOrThrow(dist));
   const tarball = registry + name + "/-/" + name + "-" + version + ".tgz";
-  if (archive.tarball !== tarball) throw new Error("invalid npm workflow archive metadata");
+  if (archive.tarball !== tarball) throw new Error("invalid npm package archive metadata");
   const compressed = await readResponse(tarball);
   const integrity = "sha512-" + createHash("sha512").update(compressed).digest("base64");
-  if (archive.integrity !== integrity) throw new Error("npm workflow archive integrity mismatch");
-  return publishedWorkflows(archiveSources(compressed));
+  if (archive.integrity !== integrity) throw new Error("npm package archive integrity mismatch");
+  return archiveSources(compressed);
 }
 
 /** The answer clients read when npm or a package's archive can't be: its version, or null when that is unknown too. */
@@ -92,10 +99,43 @@ export async function readNpmWorkflowMetadata(name: string, maybeKnown: Option.O
     const manifest = await latestManifest(name);
     const { version } = manifest;
     maybeVersion = Option.some(version);
+    if (Option.isSome(manifest.deprecated)) return encodeUnavailable({ status: "unavailable", version: maybeVersion });
     const maybeCurrent = Option.filter(maybeKnown, (known) => known.status === "ready" && known.version === version);
     if (Option.isSome(maybeCurrent)) return maybeCurrent.value;
-    return { status: "ready", version, workflows: await workflowsOf(name, manifest) };
+    return { status: "ready", version, workflows: publishedWorkflows(await sourcesOf(name, manifest)) };
   } catch {
     return encodeUnavailable({ status: "unavailable", version: maybeVersion });
+  }
+}
+
+const readTemplate = Schema.decodeUnknownOption(
+  Schema.Struct({ abstract: Schema.Struct({ replacements: Schema.Record(Schema.String, Schema.String) }) }),
+);
+
+/** Check npm once per version. A failed fetch leaves the previous entry in place for the following pass to retry. */
+export async function readNpmCompletion(
+  name: string,
+  kind: "abstraction" | "connector",
+  maybeVersion: Option.Option<string>,
+): Promise<Option.Option<CompletionMetadata>> {
+  try {
+    const manifest = await latestManifest(name);
+    const { version } = manifest;
+    const omitted = { kind: "unavailable", version } as const;
+    if (Option.isSome(manifest.deprecated)) return Option.some(omitted);
+    if (Option.contains(maybeVersion, version)) return Option.none();
+    if (kind === "abstraction") {
+      const maybeTemplate = Option.flatMap(manifest.jive, readTemplate);
+      if (Option.isNone(maybeTemplate)) return Option.some(omitted);
+      const inputs = publishedCreateInputs(await sourcesOf(name, manifest), maybeTemplate.value.abstract.replacements);
+      return Option.some({ kind, version, inputs: publicInputs(inputs) });
+    }
+    const methods = publishedConnectMethods(await sourcesOf(name, manifest))
+      .filter(({ id }) => completionIdentifier(id))
+      .slice(0, 128)
+      .map(({ id, inputs }) => ({ id, inputs: publicInputs(inputs) }));
+    return Option.some({ kind, version, methods });
+  } catch {
+    return Option.none();
   }
 }

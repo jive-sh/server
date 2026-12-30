@@ -3154,6 +3154,13 @@ export declare const internal: {
     >;
   };
   workflowCatalogIndex: {
+    completionIndex: FunctionReference<"query", "internal", {}, string>;
+    completionPage: FunctionReference<
+      "query",
+      "internal",
+      { after: string; kind: "abstraction" | "connector" },
+      Array<{ name: string; version?: string }>
+    >;
     page: FunctionReference<
       "query",
       "internal",
@@ -3164,6 +3171,7 @@ export declare const internal: {
               status: "ready";
               version: string;
               workflows: Array<{
+                inputs?: Array<import("../model/completionIndex").CompletionField>;
                 name: string;
                 resources: Array<{
                   name: string;
@@ -3185,6 +3193,7 @@ export declare const internal: {
               status: "ready";
               version: string;
               workflows: Array<{
+                inputs?: Array<import("../model/completionIndex").CompletionField>;
                 name: string;
                 resources: Array<{
                   name: string;
@@ -3199,9 +3208,21 @@ export declare const internal: {
       },
       null
     >;
+    publishCompletion: FunctionReference<
+      "mutation",
+      "internal",
+      { metadata: import("../model/completionIndex").CompletionMetadata; name: string; sampledAt: number },
+      null
+    >;
   };
   workflowCatalogSync: {
     refresh: FunctionReference<"action", "internal", { after?: string }, null>;
+    refreshCompletions: FunctionReference<
+      "action",
+      "internal",
+      { after?: string; kind?: "abstraction" | "connector" },
+      null
+    >;
   };
 };
 

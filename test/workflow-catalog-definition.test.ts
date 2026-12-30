@@ -3,7 +3,7 @@ import { Option } from "effect";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { publishedWorkflows } from "../convex/model/npmWorkflowDefinition";
-import { readNpmWorkflowMetadata } from "../convex/model/npmWorkflowArchive";
+import { readNpmCompletion, readNpmWorkflowMetadata } from "../convex/model/npmWorkflowArchive";
 import { answerRequests } from "./support/calls";
 
 const packageName = "jive-agentic-workflow-fixture";
@@ -74,4 +74,91 @@ test("verifies registry tarball and never follows a tarball outside the exact pa
   manifestUrl = tarball;
   integrity = "sha512-wrong";
   expect(await readNpmWorkflowMetadata(packageName, Option.none())).toEqual({ status: "unavailable", version: "1.0.0" });
+});
+
+test("current generated defaults, imported resources and task fields can be read without running the package", () => {
+  const files = fixture('import { task } from "./task"; import { resources } from "./models"; export const fixture = { task, resources };');
+  files.set(
+    generated + "fixture.ts",
+    Buffer.from('import { fixture as settings } from "../fixture"; export const fixture = Workflow.make({ ...Workflow.WORKFLOW_DEFAULTS, name: "fixture", ...settings });'),
+  );
+  files.set("package/src/models.ts", Buffer.from('export const resources = { code: { provider: "git-host", type: "repository" } };'));
+  files.set(
+    "package/src/task.ts",
+    Buffer.from(`
+      const flags = { enabled: Schema.Boolean };
+      const Priority = Schema.Literals(["urgent", "routine"]);
+      const Count = Schema.Int.check(Schema.isGreaterThan(0));
+      export const task = TaskSchema.makeWithFiles({
+        fields: Schema.Struct({
+          ...flags,
+          owner: Schema.OptionFromOptionalKey(Schema.String),
+          count: Count.pipe(Schema.withDecodingDefaultKey(Effect.succeed(1))),
+          priority: Priority,
+          detail: Schema.Array(Schema.String),
+        }),
+        files: []
+      });
+      throw new Error("never run");
+    `),
+  );
+  expect(publishedWorkflows(files)).toEqual([
+    {
+      name: "fixture",
+      resources: [{ name: "code", provider: "git-host", type: "repository" }],
+      inputs: [
+        { name: "enabled", input: { _tag: "Boolean" } },
+        { name: "owner", input: { _tag: "FreeText" } },
+        { name: "count", input: { _tag: "Number" } },
+        { name: "priority", input: { _tag: "Choice", options: ["urgent", "routine"] } },
+        { name: "detail", input: { _tag: "Json" } },
+      ],
+    },
+  ]);
+});
+
+test("create metadata uses literal hosting keys, deduplicates replacements and leaves computed options unevaluated", async () => {
+  const name = "jive-abstract-example";
+  const payload = archive(
+    new Map([
+      [
+        "package/src/create/abstract-create.ts",
+        Buffer.from(`
+          const HOSTING = new Map([["managed", "managed"], ["self-hosted", "selfHosted"]]);
+          export const abstractCreate = { inputs: {
+            hosting: CreateInput.Choice({ *options() { return [...HOSTING.keys()]; } }),
+            remote: CreateInput.Choice({ *options() { return yield* fetchRemote(); } })
+          } } satisfies AbstractCreate;
+          throw new Error("never run");
+        `),
+      ],
+    ]),
+  );
+  const version = "1.2.3";
+  const integrity = "sha512-" + createHash("sha512").update(payload).digest("base64");
+  const archiveUrl = registry + name + "/-/" + name + "-" + version + ".tgz";
+  const urls: string[] = [];
+  useFetch(async ({ url }) => {
+    urls.push(url);
+    if (url === archiveUrl) return new Response(payload);
+    return Response.json({
+      name,
+      version,
+      dist: { tarball: archiveUrl, integrity },
+      jive: { abstract: { replacements: { a: "organization", b: "organization", c: "unsafe\nkey" } } },
+    });
+  });
+  expect(await readNpmCompletion(name, "abstraction", Option.none())).toEqual(
+    Option.some({
+      kind: "abstraction",
+      version,
+      inputs: [
+        { name: "organization", input: { _tag: "FreeText" } },
+        { name: "hosting", input: { _tag: "Choice", options: ["managed", "self-hosted"] } },
+        { name: "remote", input: { _tag: "FreeText" } },
+      ],
+    }),
+  );
+  expect(await readNpmCompletion(name, "abstraction", Option.some(version))).toEqual(Option.none());
+  expect(urls).toEqual([registry + name + "/latest", archiveUrl, registry + name + "/latest"]);
 });

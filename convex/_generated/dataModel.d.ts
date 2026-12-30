@@ -1015,6 +1015,10 @@ export type DataModel = {
   };
   publicPackageNames: {
     document: {
+      completionMetadata?: {
+        sampledAt: number;
+        value: import("../model/completionIndex").CompletionMetadata;
+      };
       firstSeenAt: number;
       kind: "abstraction" | "connector" | "resource-provider" | "workflow";
       name: string;
@@ -1025,6 +1029,7 @@ export type DataModel = {
               status: "ready";
               version: string;
               workflows: Array<{
+                inputs?: Array<import("../model/completionIndex").CompletionField>;
                 name: string;
                 resources: Array<{
                   name: string;
@@ -1041,6 +1046,13 @@ export type DataModel = {
     fieldPaths:
       | "_creationTime"
       | "_id"
+      | "completionMetadata"
+      | "completionMetadata.sampledAt"
+      | "completionMetadata.value"
+      | "completionMetadata.value.inputs"
+      | "completionMetadata.value.kind"
+      | "completionMetadata.value.methods"
+      | "completionMetadata.value.version"
       | "firstSeenAt"
       | "kind"
       | "name"

@@ -7,6 +7,7 @@ import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { convexServer } from "./model/convexServers";
 import { packageKind } from "./packageIndex";
+import { completionMetadata } from "./model/completionIndex";
 import { publishedWorkflowMetadata } from "./model/workflowCatalog";
 import { platformRole } from "./model/platformRole";
 import { accountBilling } from "./model/billing";
@@ -84,6 +85,7 @@ export default defineSchema({
     name: v.string(),
     kind: packageKind,
     firstSeenAt: v.number(),
+    completionMetadata: v.optional(v.object({ sampledAt: v.number(), value: completionMetadata })),
     workflowMetadata: v.optional(v.object({ sampledAt: v.number(), value: publishedWorkflowMetadata })),
   })
     .index("by_name", ["name"])

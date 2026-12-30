@@ -1,7 +1,9 @@
 import { v, type Infer } from "convex/values";
 
+import { completionField } from "./completionIndex";
+
 const resourceDeclaration = v.object({ name: v.string(), provider: v.string(), type: v.string() });
-const publishedWorkflow = v.object({ name: v.string(), resources: v.array(resourceDeclaration) });
+const publishedWorkflow = v.object({ name: v.string(), resources: v.array(resourceDeclaration), inputs: v.optional(v.array(completionField)) });
 
 export const publishedWorkflowMetadata = v.union(
   v.object({ status: v.literal("ready"), version: v.string(), workflows: v.array(publishedWorkflow) }),
