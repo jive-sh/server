@@ -1017,7 +1017,37 @@ export type DataModel = {
     document: {
       completionMetadata?: {
         sampledAt: number;
-        value: import("../model/completionIndex").CompletionMetadata;
+        value:
+          | {
+              inputs: Array<{
+                input:
+                  | { _tag: "FreeText" }
+                  | { _tag: "Choice"; options: Array<string> }
+                  | { _tag: "Number" }
+                  | { _tag: "Boolean" }
+                  | { _tag: "Json" };
+                name: string;
+              }>;
+              kind: "abstraction";
+              version: string;
+            }
+          | {
+              kind: "connector";
+              methods: Array<{
+                id: string;
+                inputs: Array<{
+                  input:
+                    | { _tag: "FreeText" }
+                    | { _tag: "Choice"; options: Array<string> }
+                    | { _tag: "Number" }
+                    | { _tag: "Boolean" }
+                    | { _tag: "Json" };
+                  name: string;
+                }>;
+              }>;
+              version: string;
+            }
+          | { kind: "unavailable"; version: string };
       };
       firstSeenAt: number;
       kind: "abstraction" | "connector" | "resource-provider" | "workflow";
@@ -1029,7 +1059,15 @@ export type DataModel = {
               status: "ready";
               version: string;
               workflows: Array<{
-                inputs?: Array<import("../model/completionIndex").CompletionField>;
+                inputs?: Array<{
+                  input:
+                    | { _tag: "FreeText" }
+                    | { _tag: "Choice"; options: Array<string> }
+                    | { _tag: "Number" }
+                    | { _tag: "Boolean" }
+                    | { _tag: "Json" };
+                  name: string;
+                }>;
                 name: string;
                 resources: Array<{
                   name: string;

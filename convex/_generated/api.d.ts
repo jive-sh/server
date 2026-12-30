@@ -3171,7 +3171,15 @@ export declare const internal: {
               status: "ready";
               version: string;
               workflows: Array<{
-                inputs?: Array<import("../model/completionIndex").CompletionField>;
+                inputs?: Array<{
+                  input:
+                    | { _tag: "FreeText" }
+                    | { _tag: "Choice"; options: Array<string> }
+                    | { _tag: "Number" }
+                    | { _tag: "Boolean" }
+                    | { _tag: "Json" };
+                  name: string;
+                }>;
                 name: string;
                 resources: Array<{
                   name: string;
@@ -3193,7 +3201,15 @@ export declare const internal: {
               status: "ready";
               version: string;
               workflows: Array<{
-                inputs?: Array<import("../model/completionIndex").CompletionField>;
+                inputs?: Array<{
+                  input:
+                    | { _tag: "FreeText" }
+                    | { _tag: "Choice"; options: Array<string> }
+                    | { _tag: "Number" }
+                    | { _tag: "Boolean" }
+                    | { _tag: "Json" };
+                  name: string;
+                }>;
                 name: string;
                 resources: Array<{
                   name: string;
@@ -3211,7 +3227,41 @@ export declare const internal: {
     publishCompletion: FunctionReference<
       "mutation",
       "internal",
-      { metadata: import("../model/completionIndex").CompletionMetadata; name: string; sampledAt: number },
+      {
+        metadata:
+          | {
+              inputs: Array<{
+                input:
+                  | { _tag: "FreeText" }
+                  | { _tag: "Choice"; options: Array<string> }
+                  | { _tag: "Number" }
+                  | { _tag: "Boolean" }
+                  | { _tag: "Json" };
+                name: string;
+              }>;
+              kind: "abstraction";
+              version: string;
+            }
+          | {
+              kind: "connector";
+              methods: Array<{
+                id: string;
+                inputs: Array<{
+                  input:
+                    | { _tag: "FreeText" }
+                    | { _tag: "Choice"; options: Array<string> }
+                    | { _tag: "Number" }
+                    | { _tag: "Boolean" }
+                    | { _tag: "Json" };
+                  name: string;
+                }>;
+              }>;
+              version: string;
+            }
+          | { kind: "unavailable"; version: string };
+        name: string;
+        sampledAt: number;
+      },
       null
     >;
   };

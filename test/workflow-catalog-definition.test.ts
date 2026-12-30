@@ -19,7 +19,7 @@ const fixture = (settings: string) =>
       "package/src/fixture.ts": settings,
     }).map(([name, source]) => [name, Buffer.from(source)]),
   );
-const expected = [{ name: "fixture", resources: [{ name: "code", provider: "git-host", type: "repository" }] }];
+const expected = [{ name: "fixture", inputs: [], resources: [{ name: "code", provider: "git-host", type: "repository" }] }];
 const declared =
   'const provider = "git-host"; const resources = { code: { provider, type: "repository" } }; export const fixture = { task, resources } as const;';
 
@@ -44,7 +44,7 @@ afterEach(() => {
 
 test("reads generated definitions and their settings without evaluating package code", () => {
   expect(publishedWorkflows(fixture(declared + ' throw new Error("never run");'))).toEqual(expected);
-  expect(publishedWorkflows(fixture("export const fixture = { task, endStates: [] } as const;"))).toEqual([{ name: "fixture", resources: [] }]);
+  expect(publishedWorkflows(fixture("export const fixture = { task, endStates: [] } as const;"))).toEqual([{ name: "fixture", inputs: [], resources: [] }]);
   expect(() => publishedWorkflows(fixture("export const fixture = { task, resources: makeResources() };"))).toThrow(
     "unsupported published workflow definition",
   );

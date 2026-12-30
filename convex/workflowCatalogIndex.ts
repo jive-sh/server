@@ -47,17 +47,18 @@ export const completionIndex = internalQuery({
   handler: async ({ db }) => {
     const rows = await db.query("publicPackageNames").withIndex("by_name").take(2048);
     const packages = [];
-    for (const { name, kind, completionMetadata, workflowMetadata } of rows) {
+    for (const row of rows) {
+      const { name, kind } = row;
       if (kind === "workflow") {
-        const maybeMetadata = Option.map(Option.fromUndefinedOr(workflowMetadata), (entry) => entry.value);
+        const maybeMetadata = Option.map(Option.fromUndefinedOr(row.workflowMetadata), (entry) => entry.value);
         if (Option.isNone(maybeMetadata) || maybeMetadata.value.status !== "ready") continue;
         const metadata = maybeMetadata.value;
         const workflows = metadata.workflows
           .filter(({ name }) => completionIdentifier(name))
-          .map(({ name, inputs }) => ({ name, inputs: Option.getOrElse(Option.fromUndefinedOr(inputs), () => []) }));
+          .map((workflow) => ({ name: workflow.name, inputs: Option.getOrElse(Option.fromUndefinedOr(workflow.inputs), () => []) }));
         packages.push({ name, kind, version: metadata.version, workflows });
       } else {
-        const maybeCompletion = Option.map(Option.fromUndefinedOr(completionMetadata), (entry) => entry.value);
+        const maybeCompletion = Option.map(Option.fromUndefinedOr(row.completionMetadata), (entry) => entry.value);
         if (Option.isSome(maybeCompletion) && maybeCompletion.value.kind === kind) packages.push({ name, ...maybeCompletion.value });
       }
     }
@@ -73,9 +74,9 @@ export const completionPage = internalQuery({
       .query("publicPackageNames")
       .withIndex("by_kind_and_name", (q) => q.eq("kind", kind).gt("name", after))
       .take(5);
-    return entries.map(({ name, completionMetadata }) => ({
-      name,
-      ...optionalField("version", Option.map(Option.fromUndefinedOr(completionMetadata), (entry) => entry.value.version)),
+    return entries.map((row) => ({
+      name: row.name,
+      ...optionalField("version", Option.map(Option.fromUndefinedOr(row.completionMetadata), (entry) => entry.value.version)),
     }));
   },
 });

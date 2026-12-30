@@ -7,8 +7,8 @@
   "type": "module",
   "scripts": {
     "jive:cicd:build:plan": "jive-backend-convex cicd build-plan",
-    "jive:cicd:build": "jive-backend-convex cicd build; result=$?; git diff --no-color -- convex/_generated; exit $result",
-    "jive:cicd:audit": "jive-backend-convex cicd audit && git diff --exit-code convex/_generated; result=$?; git diff --no-color -- convex/_generated; exit $result",
+    "jive:cicd:build": "bash ci-build.sh",
+    "jive:cicd:audit": "bash ci-diagnostics.sh",
     "jive:cicd:deploy:plan": "jive-backend-convex cicd deploy-plan",
     "jive:cicd:upload-artifacts": "jive-backend-convex cicd upload-artifacts",
     "jive:cicd:deploy": "jive-backend-convex cicd deploy",
@@ -50,18 +50,24 @@
       "team": 551884,
       "project": "jive-server",
       "clientPackageName": "@jive-sh/server-client",
-      "clientExports": { "file": "client-exports.ts" },
+      "clientExports": {
+        "file": "client-exports.ts"
+      },
       "region": "aws-us-east-1",
       "credential": "CONVEX_DEPLOY_KEY",
       "environments": {
         "latest": {
           "environmentVariables": {
-            "WORKER_REPORT_URL": { "value": "https://adventurous-viper-740.convex.site/connectors/compute/digitalocean/worker-report" }
+            "WORKER_REPORT_URL": {
+              "value": "https://adventurous-viper-740.convex.site/connectors/compute/digitalocean/worker-report"
+            }
           },
           "customDomains": []
         }
       },
-      "afterDeploy": { "function": "afterDeploy:run" },
+      "afterDeploy": {
+        "function": "afterDeploy:run"
+      },
       "provisionWithJive": null
     }
   }

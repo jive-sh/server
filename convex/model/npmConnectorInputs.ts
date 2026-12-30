@@ -35,8 +35,8 @@ export function publishedConnectMethods(files: ReadonlyMap<string, Uint8Array>):
   let budget = 4096;
   const sourceOf = (file: string) => {
     if (!file.startsWith("package/src/") || !files.has(file)) return Option.none<ts.SourceFile>();
-    const cached = Option.fromUndefinedOr(sources.get(file));
-    if (Option.isSome(cached)) return cached;
+    const maybeCached = Option.fromUndefinedOr(sources.get(file));
+    if (Option.isSome(maybeCached)) return maybeCached;
     const bytes = Option.getOrThrow(Option.fromUndefinedOr(files.get(file)));
     if (sources.size >= 12 || bytes.length > 128_000) return Option.none<ts.SourceFile>();
     const source = ts.createSourceFile(file, new TextDecoder().decode(bytes), ts.ScriptTarget.Latest);
@@ -71,34 +71,36 @@ export function publishedConnectMethods(files: ReadonlyMap<string, Uint8Array>):
     for (const statement of source.statements) {
       if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const) {
         for (const item of statement.declarationList.declarations) {
-          if (ts.isIdentifier(item.name) && item.name.text === name && item.initializer) return read(item.initializer, source, depth + 1);
+          const maybeInitializer = Option.fromUndefinedOr(item.initializer);
+          if (ts.isIdentifier(item.name) && item.name.text === name && Option.isSome(maybeInitializer)) return read(maybeInitializer.value, source, depth + 1);
         }
       }
       if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
       const path = statement.moduleSpecifier.text;
-      const bindings = statement.importClause?.namedBindings;
-      if (!path.startsWith(".") || !bindings || !ts.isNamedImports(bindings)) continue;
-      for (const item of bindings.elements) {
+      const maybeBindings = Option.flatMapNullishOr(Option.fromUndefinedOr(statement.importClause), (clause) => clause.namedBindings);
+      if (!path.startsWith(".") || Option.isNone(maybeBindings) || !ts.isNamedImports(maybeBindings.value)) continue;
+      for (const item of maybeBindings.value.elements) {
         if (item.name.text !== name) continue;
-        const imported = sourceOf(posix.join(posix.dirname(source.fileName), path.replace(/\.[jt]s$/, "") + ".ts"));
-        if (Option.isSome(imported)) return constant(imported.value, (item.propertyName ?? item.name).text, depth + 1);
+        const maybeImported = sourceOf(posix.join(posix.dirname(source.fileName), path.replace(/\.[jt]s$/, "") + ".ts"));
+        if (Option.isSome(maybeImported)) return constant(maybeImported.value, Option.getOrElse(Option.fromUndefinedOr(item.propertyName), () => item.name).text, depth + 1);
       }
     }
     return false;
   }
 
-  const identity = sourceOf("package/src/identity.ts");
-  if (Option.isNone(identity)) return [];
-  for (const statement of identity.value.statements) {
+  const maybeIdentity = sourceOf("package/src/identity.ts");
+  if (Option.isNone(maybeIdentity)) return [];
+  for (const statement of maybeIdentity.value.statements) {
     if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) continue;
     for (const item of statement.declarationList.declarations) {
-      if (!item.initializer || !ts.isIdentifier(item.name) || !/identity$/i.test(item.name.text)) continue;
-      const decoded = decodeIdentity(read(item.initializer, identity.value, 0));
-      if (Option.isNone(decoded)) continue;
-      const { signIn, connect } = decoded.value;
-      const options = signIn?._tag === "Options" ? signIn.options : [];
-      const single = signIn?._tag === "Offered" ? signIn.declaration : connect;
-      const methods = single ? [{ id: "default", declaration: single }] : options;
+      const maybeInitializer = Option.fromUndefinedOr(item.initializer);
+      if (Option.isNone(maybeInitializer) || !ts.isIdentifier(item.name) || !/identity$/i.test(item.name.text)) continue;
+      const maybeDecoded = decodeIdentity(read(maybeInitializer.value, maybeIdentity.value, 0));
+      if (Option.isNone(maybeDecoded)) continue;
+      const methods = Option.match(Option.fromUndefinedOr(maybeDecoded.value.signIn), {
+        onNone: () => Option.toArray(Option.map(Option.fromUndefinedOr(maybeDecoded.value.connect), (declaration) => ({ id: "default", declaration }))),
+        onSome: (method) => method._tag === "Options" ? method.options : [{ id: "default", declaration: method.declaration }],
+      });
       return methods.map(({ id, declaration }) => ({
         id,
         inputs: declaration.inputs.map(({ name, input }) => ({ name, input: input._tag === "Choice" ? { _tag: "Choice", options: [...input.options] } : input })),

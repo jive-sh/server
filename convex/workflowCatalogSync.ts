@@ -40,9 +40,10 @@ export const refreshCompletions = internalAction({
     const kind = Option.getOrElse(Option.fromUndefinedOr(args.kind), () => "abstraction" as const);
     const after = Option.getOrElse(Option.fromUndefinedOr(args.after), () => "");
     const page = await ctx.runQuery(internal.workflowCatalogIndex.completionPage, { kind, after });
-    for (const { name, version } of page) {
+    for (const entry of page) {
+      const { name } = entry;
       const sampledAt = Date.now();
-      const maybeMetadata = await readNpmCompletion(name, kind, Option.fromUndefinedOr(version));
+      const maybeMetadata = await readNpmCompletion(name, kind, Option.fromUndefinedOr(entry.version));
       if (Option.isSome(maybeMetadata)) {
         await ctx.runMutation(internal.workflowCatalogIndex.publishCompletion, { name, sampledAt, metadata: maybeMetadata.value });
       }

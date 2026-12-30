@@ -4,7 +4,6 @@ import { posix } from "node:path";
 import { Array as Arr, Option, Schema } from "effect";
 import ts from "typescript";
 import { publicInputs, type CompletionField } from "./completionIndex";
-import { optionalField } from "./optionalField";
 import type { PublishedWorkflowMetadata } from "./workflowCatalog";
 
 type Workflows = Extract<PublishedWorkflowMetadata, { status: "ready" }>["workflows"];
@@ -225,16 +224,17 @@ export function publishedWorkflows(files: ReadonlyMap<string, Uint8Array>): Work
     const source = sourceAt(path);
     const settingsFields = properties(variable(source, settings.name), source, budget);
     const maybeInputs = Option.flatMap(Option.fromUndefinedOr(settingsFields.get("task")), (task) => Option.liftThrowable(taskInputs)(task, source, sourceAt));
-    const inputs = optionalField("inputs", maybeInputs);
+    // An empty list marks a parsed version with no static fields. An absent list still needs migration.
+    const inputs = Option.getOrElse(maybeInputs, () => []);
     const maybeDeclaration = Option.fromUndefinedOr(settingsFields.get("resources"));
-    if (Option.isNone(maybeDeclaration)) return { name, resources: [], ...inputs };
+    if (Option.isNone(maybeDeclaration)) return { name, resources: [], inputs };
     const model = declaration(maybeDeclaration.value, source, sourceAt);
     const resources = properties(model.expression, model.source, budget);
     remainingResources -= resources.size;
     if (remainingResources < 0) return invalid();
     return {
       name,
-      ...inputs,
+      inputs,
       resources: [...resources].map(([name, expression]) => {
         if (name.length === 0 || name.length > 256) return invalid();
         const fields = properties(expression, model.source, budget);
