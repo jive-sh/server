@@ -246,7 +246,7 @@ the same connector sign-in protocol as organization connectors:
 - Passing `pendingConnectionId` to `organizations:create` verifies caller ownership, unexpired TTL, push access,
   immutable repository identity, and absence of a conflicting `package.json` before allocating any Convex project;
   atomically creates the organization with the pending connection attached for single-use handoff; and commits the
-  starter `jive-abstract-organization` package (preinstalling the chosen `git-host` connector in `package.json`,
+  starter `jive-abstract-organization` package (preinstalling Convex and the chosen `git-host` connector in `package.json`,
   `src/convex/installed.ts`, and `src/convex/convex.config.ts`, plus `.github/workflows/pipeline.yml`) to the
   repository's default branch (initializing empty repositories cleanly).
 - `organizationHandoff:claimPendingConnection({ sessionToken, organization })` accepts **only** a live GitHub Actions
@@ -255,6 +255,11 @@ the same connector sign-in protocol as organization connectors:
   opened `credential`, `expiresAt`, `refreshable`, `account`, `reach`, `resources`) for the first deploy to import via
   `connectors:sealForImport` / `connection:importSealed`, and **immediately deletes** the pending connection row
   (refusing wrong org, sibling repos, non-deploy jobs, person sessions, expired, or already-claimed rows).
+- When the organization has no deployment-key connection, its bound deploy job calls
+  `organizationHandoff:claimConvexSelfConnection({ sessionToken, organizationName })` under the same session rules.
+  For a managed server, Jive requests a key without an expiry for the organization's recorded production deployment.
+  For a self-hosted server, Jive returns the saved admin key. The job passes the credential to
+  `backendHostConvex` on the organization's own server. The connector stores it for that organization's server alone.
 - `organizationHandoff:markDeployed({ sessionToken, organization })` accepts the same bound deploying repository OIDC
   pipeline session and idempotently marks `awaitingFirstDeploy: false` and `firstDeployedAt`.
 

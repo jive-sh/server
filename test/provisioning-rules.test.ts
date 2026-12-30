@@ -29,21 +29,26 @@ afterEach(() => {
   restoreVariables();
 });
 
-const SERVER = "https://acme.convex.cloud";
+const SERVER = "https://acme-1.convex.cloud";
 const PRODUCTION = { name: "acme-1", deploymentUrl: SERVER, deploymentType: "prod", kind: "cloud" };
 const API = { url: "https://management.example", token: "team-token" };
 
-const decodeKeyRequest = Schema.decodeUnknownSync(Schema.Struct({ allowedActions: Schema.Array(Schema.String) }));
+const decodeKeyRequest = Schema.decodeUnknownSync(
+  Schema.Struct({ allowedActions: Schema.Array(Schema.String), expiresAt: Schema.OptionFromOptionalKey(Schema.Number) }),
+);
 
 /** Convex's Management API with these deployments in the organization's project. Answers the deploy keys asked for. */
 function fakeConvex(deployments: ReadonlyArray<typeof PRODUCTION>, meanwhile: () => Promise<unknown> = () => Promise.resolve()) {
-  const keys: Array<{ readonly allowedActions: ReadonlyArray<string> }> = [];
+  const keys: Array<ReturnType<typeof decodeKeyRequest>> = [];
   restores.push(
     answerRequests(async (request) => {
       const { pathname } = new URL(request.url);
+      if (pathname === "/token_details") return Response.json({ type: "teamToken", teamId: 7 });
       if (pathname.endsWith("/create_deploy_key")) {
+        expect(request.method).toBe("POST");
+        expect(pathname).toBe(`/deployments/${PRODUCTION.name}/create_deploy_key`);
         keys.push(decodeKeyRequest(await request.json()));
-        return Response.json({ deployKey: "deploy-key" });
+        return Response.json({ deployKey: "prod:acme-1|fixture" });
       }
       if (pathname.endsWith("/create_project")) return Response.json({ id: 3, slug: "acme-2" });
       if (pathname.endsWith("/projects/jive-server")) return Response.json({ id: 1, slug: "jive-server" });
@@ -60,12 +65,14 @@ async function setUp() {
   const t = convexTest(schema, {
     "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
     "../convex/organizations.ts": () => import("../convex/organizations"),
+    "../convex/organizationHandoff.ts": () => import("../convex/organizationHandoff"),
     "../convex/pipelineSessions.ts": () => import("../convex/pipelineSessions"),
     "../convex/provision.ts": () => import("../convex/provision"),
     "../convex/seed.ts": () => import("../convex/seed"),
   });
   t.registerComponent("accountKeys", accountKeysSchema, {
     "../convex/components/accountKeys/_generated/api.ts": () => import("../convex/components/accountKeys/_generated/api"),
+    "../convex/components/accountKeys/convexServer.ts": () => import("../convex/components/accountKeys/convexServer"),
     "../convex/components/accountKeys/npmConnection.ts": () => import("../convex/components/accountKeys/npmConnection"),
   });
   const now = Date.now();
@@ -98,6 +105,119 @@ const JOB = {
   eventName: "push" as const,
   jobWorkflowRef: "jive-sh/jive/.github/workflows/reusable-pipeline.yml@refs/heads/main",
 };
+
+async function setUpSelfConnection() {
+  const setup = await setUp();
+  const { t, bindTo, repository } = setup;
+  await bindTo(repository);
+  const sessionToken = "deploy";
+  const tokenHash = await sha256Hex(sessionToken);
+  const session = await t.run(({ db }) =>
+    insertPipelineSession(db, {
+      caller: {
+        repositoryId: "1",
+        repositoryOwnerId: "2",
+        repository: { owner: "acme", name: "site" },
+        environment: "latest",
+        workflowFile: "pipeline.yml",
+        job: JOB,
+      },
+      tokenHash,
+    }),
+  );
+  if (session.status !== "opened") throw new Error(session.reason);
+  const claim = (organizationName = "acme") => t.action(api.organizationHandoff.claimConvexSelfConnection, { sessionToken, organizationName });
+  return { ...setup, claim, sessionId: session.sessionId };
+}
+
+const selfConnection = {
+  status: "claimed" as const,
+  mount: "backendHostConvex" as const,
+  method: "deployment-key" as const,
+  reach: ["acme"],
+  requested: [{ provider: "backend-host", resourceType: "server" }],
+};
+
+test("the bound job claims a managed deployment key with environment read access and no expiry", async () => {
+  const { claim } = await setUpSelfConnection();
+  const keys = fakeConvex([PRODUCTION]);
+  expect(await claim()).toEqual({
+    ...selfConnection,
+    blob: JSON.stringify({
+      kind: "deployment-key",
+      deployKey: "prod:acme-1|fixture",
+      serverName: "acme",
+      deploymentName: PRODUCTION.name,
+      serverUrl: SERVER,
+      hosting: "managed",
+    }),
+  });
+  expect(keys).toEqual([
+    {
+      allowedActions: [
+        "deployment:deploy",
+        "deployment:functions:runInternalQueries",
+        "deployment:functions:runInternalMutations",
+        "deployment:functions:runInternalActions",
+        "deployment:data:view",
+        "deployment:env:view",
+      ],
+      expiresAt: Option.none(),
+    },
+  ]);
+});
+
+test("the self-hosted connection uses the saved admin key and retains a non-default port without contacting Convex Cloud", async () => {
+  const { t, organization, repository, claim } = await setUpSelfConnection();
+  const url = "https://convex.example:8443";
+  await t.run(({ db }) => db.patch(organization, { convexServer: { hosting: "selfHosted", url, codeRepositoryId: repository } }));
+  delete process.env["CONVEX_TEAM_ACCESS_TOKEN"];
+  expect(await claim()).toMatchObject({ status: "unavailable" });
+  await t.action(components.accountKeys.convexServer.save, { organizationId: organization, credential: "instance|fixture" });
+  expect(await claim()).toEqual({
+    ...selfConnection,
+    blob: JSON.stringify({
+      kind: "deployment-key",
+      deployKey: "instance|fixture",
+      serverName: "acme",
+      deploymentName: "convex.example:8443",
+      serverUrl: url,
+      hosting: "selfHosted",
+    }),
+  });
+});
+
+test("the Jive server project, its deployment under another slug, a different production URL and a different team cannot receive a key", async () => {
+  const { t, organization, repository, claim } = await setUpSelfConnection();
+  const keys = fakeConvex([{ ...PRODUCTION, name: "own-1" }]);
+  expect(await claim()).toMatchObject({ status: "refused", reason: expect.stringContaining("own deployment") });
+  const otherKeys = fakeConvex([{ ...PRODUCTION, deploymentUrl: "https://other.convex.cloud" }]);
+  expect(await claim()).toMatchObject({ status: "refused", reason: expect.stringContaining("production deployment") });
+  await t.run(({ db }) => db.patch(organization, { name: "jive-server" }));
+  expect(await claim("jive-server")).toMatchObject({ status: "refused", reason: expect.stringContaining("own project") });
+  await t.run(({ db }) => db.patch(organization, { name: "acme", convexServer: { hosting: "managed", url: SERVER, team: 8, codeRepositoryId: repository } }));
+  expect(await claim()).toMatchObject({ status: "refused", reason: expect.stringContaining("team") });
+  expect([...keys, ...otherKeys]).toEqual([]);
+});
+
+test("a missing team token or server leaves the connection unavailable", async () => {
+  const { t, organization, claim } = await setUpSelfConnection();
+  delete process.env["CONVEX_TEAM_ACCESS_TOKEN"];
+  expect(await claim()).toMatchObject({ status: "unavailable", reason: expect.stringContaining("team access token") });
+  await t.run(({ db }) => db.replace(organization, { name: "acme", githubOwner: { id: "2", login: "acme" } }));
+  expect(await claim()).toMatchObject({ status: "unavailable", reason: expect.stringContaining("no Convex server") });
+});
+
+test("the deploy session and immutable owner must still match after Convex deployment discovery", async () => {
+  const { t, organization, claim, sessionId } = await setUpSelfConnection();
+  const keys = fakeConvex([PRODUCTION], () => t.run(({ db }) => db.patch(organization, { githubOwner: { id: "9", login: "acme" } })));
+  expect(await claim()).toMatchObject({ status: "refused" });
+  expect(keys).toEqual([]);
+  await t.run(({ db }) => db.patch(organization, { githubOwner: { id: "2", login: "acme" } }));
+  const expiredKeys = fakeConvex([PRODUCTION], () => t.run(({ db }) => db.patch(sessionId, { expiresAt: 1 })));
+  expect(await claim()).toMatchObject({ status: "refused" });
+  expect(expiredKeys).toEqual([]);
+});
 
 test("a pipeline's session opens nothing once it expired, or when it lacks its job's claims", async () => {
   const { t, now, repository } = await setUp();
@@ -179,7 +299,8 @@ test("a new project counts only under the name asked for, and a key changes the 
   const keys = fakeConvex([PRODUCTION]);
   await expect(createProject(API, { team: 7, slug: "acme" })).rejects.toThrow(`Convex created project "acme" as "acme-2"`);
   for (const mayManageEnvironment of [false, true]) {
-    await createDeployKey(API, { deployment: PRODUCTION, name: "key", now: 1, mayManageEnvironment });
+    await createDeployKey(API, { purpose: "deploy", deployment: PRODUCTION, name: "key", now: 1, mayManageEnvironment });
+    expect(lastOf(keys).expiresAt).toEqual(Option.some(3_600_001));
     expect(lastOf(keys.map(({ allowedActions }) => allowedActions.includes("deployment:env:write")))).toBe(mayManageEnvironment);
   }
 });
@@ -195,7 +316,7 @@ test("a person's deploy key manages no environment, and none is made once they s
       pipeline: { repository: { owner: "acme", name: "site" } },
     });
   const keys = fakeConvex([PRODUCTION]);
-  expect(await provision()).toMatchObject({ status: "ready", outputs: { deployKey: "deploy-key" } });
+  expect(await provision()).toMatchObject({ status: "ready", outputs: { deployKey: "prod:acme-1|fixture" } });
   expect(keys.map(({ allowedActions }) => allowedActions.filter((action) => action.startsWith("deployment:env:")))).toEqual([[]]);
   const afterRevoking = fakeConvex([PRODUCTION], () => t.run(({ db }) => db.patch(membership, { role: "member" })));
   expect(await provision()).toMatchObject({ status: "refused" });

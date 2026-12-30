@@ -1,16 +1,22 @@
 import { v, type Infer } from "convex/values";
 import { Effect, Option, Result, Schema } from "effect";
-import { internal } from "./_generated/api";
+import { components, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, type DatabaseReader } from "./_generated/server";
 import { authorizeSharedPipelineDeployJob } from "./model/connectorPermissions";
+import { createDeployKey, teamOfToken } from "./model/convexManagementApi";
+import { convexServer, jiveTeamApi, mintableDeployment, type ConvexServer } from "./model/convexServers";
+import { convexTeamAccessToken } from "./model/deploymentVariables";
 import { openPendingCredential } from "./model/gitHostConnectors";
 import { optionalField } from "./model/optionalField";
 import { organizationNamed } from "./model/organizationMembership";
+import { livePipelineSession } from "./model/pipelineSessions";
 import { REGISTRATIONS } from "./model/registrations";
 import { enqueueOutboxEvent, syncCtxOf } from "./model/sessionSync";
+import { CONVEX_SELF_MOUNT } from "./model/starterOrganization";
 
 const refused = (reason: string) => ({ status: "refused" as const, reason });
+const unavailable = (reason: string) => ({ status: "unavailable" as const, reason });
 const resourceTypeRef = v.object({ provider: v.string(), resourceType: v.string() });
 const sealedText = v.object({ sealed: v.string(), keyVersion: v.number() });
 const encodeTokenExpiry = Schema.encodeSync(Schema.Struct({ tokenExpiresAt: Schema.OptionFromNullOr(Schema.Number) }));
@@ -28,7 +34,8 @@ async function verifyBoundDeployingRepository(
     readonly codeRepositoryId: Id<"codeRepositories">;
   },
 ): Promise<
-  | { readonly status: "allowed"; readonly organizationId: Id<"organizations">; readonly ownerLogin: string }
+  | { readonly status: "allowed"; readonly organizationId: Id<"organizations">; readonly ownerLogin: string; readonly server: ConvexServer }
+  | { readonly status: "unavailable"; readonly reason: string }
   | { readonly status: "refused"; readonly reason: string }
 > {
   const maybeOrganization = await organizationNamed(db, input.organizationName);
@@ -38,7 +45,7 @@ async function verifyBoundDeployingRepository(
   const organization = maybeOrganization.value;
   const maybeServer = Option.fromUndefinedOr(organization.convexServer);
   if (Option.isNone(maybeServer)) {
-    return refused(`the organization ${organization.name} has no Convex server yet`);
+    return unavailable(`the organization ${organization.name} has no Convex server yet`);
   }
   const maybeBoundId = Option.fromUndefinedOr(maybeServer.value.codeRepositoryId);
   if (Option.isNone(maybeBoundId) || maybeBoundId.value !== input.codeRepositoryId) {
@@ -63,7 +70,7 @@ async function verifyBoundDeployingRepository(
   if (!ownerVerified) {
     return refused(`the deploying repository owner does not match ${organization.name}`);
   }
-  return { status: "allowed", organizationId: organization._id, ownerLogin: repository.owner };
+  return { status: "allowed", organizationId: organization._id, ownerLogin: repository.owner, server: maybeServer.value };
 }
 
 const claimedRow = v.object({
@@ -89,7 +96,7 @@ export const claimRow = internalMutation({
   returns: v.union(v.object({ status: v.literal("claimed"), row: claimedRow }), v.object({ status: v.literal("refused"), reason: v.string() })),
   handler: async (ctx, input) => {
     const verified = await verifyBoundDeployingRepository(ctx.db, input);
-    if (verified.status === "refused") return verified;
+    if (verified.status !== "allowed") return refused(verified.reason);
     const maybeOrganization = Option.fromNullOr(await ctx.db.get(verified.organizationId));
     if (Option.isNone(maybeOrganization)) return refused(`organization ${input.organizationName} does not exist`);
 
@@ -228,7 +235,7 @@ export const verifySessionSyncSetup = internalQuery({
   returns: verifiedSessionSyncSetup,
   handler: async (ctx, input) => {
     const verified = await verifyBoundDeployingRepository(ctx.db, input);
-    if (verified.status === "refused") return verified;
+    if (verified.status !== "allowed") return refused(verified.reason);
     const maybeOrganization = Option.fromNullOr(await ctx.db.get(verified.organizationId));
     if (Option.isNone(maybeOrganization)) return refused(`organization ${input.organizationName} does not exist`);
     const organization = maybeOrganization.value;
@@ -298,6 +305,110 @@ export const claimSessionSyncSetup = action({
   },
 });
 
+const selfConnectionArgs = { sessionToken: v.string(), organizationName: v.string() };
+const selfConnectionUnavailable = v.object({ status: v.literal("unavailable"), reason: v.string() });
+const selfConnectionRefused = v.object({ status: v.literal("refused"), reason: v.string() });
+
+/** Read the live session, repository binding and deployment together, including when rechecking after network calls. */
+export const convexSelfConnectionTarget = internalQuery({
+  args: selfConnectionArgs,
+  returns: v.union(
+    v.object({ status: v.literal("allowed"), organizationId: v.id("organizations"), server: convexServer }),
+    selfConnectionUnavailable,
+    selfConnectionRefused,
+  ),
+  handler: async (ctx, { sessionToken, organizationName }) => {
+    const maybePipeline = await livePipelineSession(ctx.db, sessionToken);
+    if (Option.isNone(maybePipeline)) return refused("claiming a Convex connection requires a live GitHub Actions pipeline session");
+    const pipeline = maybePipeline.value;
+    const allowed = await Effect.runPromise(Effect.result(authorizeSharedPipelineDeployJob(pipeline.job)));
+    if (Result.isFailure(allowed)) return refused(allowed.failure.reason);
+    const verified = await verifyBoundDeployingRepository(ctx.db, {
+      organizationName,
+      organizationId: pipeline.organizationId,
+      codeRepositoryId: pipeline.codeRepositoryId,
+    });
+    if (verified.status !== "allowed") return verified;
+    return { status: verified.status, organizationId: verified.organizationId, server: verified.server };
+  },
+});
+
+const deploymentKeyMethod = "deployment-key";
+const selfConnectionResult = v.union(
+  v.object({
+    status: v.literal("claimed"),
+    mount: v.literal(CONVEX_SELF_MOUNT),
+    method: v.literal(deploymentKeyMethod),
+    reach: v.array(v.string()),
+    requested: v.array(resourceTypeRef),
+    blob: v.string(),
+  }),
+  selfConnectionUnavailable,
+  selfConnectionRefused,
+);
+
+/** The bound deploy job passes this credential to the organization's own Convex connector for sealing. */
+export const claimConvexSelfConnection = action({
+  args: selfConnectionArgs,
+  returns: selfConnectionResult,
+  handler: async (ctx, args): Promise<Infer<typeof selfConnectionResult>> => {
+    const target = () => ctx.runQuery(internal.organizationHandoff.convexSelfConnectionTarget, args);
+    const verified = await target();
+    if (verified.status !== "allowed") return verified;
+    const { organizationId, server } = verified;
+    const { organizationName } = args;
+    const claimed = ({ deployKey, deploymentName }: { deployKey: string; deploymentName: string }): Infer<typeof selfConnectionResult> => ({
+      status: "claimed",
+      mount: CONVEX_SELF_MOUNT,
+      method: deploymentKeyMethod,
+      reach: [organizationName],
+      requested: [{ provider: "backend-host", resourceType: "server" }],
+      blob: JSON.stringify({
+        kind: deploymentKeyMethod,
+        deployKey,
+        serverName: organizationName,
+        deploymentName,
+        serverUrl: server.url,
+        hosting: server.hosting,
+      }),
+    });
+    const stillBound = async () => {
+      const current = await target();
+      return (
+        current.status === "allowed" &&
+        current.organizationId === organizationId &&
+        current.server.url === server.url &&
+        (server.hosting === "managed" ? current.server.hosting === "managed" && current.server.team === server.team : current.server.hosting === "selfHosted")
+      );
+    };
+    const changed = refused("the organization deployment changed during the Convex connection claim");
+    try {
+      if (server.hosting === "selfHosted") {
+        const maybeStored = Option.fromNullOr(await ctx.runAction(components.accountKeys.convexServer.credential, { organizationId }));
+        if (Option.isNone(maybeStored)) return unavailable("the self-hosted Convex server has no saved admin key");
+        if (!(await stillBound())) return changed;
+        return claimed({ deployKey: maybeStored.value.credential, deploymentName: new URL(server.url).host });
+      }
+      if (Option.isNone(convexTeamAccessToken())) return unavailable("Jive has no Convex team access token");
+      const mintable = await mintableDeployment({ organizationName, server });
+      if (mintable.status === "refused") return mintable;
+      const api = jiveTeamApi();
+      // With an OAuth token Convex can return the caller's own token instead of a deployment-scoped key.
+      if ((await teamOfToken(api)) !== server.team) return refused("the Convex team token does not belong to the recorded team");
+      if (!(await stillBound())) return changed;
+      const deployKey = await createDeployKey(api, {
+        purpose: "selfConnection",
+        deployment: mintable.deployment,
+        name: `jive-${organizationName}-self-${Date.now()}`,
+      });
+      if (!(await stillBound())) return changed;
+      return claimed({ deployKey, deploymentName: mintable.deployment.name });
+    } catch {
+      return unavailable("Jive could not obtain a credential for the organization's Convex server");
+    }
+  },
+});
+
 const markDeployedResult = v.union(
   v.object({
     status: v.literal("recorded"),
@@ -317,7 +428,7 @@ export const recordDeployed = internalMutation({
   returns: markDeployedResult,
   handler: async (ctx, input) => {
     const verified = await verifyBoundDeployingRepository(ctx.db, input);
-    if (verified.status === "refused") return verified;
+    if (verified.status !== "allowed") return refused(verified.reason);
     const maybeOrganization = Option.fromNullOr(await ctx.db.get(verified.organizationId));
     if (Option.isNone(maybeOrganization)) return refused(`organization ${input.organizationName} does not exist`);
     const wasAwaitingFirstDeploy = Option.contains(Option.fromUndefinedOr(maybeOrganization.value.awaitingFirstDeploy), true);

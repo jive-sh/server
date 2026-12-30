@@ -1,15 +1,16 @@
 /**
- * Renders the starter `jive-abstract-organization` (`0.83.0`) package files committed to an organization's deploying
+ * Renders the starter `jive-abstract-organization` package files committed to an organization's deploying
  * repository when created through `organizations:create` with a pending `git-host` connector.
  *
- * Preinstalls the chosen `git-host` connector in `package.json`, `src/convex/installed.ts`, and
+ * Preinstalls Convex and the chosen `git-host` connector in `package.json`, `src/convex/installed.ts`, and
  * `src/convex/convex.config.ts`, and wires `organizationDefinition.ts`, `teams.ts`, `teamTables`,
  * `sessionSync.ts`, `sessionSyncTables`, `installSessionSyncHttp`, `pendingGitHostHandoffTarget`, and
  * `importPendingHandoff` so the first CI deploy boots the organization server ready to claim and import the sealed
  * handoff connection and receive push-synced sessions.
  */
 
-export const STARTER_ABSTRACT_VERSION = "0.83.0";
+export const STARTER_ABSTRACT_VERSION = "0.86.0";
+export const CONVEX_SELF_MOUNT = "backendHostConvex";
 export const STARTER_WORKFLOW_PLATFORM_VERSION = "^6.0.0";
 
 export interface StarterGitHostConnector {
@@ -404,6 +405,7 @@ function renderPackageJson(organizationName: string, gitHost: StarterGitHostConn
     convex: "1.51.0",
     effect: "4.1.7",
     "jive-abstract-organization": STARTER_ABSTRACT_VERSION,
+    "jive-connector-convex": "0.7.0",
     [gitHost.packageName]: gitHost.packageVersion,
   };
   const sortedDependencies = Object.fromEntries(Object.entries(dependencies).sort(([a], [b]) => a.localeCompare(b)));
@@ -445,7 +447,8 @@ function renderPackageJson(organizationName: string, gitHost: StarterGitHostConn
 }
 
 function renderInstalledTs(gitHost: StarterGitHostConnector): string {
-  return `import { ${gitHost.identityExport} } from "${gitHost.packageName}";
+  return `import { convexIdentity } from "jive-connector-convex";
+import { ${gitHost.identityExport} } from "${gitHost.packageName}";
 import type { InstalledConnector } from "jive-abstract-organization/app/index.js";
 
 export { organization } from "./organization";
@@ -453,6 +456,7 @@ export { organization } from "./organization";
 export const workflowNames: ReadonlyArray<string> = [];
 
 export const connectors: ReadonlyArray<InstalledConnector> = [
+  { mount: "${CONVEX_SELF_MOUNT}", identity: convexIdentity, requestedResources: true, modelGroups: false, movesFrom: [] },
   { mount: "${gitHost.mount}", identity: ${gitHost.identityExport}, requestedResources: true, modelGroups: false, movesFrom: [] },
 ];
 `;
@@ -469,12 +473,15 @@ function renderConvexConfigTs(gitHost: StarterGitHostConnector): string {
       : `{ component: ${gitHost.mount}, manifest: ${manifestIdent} }`;
   return `import { defineApp } from "convex/server";
 import workflowPlatform from "@jive-sh/workflow-platform/component/convex.config.js";
+import backendHostConvex from "jive-connector-convex/convex.config.js";
+import backendHostConvexManifest from "jive-connector-convex/package.json";
 import ${gitHost.mount} from "${gitHost.packageName}/convex.config.js";
 import ${manifestIdent} from "${gitHost.packageName}/package.json";
 import { connectorAppEnv, installConnectors, installWorkflows } from "jive-abstract-organization/app/index.js";
 import { connectors, workflowNames } from "./installed";
 
 const components = {
+  ${CONVEX_SELF_MOUNT}: { component: backendHostConvex, manifest: backendHostConvexManifest, env: {} },
   ${gitHost.mount}: ${componentSpec},
 };
 const app = defineApp({ env: connectorAppEnv(components) });
@@ -490,7 +497,7 @@ function renderReadme(organizationName: string, gitHost: StarterGitHostConnector
 
 The organization \`${organizationName}\` on Jive: its Convex server, initialized from
 [jive-abstract-organization](https://github.com/jive-sh/jive-abstract-organization) with \`${gitHost.packageName}\`
-preinstalled under mount \`${gitHost.mount}\`.
+preinstalled under mount \`${gitHost.mount}\` and \`jive-connector-convex\` under \`${CONVEX_SELF_MOUNT}\`.
 
 Push to \`main\` to run \`.github/workflows/pipeline.yml\` and deploy this organization's Convex server.
 `;

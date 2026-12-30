@@ -464,16 +464,26 @@ describe("pending git-host connector setup, repo listing, starter commit & OIDC 
     });
     expect(state.updatedBranchRef).toEqual(Option.some("cccccccccccccccccccccccccccccccccccccccc"));
 
-    // Verify committed starter files match jive-abstract-organization@0.83.0 with handoff, teams, and session-sync exports.
+    // Check the files sent to GitHub, including both connector components.
     const fileMap = new Map(state.committedFiles.map((file) => [file.path, file.content]));
     const fileText = (path: string) => Option.getOrThrow(Option.fromUndefinedOr(fileMap.get(path)));
     const manifestJson = Schema.decodeUnknownSync(StarterManifest)(fileText("package.json"));
     expect(manifestJson.name).toBe("alice-org");
     expect(manifestJson.jive.organization.name).toBe("alice-org");
     expect(Option.fromUndefinedOr(manifestJson.scripts["jive:cicd:build:plan"])).toEqual(Option.some("jive-organization cicd build-plan"));
-    expect(Option.fromUndefinedOr(manifestJson.dependencies["jive-abstract-organization"])).toEqual(Option.some("0.83.0"));
+    expect(Option.fromUndefinedOr(manifestJson.dependencies["jive-abstract-organization"])).toEqual(Option.some("0.86.0"));
     expect(Option.fromUndefinedOr(manifestJson.dependencies["@jive-sh/workflow-platform"])).toEqual(Option.some("^6.0.0"));
-    expect(Option.fromUndefinedOr(manifestJson.dependencies["jive-connector-github"])).toEqual(Option.some("0.13.0"));
+    expect(Option.fromUndefinedOr(manifestJson.dependencies["jive-connector-github"])).toEqual(Option.some("0.17.0"));
+    expect(Option.fromUndefinedOr(manifestJson.dependencies["jive-connector-convex"])).toEqual(Option.some("0.7.0"));
+    expect(fileText("src/convex/installed.ts")).toContain('import { convexIdentity } from "jive-connector-convex"');
+    expect(fileText("src/convex/installed.ts")).toContain(
+      '{ mount: "backendHostConvex", identity: convexIdentity, requestedResources: true, modelGroups: false, movesFrom: [] }',
+    );
+    expect(fileText("src/convex/convex.config.ts")).toContain('import backendHostConvex from "jive-connector-convex/convex.config.js"');
+    expect(fileText("src/convex/convex.config.ts")).toContain('import backendHostConvexManifest from "jive-connector-convex/package.json"');
+    expect(fileText("src/convex/convex.config.ts")).toContain(
+      "backendHostConvex: { component: backendHostConvex, manifest: backendHostConvexManifest, env: {} }",
+    );
     expect(fileText("src/convex/installed.ts")).toContain("githubIdentity");
     expect(fileText("src/convex/installed.ts")).toContain("modelGroups: false, movesFrom: []");
     expect(fileText("src/convex/convex.config.ts")).toContain("jive-connector-github/convex.config.js");
@@ -527,8 +537,10 @@ describe("pending git-host connector setup, repo listing, starter commit & OIDC 
       ),
     ).toContain("already attached");
 
-    // 5. Security refusals on OIDC claimPendingConnection & markDeployed:
+    const claimSelf = (sessionToken: string, organizationName = "alice-org") =>
+      t.action(api.organizationHandoff.claimConvexSelfConnection, { sessionToken, organizationName });
     // 5a. Person session is refused and leaves the pending connection intact.
+    expect(await claimSelf("alice")).toMatchObject({ status: "refused" });
     expect(await t.action(api.organizationHandoff.claimPendingConnection, { sessionToken: "alice", organization: "alice-org" })).toMatchObject({
       status: "refused",
     });
@@ -540,6 +552,7 @@ describe("pending git-host connector setup, repo listing, starter commit & OIDC 
     const branchSignIn = await t.withIdentity(deployIdentityFor(PERSONAL_REPO, "refs/heads/feature")).action(api.pipelineSessions.signIn, {});
     expect(branchSignIn.status).toBe("signedIn");
     if (branchSignIn.status !== "signedIn") throw new Error("expected signedIn");
+    expect(await claimSelf(branchSignIn.sessionToken)).toMatchObject({ status: "refused", reason: expect.stringContaining("default branch") });
     expect(
       await t.action(api.organizationHandoff.claimPendingConnection, { sessionToken: branchSignIn.sessionToken, organization: "alice-org" }),
     ).toMatchObject({ status: "refused" });
@@ -557,6 +570,7 @@ describe("pending git-host connector setup, repo listing, starter commit & OIDC 
       .action(api.pipelineSessions.signIn, {});
     expect(siblingSignIn.status).toBe("signedIn");
     if (siblingSignIn.status !== "signedIn") throw new Error("expected signedIn");
+    expect(await claimSelf(siblingSignIn.sessionToken)).toMatchObject({ status: "refused", reason: expect.stringContaining("bound deploying repository") });
     expect(
       await t.action(api.organizationHandoff.claimPendingConnection, { sessionToken: siblingSignIn.sessionToken, organization: "alice-org" }),
     ).toMatchObject({ status: "refused", reason: expect.stringContaining("bound deploying repository") });
@@ -568,6 +582,7 @@ describe("pending git-host connector setup, repo listing, starter commit & OIDC 
     const deploySignIn = await t.withIdentity(deployIdentityFor(PERSONAL_REPO)).action(api.pipelineSessions.signIn, {});
     expect(deploySignIn.status).toBe("signedIn");
     if (deploySignIn.status !== "signedIn") throw new Error("expected signedIn");
+    expect(await claimSelf(deploySignIn.sessionToken, "wrong-org")).toMatchObject({ status: "refused", reason: expect.stringContaining("not authorized") });
     expect(
       await t.action(api.organizationHandoff.claimPendingConnection, { sessionToken: deploySignIn.sessionToken, organization: "wrong-org" }),
     ).toMatchObject({ status: "refused" });

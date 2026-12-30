@@ -47,7 +47,7 @@ const GITHUB_CONNECTOR_SPEC: GitHostConnectorSpec = {
   name: githubIdentity.name,
   mount: "github",
   packageName: "jive-connector-github",
-  packageVersion: "0.13.0",
+  packageVersion: "0.17.0",
   identityExport: "githubIdentity",
   configEnv: { REQUIRE_ACCOUNT_ACTIVATION: "true" },
   connect: wireDeclaration(githubIdentity.signIn.declaration),

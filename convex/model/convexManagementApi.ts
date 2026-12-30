@@ -36,7 +36,7 @@ const CloudDeployment = Schema.Struct({
 });
 const ListedDeployment = Schema.Union([CloudDeployment, Schema.Struct({ kind: Schema.Literal("local") })]);
 const DeployKey = Schema.Struct({ deployKey: Schema.String });
-/** How long a minted deploy key lives: long enough for the deploy job that asked to push, then it expires on its own. */
+/** How long a deploy job's temporary key lives. */
 export const DEPLOY_KEY_LIFETIME_MS = 60 * 60 * 1000;
 const TeamTokenDetails = Schema.Struct({ type: Schema.Literal("teamToken"), teamId: Schema.Number });
 
@@ -178,19 +178,24 @@ export async function createProductionDeployment(
   return { name: deployment.name, deploymentUrl: deployment.deploymentUrl };
 }
 
-/** A deploy key for one deployment, expiring on its own after `DEPLOY_KEY_LIFETIME_MS`. */
+/** Only a connection sealed on the organization's own server needs a key that outlives the deploy job. */
 export async function createDeployKey(
   api: ManagementApi,
-  input: { readonly deployment: ConvexCloudDeployment; readonly name: string; readonly now: number; readonly mayManageEnvironment: boolean },
+  input: { readonly deployment: ConvexCloudDeployment; readonly name: string } & (
+    { readonly purpose: "selfConnection" } | { readonly purpose: "deploy"; readonly now: number; readonly mayManageEnvironment: boolean }
+  ),
 ): Promise<string> {
   const purpose = `create deploy key "${input.name}" for ${input.deployment.name}`;
+  const policy =
+    input.purpose === "selfConnection"
+      ? { allowedActions: [...DEPLOY_KEY_ACTIONS, "deployment:env:view"] }
+      : {
+          expiresAt: input.now + DEPLOY_KEY_LIFETIME_MS,
+          allowedActions: input.mayManageEnvironment ? [...DEPLOY_KEY_ACTIONS, "deployment:env:view", "deployment:env:write"] : DEPLOY_KEY_ACTIONS,
+        };
   const answer = await post(api, {
     path: `/deployments/${input.deployment.name}/create_deploy_key`,
-    body: {
-      name: input.name,
-      expiresAt: input.now + DEPLOY_KEY_LIFETIME_MS,
-      allowedActions: input.mayManageEnvironment ? [...DEPLOY_KEY_ACTIONS, "deployment:env:view", "deployment:env:write"] : DEPLOY_KEY_ACTIONS,
-    },
+    body: { name: input.name, ...policy },
     purpose,
   });
   if (answer.status === 404) throw new Error(`Convex has no deployment ${input.deployment.name}`);

@@ -18,8 +18,8 @@ import { convexTeam, convexTeamAccessToken } from "./deploymentVariables";
  *   (Alex, 2026-11-29: "for now the managed orgs can just be extra convex servers in the same team"). `team` is that
  *   team's id, the only name Convex's API gives a team token.
  * - `selfHosted`: a Convex backend the person runs, at the address they gave. Its admin key is sealed in the
- *   `accountKeys` component (`convexServer.ts`), never on this record. A managed server has no stored key: each deploy
- *   gets one minted for it, which expires after an hour.
+ *   `accountKeys` component (`convexServer.ts`), never on this record. Jive stores no managed key. Each deploy gets
+ *   a one-hour key, and the organization's own connector seals a separate key for its self-connection.
  * `url` is the server's address either way. `codeRepositoryId` is the one code repository whose deploy job may deploy to
  * it: the first that provisioned it, or the one its registration names.
  */
@@ -110,6 +110,7 @@ export const mintDeployKey = (input: {
   readonly mayManageEnvironment: boolean;
 }): Promise<string> =>
   createDeployKey(jiveTeamApi(), {
+    purpose: "deploy",
     deployment: input.deployment,
     name: input.keyName,
     now: Date.now(),

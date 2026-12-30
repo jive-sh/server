@@ -870,6 +870,21 @@ export declare const api: {
     >;
   };
   organizationHandoff: {
+    claimConvexSelfConnection: FunctionReference<
+      "action",
+      "public",
+      { organizationName: string; sessionToken: string },
+      | {
+          blob: string;
+          method: "deployment-key";
+          mount: "backendHostConvex";
+          reach: Array<string>;
+          requested: Array<{ provider: string; resourceType: string }>;
+          status: "claimed";
+        }
+      | { reason: string; status: "unavailable" }
+      | { reason: string; status: "refused" }
+    >;
     claimPendingConnection: FunctionReference<
       "action",
       "public",
@@ -2373,6 +2388,29 @@ export declare const internal: {
           };
           status: "claimed";
         }
+      | { reason: string; status: "refused" }
+    >;
+    convexSelfConnectionTarget: FunctionReference<
+      "query",
+      "internal",
+      { organizationName: string; sessionToken: string },
+      | {
+          organizationId: Id<"organizations">;
+          server:
+            | {
+                codeRepositoryId?: Id<"codeRepositories">;
+                hosting: "managed";
+                team: number;
+                url: string;
+              }
+            | {
+                codeRepositoryId?: Id<"codeRepositories">;
+                hosting: "selfHosted";
+                url: string;
+              };
+          status: "allowed";
+        }
+      | { reason: string; status: "unavailable" }
       | { reason: string; status: "refused" }
     >;
     recordDeployed: FunctionReference<
