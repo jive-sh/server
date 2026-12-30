@@ -476,40 +476,21 @@ describe("pending git-host connector setup, repo listing, starter commit & OIDC 
     expect(manifestJson.name).toBe("alice-org");
     expect(manifestJson.jive.organization.name).toBe("alice-org");
     expect(Option.fromUndefinedOr(manifestJson.scripts["jive:cicd:build:plan"])).toEqual(Option.some("jive-organization cicd build-plan"));
-    expect(Option.fromUndefinedOr(manifestJson.dependencies["jive-abstract-organization"])).toEqual(Option.some("0.86.0"));
+    expect(Option.fromUndefinedOr(manifestJson.dependencies["jive-abstract-organization"])).toEqual(Option.some("0.87.0"));
     expect(Option.fromUndefinedOr(manifestJson.dependencies["@jive-sh/workflow-platform"])).toEqual(Option.some("^6.0.0"));
     expect(Option.fromUndefinedOr(manifestJson.dependencies["jive-connector-github"])).toEqual(Option.some("0.17.0"));
     expect(Option.fromUndefinedOr(manifestJson.dependencies["jive-connector-convex"])).toEqual(Option.some("0.7.0"));
-    expect(fileText("src/convex/installed.ts")).toContain('import { convexIdentity } from "jive-connector-convex"');
-    expect(fileText("src/convex/installed.ts")).toContain(
-      '{ mount: "backendHostConvex", identity: convexIdentity, requestedResources: true, modelGroups: false, movesFrom: [] }',
-    );
-    expect(fileText("src/convex/convex.config.ts")).toContain('import backendHostConvex from "jive-connector-convex/convex.config.js"');
-    expect(fileText("src/convex/convex.config.ts")).toContain('import backendHostConvexManifest from "jive-connector-convex/package.json"');
-    expect(fileText("src/convex/convex.config.ts")).toContain(
-      "backendHostConvex: { component: backendHostConvex, manifest: backendHostConvexManifest, env: {} }",
-    );
-    expect(fileText("src/convex/installed.ts")).toContain("githubIdentity");
-    expect(fileText("src/convex/installed.ts")).toContain("modelGroups: false, movesFrom: []");
-    expect(fileText("src/convex/convex.config.ts")).toContain("jive-connector-github/convex.config.js");
-    expect(fileText("src/convex/convex.config.ts")).toContain("jive-connector-github/package.json");
-    expect(fileText("src/convex/convex.config.ts")).toContain("connectorAppEnv(components)");
-    expect(fileText("src/convex/connectors.ts")).toContain("pendingGitHostHandoffTarget");
-    expect(fileText("src/convex/connectors.ts")).toContain("importPendingHandoff");
-    expect(fileText("src/convex/organizationDefinition.ts")).toContain("createOrganization");
-    expect(fileText("src/convex/teams.ts")).toContain("teamFunctions");
-    expect(fileText("src/convex/teams.ts")).toContain("bootstrapAdmin");
-    expect(fileText("src/convex/teams.ts")).toContain("_accountTeams");
-    expect(fileText("src/convex/auth.config.ts")).toContain("export default { providers: [] } satisfies AuthConfig;");
-    expect(fileText("src/convex/schema.ts")).toContain("teamTables");
-    expect(fileText("src/convex/schema.ts")).toContain("sessionSyncTables");
-    expect(fileText("src/convex/http.ts")).toContain("installSessionSyncHttp(http, { organization })");
-    expect(fileText("src/convex/sessionSync.ts")).toContain("sessionSyncFunctions");
-    expect(fileText("src/convex/sessionSync.ts")).toContain("_applyEvent");
-    expect(fileText("src/convex/sessionSync.ts")).toContain("_pruneStaleSnapshotSessions");
-    expect(fileText("src/convex/sessionSync.ts")).toContain("_resolveSession");
-    expect(fileText("src/convex/sessionSync.ts")).toContain("_resolveWorkerSession");
-    expect(fileText("src/convex/sessionSync.ts")).toContain("pruneExpired");
+    expect(fileMap.has("convex.json")).toBe(false);
+    expect([...fileMap.keys()].some((path) => path.startsWith("src/convex/"))).toBe(false);
+    expect(fileText("tsconfig.json")).toContain("jive-abstract-organization/tsconfig.package.json");
+    expect(fileText("src/index.ts")).toContain('from "jive-abstract-organization"');
+    expect(fileText("src/index.ts")).toContain('import { convexIdentity } from "jive-connector-convex"');
+    expect(fileText("src/index.ts")).toContain('mount: "backendHostConvex"');
+    expect(fileText("src/index.ts")).toContain('import { githubIdentity } from "jive-connector-github"');
+    expect(fileText("src/index.ts")).toContain('mount: "github"');
+    expect(fileText("src/index.ts")).toContain('REQUIRE_ACCOUNT_ACTIVATION: "true"');
+    expect(fileText("src/index.ts")).toContain("createOrganization");
+    expect(fileText("src/index.ts")).toContain("export default organizationDefinition;");
     expect(fileText(".github/workflows/pipeline.yml")).toContain("reusable-pipeline.yml@main");
 
     // Backwards-compatible organizations:requiredResources shim authenticates members and returns [].

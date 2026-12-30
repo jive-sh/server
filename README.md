@@ -246,8 +246,8 @@ the same connector sign-in protocol as organization connectors:
 - Passing `pendingConnectionId` to `organizations:create` verifies caller ownership, unexpired TTL, push access,
   immutable repository identity, and absence of a conflicting `package.json` before allocating any Convex project;
   atomically creates the organization with the pending connection attached for single-use handoff; and commits the
-  starter `jive-abstract-organization` package (preinstalling Convex and the chosen `git-host` connector in `package.json`,
-  `src/convex/installed.ts`, and `src/convex/convex.config.ts`, plus `.github/workflows/pipeline.yml`) to the
+  starter `jive-abstract-organization` package (preinstalling Convex and the chosen `git-host` connector in `package.json`
+  and declarative `src/index.ts`, plus `.github/workflows/pipeline.yml`, with `dist/convex/` generated at build time) to the
   repository's default branch (initializing empty repositories cleanly).
 - `organizationHandoff:claimPendingConnection({ sessionToken, organization })` accepts **only** a live GitHub Actions
   OIDC pipeline session (`pipelineSessions:signIn`) from the organization's bound deploying repository running Jive's
