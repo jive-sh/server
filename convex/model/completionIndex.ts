@@ -24,8 +24,11 @@ export type CompletionMetadata = Infer<typeof completionMetadata>;
 /** An unsupported field never invalidates another package or injects a new line into the shell's completion protocol. */
 export const completionIdentifier = (name: string) => /^[A-Za-z0-9_][A-Za-z0-9._-]{0,255}$/.test(name);
 export const publicInputs = (fields: CompletionField[]): CompletionField[] =>
-  fields.filter(({ name }) => completionIdentifier(name)).slice(0, 256).map(({ name, input }) => {
-    if (input._tag !== "Choice") return { name, input };
-    const options = input.options.filter((word) => /^[a-zA-Z0-9_./@:+-]{1,256}$/.test(word)).slice(0, 512);
-    return options.length > 0 ? { name, input: { _tag: "Choice", options } } : { name, input: { _tag: "FreeText" } };
-  });
+  fields
+    .filter(({ name }) => completionIdentifier(name))
+    .slice(0, 256)
+    .map(({ name, input }) => {
+      if (input._tag !== "Choice") return { name, input };
+      const options = input.options.filter((word) => /^[a-zA-Z0-9_./@:+-]{1,256}$/.test(word)).slice(0, 512);
+      return options.length > 0 ? { name, input: { _tag: "Choice", options } } : { name, input: { _tag: "FreeText" } };
+    });

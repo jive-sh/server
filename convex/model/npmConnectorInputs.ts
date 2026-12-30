@@ -11,10 +11,7 @@ const declaration = Schema.Struct({
   inputs: Schema.Array(
     Schema.Struct({
       name: identifier,
-      input: Schema.Union([
-        Schema.TaggedStruct("FreeText", {}),
-        Schema.TaggedStruct("Choice", { options: Schema.Array(word).check(Schema.isMaxLength(512)) }),
-      ]),
+      input: Schema.Union([Schema.TaggedStruct("FreeText", {}), Schema.TaggedStruct("Choice", { options: Schema.Array(word).check(Schema.isMaxLength(512)) })]),
     }),
   ).check(Schema.isMaxLength(256)),
 });
@@ -82,7 +79,8 @@ export function publishedConnectMethods(files: ReadonlyMap<string, Uint8Array>):
       for (const item of maybeBindings.value.elements) {
         if (item.name.text !== name) continue;
         const maybeImported = sourceOf(posix.join(posix.dirname(source.fileName), path.replace(/\.[jt]s$/, "") + ".ts"));
-        if (Option.isSome(maybeImported)) return constant(maybeImported.value, Option.getOrElse(Option.fromUndefinedOr(item.propertyName), () => item.name).text, depth + 1);
+        if (Option.isSome(maybeImported))
+          return constant(maybeImported.value, Option.getOrElse(Option.fromUndefinedOr(item.propertyName), () => item.name).text, depth + 1);
       }
     }
     return false;
@@ -99,11 +97,14 @@ export function publishedConnectMethods(files: ReadonlyMap<string, Uint8Array>):
       if (Option.isNone(maybeDecoded)) continue;
       const methods = Option.match(Option.fromUndefinedOr(maybeDecoded.value.signIn), {
         onNone: () => Option.toArray(Option.map(Option.fromUndefinedOr(maybeDecoded.value.connect), (declaration) => ({ id: "default", declaration }))),
-        onSome: (method) => method._tag === "Options" ? method.options : [{ id: "default", declaration: method.declaration }],
+        onSome: (method) => (method._tag === "Options" ? method.options : [{ id: "default", declaration: method.declaration }]),
       });
       return methods.map(({ id, declaration }) => ({
         id,
-        inputs: declaration.inputs.map(({ name, input }) => ({ name, input: input._tag === "Choice" ? { _tag: "Choice", options: [...input.options] } : input })),
+        inputs: declaration.inputs.map(({ name, input }) => ({
+          name,
+          input: input._tag === "Choice" ? { _tag: "Choice", options: [...input.options] } : input,
+        })),
       }));
     }
   }

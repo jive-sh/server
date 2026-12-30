@@ -80,7 +80,9 @@ test("current generated defaults, imported resources and task fields can be read
   const files = fixture('import { task } from "./task"; import { resources } from "./models"; export const fixture = { task, resources };');
   files.set(
     generated + "fixture.ts",
-    Buffer.from('import { fixture as settings } from "../fixture"; export const fixture = Workflow.make({ ...Workflow.WORKFLOW_DEFAULTS, name: "fixture", ...settings });'),
+    Buffer.from(
+      'import { fixture as settings } from "../fixture"; export const fixture = Workflow.make({ ...Workflow.WORKFLOW_DEFAULTS, name: "fixture", ...settings });',
+    ),
   );
   files.set("package/src/models.ts", Buffer.from('export const resources = { code: { provider: "git-host", type: "repository" } };'));
   files.set(

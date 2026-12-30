@@ -108,9 +108,7 @@ export async function readNpmWorkflowMetadata(name: string, maybeKnown: Option.O
   }
 }
 
-const readTemplate = Schema.decodeUnknownOption(
-  Schema.Struct({ abstract: Schema.Struct({ replacements: Schema.Record(Schema.String, Schema.String) }) }),
-);
+const readTemplate = Schema.decodeUnknownOption(Schema.Struct({ abstract: Schema.Struct({ replacements: Schema.Record(Schema.String, Schema.String) }) }));
 
 /** Check npm once per version. A failed fetch leaves the previous entry in place for the following pass to retry. */
 export async function readNpmCompletion(

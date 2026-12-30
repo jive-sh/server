@@ -76,7 +76,10 @@ export const completionPage = internalQuery({
       .take(5);
     return entries.map((row) => ({
       name: row.name,
-      ...optionalField("version", Option.map(Option.fromUndefinedOr(row.completionMetadata), (entry) => entry.value.version)),
+      ...optionalField(
+        "version",
+        Option.map(Option.fromUndefinedOr(row.completionMetadata), (entry) => entry.value.version),
+      ),
     }));
   },
 });
@@ -96,7 +99,13 @@ export const publishCompletion = internalMutation({
     if (row.kind !== "abstraction" && row.kind !== "connector") return;
     if (Option.exists(Option.fromUndefinedOr(row.completionMetadata), (stored) => stored.sampledAt >= sampledAt)) return;
     if (metadata.kind !== "unavailable" && row.kind !== metadata.kind) return;
-    if (Option.exists(Option.fromUndefinedOr(row.completionMetadata), (stored) => stored.value.kind === metadata.kind && stored.value.version === metadata.version)) return;
+    if (
+      Option.exists(
+        Option.fromUndefinedOr(row.completionMetadata),
+        (stored) => stored.value.kind === metadata.kind && stored.value.version === metadata.version,
+      )
+    )
+      return;
     if (JSON.stringify(metadata).length > 32_768) return;
     await db.patch(row._id, { completionMetadata: { sampledAt, value: metadata } });
   },

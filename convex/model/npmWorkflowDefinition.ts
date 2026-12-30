@@ -131,7 +131,8 @@ function schemaInput(value: ts.Expression, source: ts.SourceFile, depth = 0): Co
     if (ts.isPropertyAccessExpression(callee)) {
       const method = callee.name.text;
       if (method === "pipe" || method === "check") return nested(callee.expression);
-      if (["OptionFromOptionalKey", "OptionFromNullOr", "optional", "optionalKey", "NullOr"].includes(method)) return nested(required(Arr.head(value.arguments)));
+      if (["OptionFromOptionalKey", "OptionFromNullOr", "optional", "optionalKey", "NullOr"].includes(method))
+        return nested(required(Arr.head(value.arguments)));
       if (method === "Literal" || method === "Literals") {
         const expression = required(Arr.head(value.arguments));
         const options = ts.isArrayLiteralExpression(expression) ? expression.elements : [expression];
@@ -156,14 +157,16 @@ function taskInputs(task: ts.Expression, settings: ts.SourceFile, sourceAt: (pat
   if (!ts.isCallExpression(struct) || !ts.isPropertyAccessExpression(struct.expression) || struct.expression.name.text !== "Struct") return invalid();
   const schema = properties(required(Arr.head(struct.arguments)), fields.source, budget);
   if (schema.size > 256) return invalid();
-  return publicInputs([...schema].map(([name, expression]): CompletionField => {
-    try {
-      return { name, input: schemaInput(expression, fields.source) };
-    } catch {
-      // A custom codec can still be supplied as JSON. It cannot safely offer a guessed set of values.
-      return { name, input: { _tag: "Json" } };
-    }
-  }));
+  return publicInputs(
+    [...schema].map(([name, expression]): CompletionField => {
+      try {
+        return { name, input: schemaInput(expression, fields.source) };
+      } catch {
+        // A custom codec can still be supplied as JSON. It cannot safely offer a guessed set of values.
+        return { name, input: { _tag: "Json" } };
+      }
+    }),
+  );
 }
 
 /** Reads the compiler's generated export list, generated Workflow.make call and its settings import as source data. */
@@ -209,10 +212,17 @@ export function publishedWorkflows(files: ReadonlyMap<string, Uint8Array>): Work
     const name = string(nameField.initializer, definition);
     if (name !== exported.name || names.has(name)) return invalid();
     names.add(name);
-    const spreads = config.properties.filter(ts.isSpreadAssignment).filter(({ expression }) =>
-      !(ts.isPropertyAccessExpression(expression) && ts.isIdentifier(expression.expression) &&
-        expression.expression.text === "Workflow" && expression.name.text === "WORKFLOW_DEFAULTS"),
-    );
+    const spreads = config.properties
+      .filter(ts.isSpreadAssignment)
+      .filter(
+        ({ expression }) =>
+          !(
+            ts.isPropertyAccessExpression(expression) &&
+            ts.isIdentifier(expression.expression) &&
+            expression.expression.text === "Workflow" &&
+            expression.name.text === "WORKFLOW_DEFAULTS"
+          ),
+      );
     const { expression: spread } = required(Arr.head(spreads));
     if (spreads.length !== 1 || !ts.isIdentifier(spread)) return invalid();
     const isUnsupported = (field: ts.PropertyName) => !ts.isIdentifier(field) || field.text === "resources";
