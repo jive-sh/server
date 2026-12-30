@@ -5,7 +5,9 @@ import { api, components, internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
 import { CALLBACK_PATH, oauthCallbackOf } from "./model/connectorOAuth";
 import { relyingParty } from "./model/ceremony";
+import { edgeInternalToken } from "./model/deploymentVariables";
 import { optionalField } from "./model/optionalField";
+import { parseOrganizationUuid } from "./model/organizationDomain";
 import { packageKindNamed, packageKinds } from "./packageIndex";
 
 /**
@@ -171,6 +173,61 @@ http.route({
       return Response.json({ error: "kind must be " + allowed + "." }, { status: 400, headers });
     }
     return Response.json(await ctx.runQuery(api.packageIndex.list, optionalField("kind", maybeKind)), { headers });
+  }),
+});
+
+/** Constant-time string comparison via SHA-256 digests so auth checks never leak token length or prefix timing. */
+async function tokensEqual(presented: string, expected: string): Promise<boolean> {
+  const encoder = new TextEncoder();
+  const [presentedHash, expectedHash] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(presented)),
+    crypto.subtle.digest("SHA-256", encoder.encode(expected)),
+  ]);
+  const a = new Uint8Array(presentedHash);
+  const b = new Uint8Array(expectedHash);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < a.length; i += 1) {
+    const byteA = Option.getOrElse(Option.fromUndefinedOr(a.at(i)), () => 0);
+    const byteB = Option.getOrElse(Option.fromUndefinedOr(b.at(i)), () => 0);
+    diff |= byteA ^ byteB;
+  }
+  return diff === 0;
+}
+
+/** Extracts a bearer secret from `Authorization: Bearer <token>`. */
+const bearerTokenOf = (headers: Headers): Option.Option<string> =>
+  pipe(
+    Option.fromNullOr(headers.get("authorization")),
+    Option.map(Str.trim),
+    Option.filter((header) => header.toLowerCase().startsWith("bearer ")),
+    Option.map((header) => header.slice("bearer ".length).trim()),
+    Option.filter(Str.isNonEmpty),
+  );
+
+/**
+ * `GET /internal/org-origin?uuid=<org-uuid>`: authenticated internal lookup for `@jive-sh/edge`'s `*.org.jive.sh`
+ * proxy, resolving an organization's immutable UUID to its current Convex HTTP site URL (`{ uuid, name, convexSiteUrl }`).
+ */
+export const INTERNAL_ORG_ORIGIN_PATH = "/internal/org-origin";
+http.route({
+  path: INTERNAL_ORG_ORIGIN_PATH,
+  method: "GET",
+  handler: httpAction(async (ctx, request) => {
+    const headers = { "cache-control": "no-store" };
+    const maybeExpected = edgeInternalToken();
+    const maybePresented = bearerTokenOf(request.headers);
+    if (Option.isNone(maybeExpected) || Option.isNone(maybePresented) || !(await tokensEqual(maybePresented.value, maybeExpected.value))) {
+      return Response.json({ error: "Unauthorized." }, { status: 401, headers });
+    }
+    const maybeUuid = Option.flatMap(Option.fromNullOr(new URL(request.url).searchParams.get("uuid")), parseOrganizationUuid);
+    if (Option.isNone(maybeUuid)) {
+      return Response.json({ error: "A valid organization uuid is required." }, { status: 400, headers });
+    }
+    const maybeOrigin = Option.fromNullOr(await ctx.runQuery(internal.organizations.originByUuid, { uuid: maybeUuid.value }));
+    if (Option.isNone(maybeOrigin)) {
+      return Response.json({ error: "Organization origin not found." }, { status: 404, headers });
+    }
+    return Response.json(maybeOrigin.value, { status: 200, headers });
   }),
 });
 

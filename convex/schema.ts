@@ -454,6 +454,8 @@ export default defineSchema({
     /** Once migrated, a revoked membership must never be recreated from the legacy owner field. */
     membershipsInitialized: v.optional(v.boolean()),
     name: v.string(),
+    /** Immutable RFC-4122 lowercase UUID identifying this organization (`<uuid>.org.jive.sh`). */
+    uuid: v.optional(v.string()),
     githubOwner: v.optional(v.object({ id: v.string(), login: v.string() })),
     convexServer: v.optional(convexServer),
     /** Legacy field from before 0.74.0; nothing writes here. Kept for existing production documents. */
@@ -484,6 +486,7 @@ export default defineSchema({
     usageLimitsSync: v.optional(storedUsageLimitsSync),
   })
     .index("by_name", ["name"])
+    .index("by_uuid", ["uuid"])
     .index("by_github_owner_id", ["githubOwner.id"])
     .index("by_owner_account", ["ownerAccountId"])
     .index("by_hosting_and_team", ["convexServer.hosting", "convexServer.team"]),

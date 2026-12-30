@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import { Array as Arr, Option } from "effect";
 import { internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { isConvexPackageIndexerDisabled } from "./model/deploymentVariables";
 import { readNpmCompletion, readNpmWorkflowMetadata } from "./model/npmWorkflowArchive";
 import { publishWorkflowMetadata, refreshWorkflowCatalog, workflowCatalogPage } from "./model/workflowCatalogReferences";
 
@@ -12,6 +13,7 @@ export const refresh = internalAction({
   args: { after: v.optional(v.string()) },
   returns: v.null(),
   handler: async (ctx, args) => {
+    if (isConvexPackageIndexerDisabled()) return;
     // The first batch starts before every name.
     const after = Option.getOrElse(Option.fromUndefinedOr(args.after), () => "");
     const page = await ctx.runQuery(workflowCatalogPage, { after });
@@ -37,6 +39,7 @@ export const refreshCompletions = internalAction({
   args: { kind: v.optional(v.union(v.literal("abstraction"), v.literal("connector"))), after: v.optional(v.string()) },
   returns: v.null(),
   handler: async (ctx, args) => {
+    if (isConvexPackageIndexerDisabled()) return;
     const kind = Option.getOrElse(Option.fromUndefinedOr(args.kind), () => "abstraction" as const);
     const after = Option.getOrElse(Option.fromUndefinedOr(args.after), () => "");
     const page = await ctx.runQuery(internal.workflowCatalogIndex.completionPage, { kind, after });

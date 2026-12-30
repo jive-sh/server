@@ -658,6 +658,7 @@ export type DataModel = {
             status: "failed";
             tier: "free" | "pro" | "scale";
           };
+      uuid?: string;
       _id: Id<"organizations">;
       _creationTime: number;
     };
@@ -694,7 +695,8 @@ export type DataModel = {
       | "usageLimitsSync.reason"
       | "usageLimitsSync.status"
       | "usageLimitsSync.syncedAt"
-      | "usageLimitsSync.tier";
+      | "usageLimitsSync.tier"
+      | "uuid";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
@@ -706,6 +708,7 @@ export type DataModel = {
       ];
       by_name: ["name", "_creationTime"];
       by_owner_account: ["ownerAccountId", "_creationTime"];
+      by_uuid: ["uuid", "_creationTime"];
     };
     searchIndexes: {};
     vectorIndexes: {};

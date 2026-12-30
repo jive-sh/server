@@ -9,6 +9,7 @@ import { validateDeployingRepository, type DeployingRepository } from "../convex
 import { SHARED_PIPELINE_WORKFLOW_REF } from "../convex/model/connectorPermissions";
 import { CONVEX_DEPLOYMENT_IMPLEMENTATION } from "../convex/model/convexServers";
 import { optionalField } from "../convex/model/optionalField";
+import { orgDomainOf, UUID_PATTERN } from "../convex/model/organizationDomain";
 import { NOT_A_MEMBER } from "../convex/model/organizationMembership";
 import { NOT_THE_OWNER } from "../convex/model/organizationOwner";
 import { NOT_SIGNED_IN } from "../convex/model/sessions";
@@ -192,8 +193,12 @@ describe("repo-creates-org: organizations:create with repository", () => {
       convexServer: { hosting: "managed" },
       repository: OZYMAN42_REPO,
     });
+    const createdUuid = Option.getOrThrow(Option.fromUndefinedOr(created.uuid));
+    expect(createdUuid).toMatch(UUID_PATTERN);
     expect(created).toEqual({
       name: "ozyman42",
+      uuid: createdUuid,
+      domain: orgDomainOf(createdUuid),
       convexServer: { hosting: "managed", url: DEPLOYMENT_URL },
       repository: { owner: "ozyman42", name: "jive-organization" },
       awaitingFirstDeploy: true,
@@ -229,11 +234,13 @@ describe("repo-creates-org: organizations:create with repository", () => {
     );
     expect(Option.fromUndefinedOr(creation.bootstrapQueued)).toEqual(Option.none());
 
-    // organizations:list exposes awaitingFirstDeploy: true and deployingRepository until the first deploy completes.
+    // organizations:list exposes awaitingFirstDeploy: true, deployingRepository, uuid, and domain until the first deploy completes.
     const listed = await t.query(api.organizations.list, { sessionToken: "owner" });
     expect(listed).toEqual([
       {
         name: "ozyman42",
+        uuid: createdUuid,
+        domain: orgDomainOf(createdUuid),
         codeRepositories: [{ owner: "ozyman42", name: "jive-organization" }],
         convexServer: { hosting: "managed", url: DEPLOYMENT_URL },
         awaitingFirstDeploy: true,
@@ -310,8 +317,12 @@ describe("repo-creates-org: organizations:create with repository", () => {
       convexServer: { hosting: "selfHosted", url: selfUrl, adminKey: SELF_HOSTED_ADMIN_KEY },
       repository: OZYMAN42_REPO,
     });
+    const createdUuid = Option.getOrThrow(Option.fromUndefinedOr(created.uuid));
+    expect(createdUuid).toMatch(UUID_PATTERN);
     expect(created).toEqual({
       name: "ozyman42",
+      uuid: createdUuid,
+      domain: orgDomainOf(createdUuid),
       convexServer: { hosting: "selfHosted", url: selfUrl },
       repository: { owner: "ozyman42", name: "jive-organization" },
       awaitingFirstDeploy: true,

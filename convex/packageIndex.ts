@@ -2,6 +2,7 @@ import { v, type Infer } from "convex/values";
 import { Array as Arr, Option, Result, Schema } from "effect";
 import { internal } from "./_generated/api";
 import { internalAction, internalMutation, query, type DatabaseReader } from "./_generated/server";
+import { isConvexPackageIndexerDisabled } from "./model/deploymentVariables";
 
 const conventions = [
   { prefix: "jive-abstract-", kind: "abstraction" },
@@ -160,6 +161,7 @@ export const refresh = internalAction({
   args: {},
   returns: v.number(),
   handler: async (ctx): Promise<number> => {
+    if (isConvexPackageIndexerDisabled()) return 0;
     const firstSeenAt = Date.now();
     let added = 0;
     const listed: Array<string> = [];

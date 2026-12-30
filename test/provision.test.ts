@@ -21,6 +21,7 @@ import { Array as Arr, Option, Schema, Struct } from "effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { fieldsOf, firstOf, lastOf, matched, maybe, nthOf, present, printedFields, printedRows, printedText, refusal } from "./support/calls";
 import { optionalField } from "../convex/model/optionalField";
+import { orgDomainOf, UUID_PATTERN } from "../convex/model/organizationDomain";
 
 /**
  * A pipeline signing in (`pipelineSessions:signIn`) and `packages:provision` end to end, inside Convex's runtime:
@@ -1251,8 +1252,13 @@ describe("organizations and their Convex servers", () => {
         },
         repo,
       );
+      const createdValue = fieldsOf(created.body.value);
+      const createdUuid = Schema.decodeUnknownSync(Schema.String)(createdValue["uuid"]);
+      expect(createdUuid).toMatch(UUID_PATTERN);
       expect(created.body.value).toEqual({
         name,
+        uuid: createdUuid,
+        domain: orgDomainOf(createdUuid),
         convexServer: { hosting: "selfHosted", url: "https://convex.acme.example" },
         repository: { owner: repo.owner, name: repo.name },
         awaitingFirstDeploy: true,
@@ -1260,6 +1266,8 @@ describe("organizations and their Convex servers", () => {
       const listed = await new ConvexHttpClient(convexUrl).query(api.organizations.list, { sessionToken: person.sessionToken });
       expect(Option.getOrThrow(Arr.findFirst(listed, (organization) => organization.name === name))).toEqual({
         name,
+        uuid: createdUuid,
+        domain: orgDomainOf(createdUuid),
         codeRepositories: [{ owner: repo.owner, name: repo.name }],
         convexServer: { hosting: "selfHosted", url: "https://convex.acme.example" },
         awaitingFirstDeploy: true,
@@ -1350,8 +1358,13 @@ describe("organizations and their Convex servers", () => {
       expect(lastOf(convexCloud.projects)).toEqual({ id: deployment.projectId, slug: name, team: CONVEX_TEAM });
       // Its project's default production: with none, Convex's dashboard creates a second one when someone opens that page.
       expect(deployment).toMatchObject({ deploymentType: "prod", kind: "cloud", reference: "production", region: "aws-us-east-1", isDefault: true });
+      const createdValue = fieldsOf(created.body.value);
+      const createdUuid = Schema.decodeUnknownSync(Schema.String)(createdValue["uuid"]);
+      expect(createdUuid).toMatch(UUID_PATTERN);
       expect(created.body.value).toEqual({
         name,
+        uuid: createdUuid,
+        domain: orgDomainOf(createdUuid),
         convexServer: { hosting: "managed", url: deployment.deploymentUrl },
         repository: { owner: repo.owner, name: repo.name },
         awaitingFirstDeploy: true,

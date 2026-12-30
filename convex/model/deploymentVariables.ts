@@ -14,3 +14,9 @@ export const convexTeam = (): Option.Option<number> =>
 
 /** That team's access token. */
 export const convexTeamAccessToken = (): Option.Option<string> => deploymentVariable("CONVEX_TEAM_ACCESS_TOKEN");
+
+/** Shared bearer secret authenticating `@jive-sh/edge` internal origin lookups (`GET /internal/org-origin`). */
+export const edgeInternalToken = (): Option.Option<string> => deploymentVariable("EDGE_INTERNAL_TOKEN");
+
+/** Whether periodic npm package and workflow catalog indexing has been offloaded from Convex crons. */
+export const isConvexPackageIndexerDisabled = (): boolean => Option.contains(deploymentVariable("DISABLE_CONVEX_PACKAGE_INDEXER"), "true");

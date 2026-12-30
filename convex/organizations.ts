@@ -2,7 +2,7 @@ import { ConvexError, v, type Infer } from "convex/values";
 import { Array as Arr, Option, Result, Schema, Struct, pipe } from "effect";
 import { components, internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
-import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type DatabaseReader } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type DatabaseReader } from "./_generated/server";
 import { snapshotOf } from "./organizationSnapshots";
 import {
   CONVEX_DEPLOYMENT_IMPLEMENTATION,
@@ -50,6 +50,8 @@ import {
 import { isRegisteredName } from "./model/registrations";
 import { extendedSession, liveSession, notSignedIn } from "./model/sessions";
 import { initializeOwnerMembership, isOwnerOf, membershipIn, NOT_A_MEMBER, organizationNamed, organizationsForMember } from "./model/organizationMembership";
+import { convexSiteHostOf, convexSiteUrlOf, generateOrganizationUuid, orgDomainOf, parseOrganizationUuid } from "./model/organizationDomain";
+import { orgDnsConfig, resolveOrgDnsTarget, upsertOrgDnsCname } from "./model/orgDns";
 import { workflowCatalog as workflowCatalogAnswer, type PublishedWorkflowMetadata } from "./model/workflowCatalog";
 
 /**
@@ -64,6 +66,8 @@ export const list = query({
   returns: v.array(
     v.object({
       name: v.string(),
+      uuid: v.optional(v.string()),
+      domain: v.optional(v.string()),
       codeRepositories: v.array(v.object({ owner: v.string(), name: v.string() })),
       convexServer: v.optional(publicConvexServer),
       awaitingFirstDeploy: v.boolean(),
@@ -86,8 +90,11 @@ export const list = query({
             ({ owner, name }) => ({ owner, name }),
           ),
         );
+        const maybeUuid = Option.fromUndefinedOr(organization.uuid);
         return {
           name: organization.name,
+          ...optionalField("uuid", maybeUuid),
+          ...optionalField("domain", Option.map(maybeUuid, orgDomainOf)),
           codeRepositories: repositories.map(({ owner, name }) => ({ owner, name })),
           ...optionalField("convexServer", Option.map(Option.fromUndefinedOr(organization.convexServer), publicConvexServerOf)),
           awaitingFirstDeploy: Option.contains(Option.fromUndefinedOr(organization.awaitingFirstDeploy), true),
@@ -199,6 +206,8 @@ export const create = action({
   },
   returns: v.object({
     name: v.string(),
+    uuid: v.optional(v.string()),
+    domain: v.optional(v.string()),
     convexServer: publicConvexServer,
     repository: v.object({ owner: v.string(), name: v.string() }),
     awaitingFirstDeploy: v.boolean(),
@@ -291,8 +300,12 @@ export const create = action({
       if (committed.status === "committed") maybeStarterCommitSha = Option.some(committed.commitSha);
     }
 
+    const maybeUuid = Option.fromNullOr(await ctx.runQuery(internal.organizations.uuidOfName, { name }));
+
     return {
       name,
+      ...optionalField("uuid", maybeUuid),
+      ...optionalField("domain", Option.map(maybeUuid, orgDomainOf)),
       convexServer: publicServer,
       repository: publicRepository,
       awaitingFirstDeploy: true,
@@ -665,6 +678,7 @@ export const insert = internalMutation({
     const paidByCreator = convexServer.hosting === "managed" && Option.exists(maybeCreator, (creator) => !isPlatformAdmin(creator));
     const organizationId = await ctx.db.insert("organizations", {
       name,
+      uuid: generateOrganizationUuid(),
       convexServer,
       createdByAccountId,
       ownerAccountId: createdByAccountId,
@@ -686,6 +700,7 @@ export const insert = internalMutation({
     }
     await initializeOwnerMembership(ctx.db, Option.getOrThrow(Option.fromNullOr(await ctx.db.get(organizationId))));
     await ctx.db.insert("resourceImplementations", { organizationId, kind: "convex-deployment", implementation: CONVEX_DEPLOYMENT_IMPLEMENTATION });
+    await ctx.scheduler.runAfter(0, internal.organizations.provisionOrgDns, { organizationId });
     return organizationId;
   },
 });
@@ -987,5 +1002,238 @@ export const initializeMemberships = internalMutation({
     for (const organization of await ctx.db.query("organizations").withIndex("by_creation_time").take(4096)) {
       await initializeOwnerMembership(ctx.db, organization);
     }
+  },
+});
+
+const encodeNoUuid = Schema.encodeSync(Schema.Tuple([Schema.Literal("uuid"), Schema.OptionFromUndefinedOr(Schema.Never)]));
+const encodeDnsCursor = Schema.encodeSync(Schema.Struct({ cursor: Schema.OptionFromNullOr(Schema.String) }));
+const BACKFILL_UUID_BATCH_SIZE = 100;
+const DNS_RECONCILE_PAGE_SIZE = 64;
+
+/** Public read-only lookup of an organization's non-sensitive domain identity by its immutable UUID. */
+export const byUuid = query({
+  args: { uuid: v.string() },
+  returns: v.union(v.null(), v.object({ uuid: v.string(), name: v.string(), domain: v.string() })),
+  handler: async (ctx, { uuid }) => {
+    const maybeNormalized = parseOrganizationUuid(uuid);
+    if (Option.isNone(maybeNormalized)) return;
+    const normalized = maybeNormalized.value;
+    const maybeOrganization = Option.fromNullOr(
+      await ctx.db
+        .query("organizations")
+        .withIndex("by_uuid", (q) => q.eq("uuid", normalized))
+        .unique(),
+    );
+    return Option.match(maybeOrganization, {
+      onNone: () => {},
+      onSome: (organization) => ({
+        uuid: normalized,
+        name: organization.name,
+        domain: orgDomainOf(normalized),
+      }),
+    });
+  },
+});
+
+/** Reads an organization's immutable UUID by name, for internal creation flows. */
+export const uuidOfName = internalQuery({
+  args: { name: v.string() },
+  returns: v.union(v.null(), v.string()),
+  handler: async (ctx, { name }) =>
+    Option.match(
+      Option.flatMapNullishOr(await organizationNamed(ctx.db, name), (organization) => organization.uuid),
+      { onNone: () => {}, onSome: (uuid) => uuid },
+    ),
+});
+
+/** Resolves an organization's immutable UUID to its current Convex HTTP site origin for authenticated edge proxying. */
+export const originByUuid = internalQuery({
+  args: { uuid: v.string() },
+  returns: v.union(v.null(), v.object({ uuid: v.string(), name: v.string(), convexSiteUrl: v.string() })),
+  handler: async (ctx, { uuid }) => {
+    const maybeNormalized = parseOrganizationUuid(uuid);
+    if (Option.isNone(maybeNormalized)) return;
+    const normalized = maybeNormalized.value;
+    const maybeOrganization = Option.fromNullOr(
+      await ctx.db
+        .query("organizations")
+        .withIndex("by_uuid", (q) => q.eq("uuid", normalized))
+        .unique(),
+    );
+    if (Option.isNone(maybeOrganization)) return;
+    const maybeSiteUrl = Option.flatMap(
+      Option.flatMapNullishOr(Option.fromUndefinedOr(maybeOrganization.value.convexServer), (server) => server.url),
+      convexSiteUrlOf,
+    );
+    return Option.match(maybeSiteUrl, {
+      onNone: () => {},
+      onSome: (convexSiteUrl) => ({
+        uuid: normalized,
+        name: maybeOrganization.value.name,
+        convexSiteUrl,
+      }),
+    });
+  },
+});
+
+/**
+ * Idempotently assigns an immutable RFC-4122 lowercase UUID to legacy organizations missing `uuid`, in bounded batches
+ * of 100 rows using the `by_uuid` index (zero unbounded scans). Existing UUIDs are never overwritten.
+ */
+export const backfillMissingUuids = internalMutation({
+  args: {},
+  returns: v.object({ updated: v.number(), hasMore: v.boolean() }),
+  handler: async (ctx) => {
+    const missing = await ctx.db
+      .query("organizations")
+      .withIndex("by_uuid", (q) => q.eq(...encodeNoUuid(["uuid", Option.none()])))
+      .take(BACKFILL_UUID_BATCH_SIZE);
+    let updated = 0;
+    for (const organization of missing) {
+      if (Option.isSome(Option.fromUndefinedOr(organization.uuid))) continue;
+      await ctx.db.patch(organization._id, { uuid: generateOrganizationUuid() });
+      updated += 1;
+    }
+    return { updated, hasMore: missing.length === BACKFILL_UUID_BATCH_SIZE };
+  },
+});
+
+const orgDnsTargetRecord = v.object({
+  organizationId: v.id("organizations"),
+  name: v.string(),
+  uuid: v.optional(v.string()),
+  convexSiteHost: v.optional(v.string()),
+});
+
+/** Reads one organization's UUID and Convex site hostname for DNS CNAME provisioning. */
+export const dnsTarget = internalQuery({
+  args: { organizationId: v.id("organizations") },
+  returns: v.union(v.null(), orgDnsTargetRecord),
+  handler: async (ctx, { organizationId }) => {
+    const maybeOrganization = Option.fromNullOr(await ctx.db.get(organizationId));
+    if (Option.isNone(maybeOrganization)) return;
+    const organization = maybeOrganization.value;
+    const maybeSiteHost = Option.flatMap(
+      Option.flatMapNullishOr(Option.fromUndefinedOr(organization.convexServer), (server) => server.url),
+      convexSiteHostOf,
+    );
+    return {
+      organizationId: organization._id,
+      name: organization.name,
+      ...optionalField("uuid", Option.fromUndefinedOr(organization.uuid)),
+      ...optionalField("convexSiteHost", maybeSiteHost),
+    };
+  },
+});
+
+const orgDnsTargetsPageAnswer = v.object({
+  organizationIds: v.array(v.id("organizations")),
+  cursor: v.union(v.string(), v.null()),
+});
+
+/** Paginated list of organization IDs for bounded DNS reconciliation (zero unbounded scans). */
+export const dnsTargetsPage = internalQuery({
+  args: { cursor: v.union(v.string(), v.null()) },
+  returns: orgDnsTargetsPageAnswer,
+  handler: async (ctx, args) => {
+    const page = await ctx.db
+      .query("organizations")
+      .withIndex("by_creation_time")
+      .paginate({ ...args, numItems: DNS_RECONCILE_PAGE_SIZE });
+    return {
+      organizationIds: page.page.map(({ _id }) => _id),
+      ...encodeDnsCursor({ cursor: page.isDone ? Option.none() : Option.some(page.continueCursor) }),
+    };
+  },
+});
+
+const provisionOrgDnsResult = v.union(
+  v.object({
+    status: v.union(v.literal("created"), v.literal("updated"), v.literal("unchanged")),
+    recordId: v.string(),
+    domain: v.string(),
+    target: v.string(),
+    proxied: v.boolean(),
+  }),
+  v.object({ status: v.literal("skipped"), reason: v.string() }),
+  v.object({ status: v.literal("failed"), reason: v.string() }),
+);
+
+/**
+ * Idempotently creates or updates `<org-uuid>.org.jive.sh` in Cloudflare DNS.
+ * Fails open cleanly (`status: "skipped"`) when Cloudflare env vars are not configured so org creation never crashes.
+ */
+export const provisionOrgDns = internalAction({
+  args: { organizationId: v.id("organizations") },
+  returns: provisionOrgDnsResult,
+  handler: async (ctx, { organizationId }): Promise<Infer<typeof provisionOrgDnsResult>> => {
+    const maybeConfig = orgDnsConfig();
+    if (Option.isNone(maybeConfig)) {
+      return { status: "skipped", reason: "Cloudflare DNS credentials are not configured on this server." };
+    }
+    const maybeRecord = Option.fromNullOr(await ctx.runQuery(internal.organizations.dnsTarget, { organizationId }));
+    if (Option.isNone(maybeRecord)) {
+      return { status: "skipped", reason: "Organization no longer exists." };
+    }
+    const record = maybeRecord.value;
+    const maybeUuid = Option.flatMap(Option.fromUndefinedOr(record.uuid), parseOrganizationUuid);
+    if (Option.isNone(maybeUuid)) {
+      return { status: "skipped", reason: "Organization does not have an assigned UUID yet." };
+    }
+    const maybeTarget = resolveOrgDnsTarget({
+      config: maybeConfig.value,
+      maybeConvexSiteHost: Option.fromUndefinedOr(record.convexSiteHost),
+    });
+    if (Option.isNone(maybeTarget)) {
+      return { status: "skipped", reason: "Organization has no Convex site hostname for unproxied DNS." };
+    }
+    const outcome = await upsertOrgDnsCname({
+      config: maybeConfig.value,
+      uuid: maybeUuid.value,
+      target: maybeTarget.value,
+    });
+    if (outcome.status === "failed") {
+      console.error(`Failed to provision DNS for organization "${record.name}" (${maybeUuid.value}): ${outcome.reason}`);
+    }
+    return outcome;
+  },
+});
+
+const reconcileAllOrgDnsResult = v.object({
+  configured: v.boolean(),
+  created: v.number(),
+  updated: v.number(),
+  unchanged: v.number(),
+  skipped: v.number(),
+  failed: v.number(),
+});
+
+/** Reconciles `<org-uuid>.org.jive.sh` Cloudflare CNAME records across all existing organizations in bounded pages. */
+export const reconcileAllOrgDns = internalAction({
+  args: {},
+  returns: reconcileAllOrgDnsResult,
+  handler: async (ctx): Promise<Infer<typeof reconcileAllOrgDnsResult>> => {
+    if (Option.isNone(orgDnsConfig())) {
+      return { configured: false, created: 0, updated: 0, unchanged: 0, skipped: 0, failed: 0 };
+    }
+    let created = 0;
+    let updated = 0;
+    let unchanged = 0;
+    let skipped = 0;
+    let failed = 0;
+    let maybeCursor: Option.Option<string> = Option.none();
+    do {
+      const page: Infer<typeof orgDnsTargetsPageAnswer> = await ctx.runQuery(internal.organizations.dnsTargetsPage, encodeDnsCursor({ cursor: maybeCursor }));
+      for (const organizationId of page.organizationIds) {
+        const result: Infer<typeof provisionOrgDnsResult> = await ctx.runAction(internal.organizations.provisionOrgDns, { organizationId });
+        if (result.status === "created") created += 1;
+        else if (result.status === "updated") updated += 1;
+        else if (result.status === "unchanged") unchanged += 1;
+        else if (result.status === "skipped") skipped += 1;
+        else failed += 1;
+      }
+      maybeCursor = Option.fromNullOr(page.cursor);
+    } while (Option.isSome(maybeCursor));
+    return { configured: true, created, updated, unchanged, skipped, failed };
   },
 });

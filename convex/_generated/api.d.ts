@@ -1056,6 +1056,12 @@ export declare const api: {
         };
       }
     >;
+    byUuid: FunctionReference<
+      "query",
+      "public",
+      { uuid: string },
+      null | { domain: string; name: string; uuid: string }
+    >;
     connectorGroups: FunctionReference<
       "query",
       "public",
@@ -1154,9 +1160,11 @@ export declare const api: {
         convexServer:
           | { hosting: "managed"; url: string }
           | { hosting: "selfHosted"; url: string };
+        domain?: string;
         name: string;
         repository: { name: string; owner: string };
         starterCommitSha?: string;
+        uuid?: string;
       }
     >;
     list: FunctionReference<
@@ -1170,7 +1178,9 @@ export declare const api: {
           | { hosting: "managed"; url: string }
           | { hosting: "selfHosted"; url: string };
         deployingRepository?: { name: string; owner: string };
+        domain?: string;
         name: string;
+        uuid?: string;
       }>
     >;
     remove: FunctionReference<
@@ -2459,6 +2469,12 @@ export declare const internal: {
     >;
   };
   organizations: {
+    backfillMissingUuids: FunctionReference<
+      "mutation",
+      "internal",
+      {},
+      { hasMore: boolean; updated: number }
+    >;
     bindConvexServer: FunctionReference<
       "mutation",
       "internal",
@@ -2548,6 +2564,23 @@ export declare const internal: {
         }
       | { reason: string; status: "refused" }
     >;
+    dnsTarget: FunctionReference<
+      "query",
+      "internal",
+      { organizationId: Id<"organizations"> },
+      null | {
+        convexSiteHost?: string;
+        name: string;
+        organizationId: Id<"organizations">;
+        uuid?: string;
+      }
+    >;
+    dnsTargetsPage: FunctionReference<
+      "query",
+      "internal",
+      { cursor: string | null },
+      { cursor: string | null; organizationIds: Array<Id<"organizations">> }
+    >;
     initializeMemberships: FunctionReference<"mutation", "internal", {}, null>;
     insert: FunctionReference<
       "mutation",
@@ -2614,6 +2647,12 @@ export declare const internal: {
         withoutOwner: number;
       }
     >;
+    originByUuid: FunctionReference<
+      "query",
+      "internal",
+      { uuid: string },
+      null | { convexSiteUrl: string; name: string; uuid: string }
+    >;
     ownedManagedServers: FunctionReference<
       "query",
       "internal",
@@ -2642,6 +2681,33 @@ export declare const internal: {
         existingOrganizationId?: Id<"organizations">;
       }
     >;
+    provisionOrgDns: FunctionReference<
+      "action",
+      "internal",
+      { organizationId: Id<"organizations"> },
+      | {
+          domain: string;
+          proxied: boolean;
+          recordId: string;
+          status: "created" | "updated" | "unchanged";
+          target: string;
+        }
+      | { reason: string; status: "skipped" }
+      | { reason: string; status: "failed" }
+    >;
+    reconcileAllOrgDns: FunctionReference<
+      "action",
+      "internal",
+      {},
+      {
+        configured: boolean;
+        created: number;
+        failed: number;
+        skipped: number;
+        unchanged: number;
+        updated: number;
+      }
+    >;
     recordConvexServer: FunctionReference<
       "mutation",
       "internal",
@@ -2667,6 +2733,12 @@ export declare const internal: {
       "internal",
       { organizationName: string },
       boolean
+    >;
+    uuidOfName: FunctionReference<
+      "query",
+      "internal",
+      { name: string },
+      null | string
     >;
   };
   organizationSnapshots: {

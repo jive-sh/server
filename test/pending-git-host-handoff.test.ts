@@ -10,6 +10,7 @@ import type { DeployingRepository } from "../convex/model/codeRepositories";
 import { SHARED_PIPELINE_WORKFLOW_REF } from "../convex/model/connectorPermissions";
 import { PENDING_CONNECTION_TTL_MS } from "../convex/model/gitHostConnectors";
 import { optionalField } from "../convex/model/optionalField";
+import { orgDomainOf, UUID_PATTERN } from "../convex/model/organizationDomain";
 import { NOT_SIGNED_IN } from "../convex/model/sessions";
 import { sha256Hex, toBase64 } from "../convex/model/tokens";
 import schema from "../convex/schema";
@@ -455,8 +456,12 @@ describe("pending git-host connector setup, repo listing, starter commit & OIDC 
       repository: PERSONAL_REPO,
       pendingConnectionId,
     });
+    const createdUuid = Option.getOrThrow(Option.fromUndefinedOr(created.uuid));
+    expect(createdUuid).toMatch(UUID_PATTERN);
     expect(created).toEqual({
       name: "alice-org",
+      uuid: createdUuid,
+      domain: orgDomainOf(createdUuid),
       convexServer: { hosting: "managed", url: DEPLOYMENT_URL },
       repository: { owner: "alice", name: "alice-org" },
       awaitingFirstDeploy: true,
@@ -512,10 +517,12 @@ describe("pending git-host connector setup, repo listing, starter commit & OIDC 
     await expect(t.query(api.organizations.requiredResources, { sessionToken: "bob", name: "alice-org" })).rejects.toThrow();
     await expect(t.query(api.organizations.requiredResources, { sessionToken: "dead", name: "alice-org" })).rejects.toThrow(new ConvexError(NOT_SIGNED_IN));
 
-    // organizations:list shows awaitingFirstDeploy: true & deployingRepository.
+    // organizations:list shows awaitingFirstDeploy: true, deployingRepository, uuid & domain.
     expect(await t.query(api.organizations.list, { sessionToken: "alice" })).toEqual([
       {
         name: "alice-org",
+        uuid: createdUuid,
+        domain: orgDomainOf(createdUuid),
         codeRepositories: [{ owner: "alice", name: "alice-org" }],
         convexServer: { hosting: "managed", url: DEPLOYMENT_URL },
         awaitingFirstDeploy: true,
@@ -629,6 +636,8 @@ describe("pending git-host connector setup, repo listing, starter commit & OIDC 
     expect(await t.query(api.organizations.list, { sessionToken: "alice" })).toEqual([
       {
         name: "alice-org",
+        uuid: createdUuid,
+        domain: orgDomainOf(createdUuid),
         codeRepositories: [
           { owner: "alice", name: "alice-org" },
           { owner: "alice", name: "sibling-repo" },

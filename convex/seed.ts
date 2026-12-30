@@ -3,6 +3,7 @@ import { Option } from "effect";
 import type { Id } from "./_generated/dataModel";
 import { internalMutation, type DatabaseWriter } from "./_generated/server";
 import { usernameFor } from "./model/naming";
+import { generateOrganizationUuid } from "./model/organizationDomain";
 import { organizationNamed } from "./model/organizationMembership";
 import { isUsernameTaken } from "./model/usernames";
 import { maySeedAdopt } from "./model/organizationOwner";
@@ -12,7 +13,7 @@ import { installedImplementation, provisionableKind } from "./model/resourceKind
 /** The organization of that name, made when there is none. Never takes over one a person made. */
 async function registeredOrganization(db: DatabaseWriter, name: string): Promise<Id<"organizations">> {
   const maybeExisting = await organizationNamed(db, name);
-  if (Option.isNone(maybeExisting)) return await db.insert("organizations", { name, seeded: true });
+  if (Option.isNone(maybeExisting)) return await db.insert("organizations", { name, seeded: true, uuid: generateOrganizationUuid() });
   if (!maySeedAdopt(maybeExisting.value)) throw new Error(`the organization ${name} was created by a person, so no registration adopts it`);
   return maybeExisting.value._id;
 }
