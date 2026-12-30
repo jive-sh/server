@@ -149,6 +149,17 @@ http.route({
 });
 
 http.route({
+  path: "/completion-index",
+  method: "GET",
+  handler: httpAction(async (ctx) => {
+    const body = await ctx.runQuery(internal.workflowCatalogIndex.completionIndex, {});
+    return new Response(body, {
+      headers: { "content-type": "application/json", "access-control-allow-origin": "*", "cache-control": "public, max-age=60" },
+    });
+  }),
+});
+
+http.route({
   path: "/package-index",
   method: "GET",
   handler: httpAction(async (ctx, request) => {

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { convexTest } from "convex-test";
-import { api } from "../convex/_generated/api";
+import { api, internal } from "../convex/_generated/api";
 import { publishWorkflowMetadata, refreshWorkflowCatalog, workflowCatalogPage } from "../convex/model/workflowCatalogReferences";
 import schema from "../convex/schema";
 import { Option } from "effect";
@@ -83,4 +83,36 @@ test("a package that npm no longer serves remains indexed but is unavailable for
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("completion-index serves versioned public fields without installation data and ignores older refreshes", async () => {
+  const t = await fixture();
+  const inputs = [{ name: "enabled", input: { _tag: "Boolean" as const } }];
+  const methods = [{ id: "browser", inputs: [{ name: "region", input: { _tag: "Choice" as const, options: ["us", "ca"] } }] }];
+  const version = "1.0.1";
+  const abstraction = "jive-abstract-sample";
+  const connector = "jive-connector-sample";
+  const workflow = "jive-agentic-workflow-sample";
+  const publish = internal.workflowCatalogIndex.publishCompletion;
+  await t.mutation(publish, { name: abstraction, sampledAt: 3, metadata: { kind: "abstraction", version, inputs } });
+  await t.mutation(publish, { name: abstraction, sampledAt: 2, metadata: { kind: "unavailable", version: "1.0.0" } });
+  await t.mutation(publish, { name: connector, sampledAt: 3, metadata: { kind: "connector", version, methods } });
+  await t.mutation(publishWorkflowMetadata, {
+    name: workflow,
+    sampledAt: 3,
+    metadata: { status: "ready", version, workflows: [{ name: "sample", inputs, resources: [{ name: "inbox", provider: "mail", type: "box" }] }] },
+  });
+  const response = await t.fetch("/completion-index");
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({
+    format: 1,
+    packages: [
+      { name: abstraction, kind: "abstraction", version, inputs },
+      { name: workflow, kind: "workflow", version, workflows: [{ name: "sample", inputs }] },
+      { name: connector, kind: "connector", version, methods },
+    ],
+  });
+  expect(await t.query(api.packageIndex.list, {})).toEqual(packages);
+  await t.mutation(publish, { name: connector, sampledAt: 4, metadata: { kind: "unavailable", version } });
+  expect(await (await t.fetch("/completion-index")).text()).not.toContain(connector);
 });

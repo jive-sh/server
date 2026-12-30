@@ -74,6 +74,7 @@ its account and passkey.
 | `accounts:setPreferences` | mutation | Update the supplied appearance, theme, or tabStyle fields and return the current preferences. Omitted fields keep their previous values |
 | `packageIndex:list` | public query | List indexed npm packages with optional `kind`. Returns `{ name, kind, firstSeenAt, npmUrl }[]` in name order |
 | `GET <site>/package-index` | public HTTP | The same JSON array. Optionally pass `?kind=abstraction`, `?kind=connector`, `?kind=resource-provider`, or `?kind=workflow` |
+| `GET <site>/completion-index` | public HTTP | Versioned package names and typed inputs for local shell completion. See [Shell completion](#shell-completion). |
 | `workflows:list` | query | Compatibility read for older apps, returning workflow names and npm links |
 | `sessions:signOut` | mutation | Signs out the device that presents it: every session it holds |
 | `signInRequests:open`, `:describe`, `:claim`, `:addCaller` | action, query, action, action | Sign a program in (below) |
@@ -853,3 +854,10 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   `backend-convex.provisionWithJive: null`, without trusted publishing, until the npm connector can answer npm's
   second factor (Alex, 2026-10-31: "rely on npm tokens with no trusted publishing until Grok's work on a cloud based
   security key embedded in the npm connector is done").
+
+
+## Shell completion
+
+`GET <site>/completion-index` returns `{ format: 1, packages: [...] }`. Each package has its npm `name`, `version` and `kind`. Abstractions carry `inputs`, connectors carry `methods` with an ID and inputs, and workflow packages carry `workflows` with a name and task inputs. An input has a `name` and an `input` tagged `FreeText`, `Choice` (with `options`), `Number`, `Boolean` or `Json`.
+
+Every five minutes the server checks releases of indexed packages. It reads manifests and integrity-checked archives as data, without running package code. It extracts template replacements, static create choices, connector declarations and workflow task schemas. Only statically readable choices can suggest values. Organization memberships, installed versions and connected accounts stay outside this public catalog.

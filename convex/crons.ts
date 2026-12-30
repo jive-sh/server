@@ -8,6 +8,7 @@ const crons = cronJobs();
 crons.daily("delete old login history", { hourUTC: 9, minuteUTC: 17 }, internal.linkedDevices.prune, {});
 
 crons.interval("index public npm package names", { minutes: 1 }, internal.packageIndex.refresh, {});
+crons.interval("read published CLI inputs", { minutes: 5 }, internal.workflowCatalogSync.refreshCompletions, {});
 crons.interval("read published workflow definitions", { minutes: 5 }, refreshWorkflowCatalog, {});
 
 crons.hourly("delete old feedback activity", { minuteUTC: 47 }, internal.feedback.pruneActivity, {});

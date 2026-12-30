@@ -3154,6 +3154,13 @@ export declare const internal: {
     >;
   };
   workflowCatalogIndex: {
+    completionIndex: FunctionReference<"query", "internal", {}, string>;
+    completionPage: FunctionReference<
+      "query",
+      "internal",
+      { after: string; kind: "abstraction" | "connector" },
+      Array<{ name: string; version?: string }>
+    >;
     page: FunctionReference<
       "query",
       "internal",
@@ -3164,6 +3171,15 @@ export declare const internal: {
               status: "ready";
               version: string;
               workflows: Array<{
+                inputs?: Array<{
+                  input:
+                    | { _tag: "FreeText" }
+                    | { _tag: "Choice"; options: Array<string> }
+                    | { _tag: "Number" }
+                    | { _tag: "Boolean" }
+                    | { _tag: "Json" };
+                  name: string;
+                }>;
                 name: string;
                 resources: Array<{
                   name: string;
@@ -3185,6 +3201,15 @@ export declare const internal: {
               status: "ready";
               version: string;
               workflows: Array<{
+                inputs?: Array<{
+                  input:
+                    | { _tag: "FreeText" }
+                    | { _tag: "Choice"; options: Array<string> }
+                    | { _tag: "Number" }
+                    | { _tag: "Boolean" }
+                    | { _tag: "Json" };
+                  name: string;
+                }>;
                 name: string;
                 resources: Array<{
                   name: string;
@@ -3199,9 +3224,55 @@ export declare const internal: {
       },
       null
     >;
+    publishCompletion: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        metadata:
+          | {
+              inputs: Array<{
+                input:
+                  | { _tag: "FreeText" }
+                  | { _tag: "Choice"; options: Array<string> }
+                  | { _tag: "Number" }
+                  | { _tag: "Boolean" }
+                  | { _tag: "Json" };
+                name: string;
+              }>;
+              kind: "abstraction";
+              version: string;
+            }
+          | {
+              kind: "connector";
+              methods: Array<{
+                id: string;
+                inputs: Array<{
+                  input:
+                    | { _tag: "FreeText" }
+                    | { _tag: "Choice"; options: Array<string> }
+                    | { _tag: "Number" }
+                    | { _tag: "Boolean" }
+                    | { _tag: "Json" };
+                  name: string;
+                }>;
+              }>;
+              version: string;
+            }
+          | { kind: "unavailable"; version: string };
+        name: string;
+        sampledAt: number;
+      },
+      null
+    >;
   };
   workflowCatalogSync: {
     refresh: FunctionReference<"action", "internal", { after?: string }, null>;
+    refreshCompletions: FunctionReference<
+      "action",
+      "internal",
+      { after?: string; kind?: "abstraction" | "connector" },
+      null
+    >;
   };
 };
 

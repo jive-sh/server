@@ -1015,6 +1015,40 @@ export type DataModel = {
   };
   publicPackageNames: {
     document: {
+      completionMetadata?: {
+        sampledAt: number;
+        value:
+          | {
+              inputs: Array<{
+                input:
+                  | { _tag: "FreeText" }
+                  | { _tag: "Choice"; options: Array<string> }
+                  | { _tag: "Number" }
+                  | { _tag: "Boolean" }
+                  | { _tag: "Json" };
+                name: string;
+              }>;
+              kind: "abstraction";
+              version: string;
+            }
+          | {
+              kind: "connector";
+              methods: Array<{
+                id: string;
+                inputs: Array<{
+                  input:
+                    | { _tag: "FreeText" }
+                    | { _tag: "Choice"; options: Array<string> }
+                    | { _tag: "Number" }
+                    | { _tag: "Boolean" }
+                    | { _tag: "Json" };
+                  name: string;
+                }>;
+              }>;
+              version: string;
+            }
+          | { kind: "unavailable"; version: string };
+      };
       firstSeenAt: number;
       kind: "abstraction" | "connector" | "resource-provider" | "workflow";
       name: string;
@@ -1025,6 +1059,15 @@ export type DataModel = {
               status: "ready";
               version: string;
               workflows: Array<{
+                inputs?: Array<{
+                  input:
+                    | { _tag: "FreeText" }
+                    | { _tag: "Choice"; options: Array<string> }
+                    | { _tag: "Number" }
+                    | { _tag: "Boolean" }
+                    | { _tag: "Json" };
+                  name: string;
+                }>;
                 name: string;
                 resources: Array<{
                   name: string;
@@ -1041,6 +1084,13 @@ export type DataModel = {
     fieldPaths:
       | "_creationTime"
       | "_id"
+      | "completionMetadata"
+      | "completionMetadata.sampledAt"
+      | "completionMetadata.value"
+      | "completionMetadata.value.inputs"
+      | "completionMetadata.value.kind"
+      | "completionMetadata.value.methods"
+      | "completionMetadata.value.version"
       | "firstSeenAt"
       | "kind"
       | "name"
