@@ -38,7 +38,7 @@
     "@types/friendly-words": "^1.2.2",
     "@types/validate-npm-package-name": "^4.0.2",
     "convex-test": "^0.0.75",
-    "jive-abstract-backend-convex": "0.16.0"
+    "jive-abstract-backend-convex": "0.16.1"
   },
   "overrides": {
     "effect": "4.1.7",
