@@ -248,8 +248,7 @@ export default defineSchema({
     .index("by_account_and_expiry", ["accountId", "expiresAt"])
     .index("by_device_and_expiry", ["deviceId", "expiresAt"])
     .index("by_account_revocation_and_expiry", ["accountId", "revokedAt", "expiresAt"])
-    .index("by_device_revocation_and_expiry", ["deviceId", "revokedAt", "expiresAt"])
-    .index("by_expiry", ["expiresAt"]),
+    .index("by_device_revocation_and_expiry", ["deviceId", "revokedAt", "expiresAt"]),
 
   /**
    * A device signed in to an account (`model/linkedDevices.ts`): a computer by the machine key `jive-daemon` proves, a
@@ -447,8 +446,7 @@ export default defineSchema({
   })
     .index("by_account", ["accountId"])
     .index("by_organization_and_account", ["organizationId", "accountId"])
-    .index("by_organization_and_role", ["organizationId", "role"])
-    .index("by_role", ["role"]),
+    .index("by_organization_and_role", ["organizationId", "role"]),
 
   organizations: defineTable({
     /** Once migrated, a revoked membership must never be recreated from the legacy owner field. */

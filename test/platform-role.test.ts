@@ -187,7 +187,7 @@ test("a deploy records the admin as the owner of a registered organization with 
     await ctx.db.patch(Option.getOrThrow(Option.fromNullishOr(admin)).accountId, { platformRole: "admin" });
     for (const name of ["jive-sh", "open-empires"]) await ctx.db.insert("organizations", { name, seeded: true });
   });
-  await t.mutation(internal.organizations.initializeMemberships, {});
+  await t.action(internal.organizations.initializeMemberships, {});
   expect(await t.mutation(internal.organizations.recordRegisteredOwner, { organizationName: "jive-sh" })).toBe(true);
   expect(
     Option.getOrThrow(

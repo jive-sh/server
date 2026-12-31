@@ -187,7 +187,8 @@ also deletes its device row, sessions, login history and device-bound requests. 
 **Ending access is never done in part.** Signing out a device ends every live session it has, and removing a passkey every
 one it opened, in one transaction. A Convex transaction makes at most 4,096 reads, and each session it ends takes one, so
 one call ends about 4,000 sessions (about 1,000 when each is on a device of its own). A call that would have to end more is
-refused and ends none. `linkedDevices:list` likewise shows every device that is signed in, recognisable or a session admin,
+refused and ends none. The same transaction tells every organization the account is in that each session ended, or the
+call is refused and ends none ([Who is told of a session](#who-is-told-of-a-session)). `linkedDevices:list` likewise shows every device that is signed in, recognisable or a session admin,
 or is refused, beyond about 4,000 devices (2,000 if none ever checked in) or 8,000 live sessions. `sessions:passkeyProviders`
 reads every live session of the account and is refused beyond 8,000 of them; `organizationMemberships:list` shows every user
 of the organization and is refused beyond about 4,000, since it reads each one's account. Code that is wrong when a row is
@@ -266,8 +267,8 @@ the same connector sign-in protocol as organization connectors:
 - `organizationHandoff:markDeployed({ sessionToken, organization })` accepts the same bound deploying repository OIDC
   pipeline session and idempotently marks `awaitingFirstDeploy: false` and `firstDeployedAt`.
 
-`organizations:list` returns only the organizations the account is a member of, with their registered repositories,
-`convexServer` (`{ hosting, url }`) when present, `awaitingFirstDeploy`, and `deployingRepository` (`{ owner, name }`)
+`organizations:list` returns only the organizations the account is a member of, with every one of their registered
+repositories (it is refused for an organization with more than 8,000, rather than list part of them), `convexServer` (`{ hosting, url }`) when present, `awaitingFirstDeploy`, and `deployingRepository` (`{ owner, name }`)
 when bound. `organizations:convexServerUrl({ name, sessionToken })` reads a member's
 recorded server address, or null. Without a live session or membership it returns null, just as for a missing name.
 CI jobs call `organizationBuildPlan:authenticatedUrl({ name })` with an Actions ID token passed through
@@ -553,7 +554,8 @@ removed, even by themself. Someone with no membership is told the same about an 
 doesn't. A removed user's next call is refused, and adding them again gives only the new role.
 
 `organizations:initializeMemberships`, run by the deploy hook, converts each recorded legacy owner into an owner
-membership once. `membershipsInitialized` prevents a later deploy from restoring revoked membership, even while
+membership once. It reads every organization, 512 to a transaction (`organizations:initializeMembershipsPage`), so none
+is left out however many there are. `membershipsInitialized` prevents a later deploy from restoring revoked membership, even while
 `ownerAccountId` remains on the legacy organization record. New organizations initialize their owner's membership in
 the insertion transaction. `organizationMemberships:set`, internal, is a deployment admin's. Usage and person provisioning recheck authorization after external calls before returning data.
 - `organizations:create` records the creating account as the owner. Any signed-in account may create a **self-hosted**
@@ -621,6 +623,30 @@ optional device ID and the expiry. The organization checks the session locally a
 During deployment, `organizationHandoff:claimSessionSyncSetup` supplies the secret for authenticated pushes.
 After the first deployment, Jive sends a snapshot of live sessions. Subsequent pushes update sessions on sign-in,
 renewal, sign-out and membership changes. Renewing an older session adds any missing credentials for sync.
+
+### Who is told of a session
+
+Each push is written to the organization's outbox in the transaction that changes the session
+(`convex/model/sessionSync.ts`), and `convex/sessionSync.ts` delivers the outbox in order, retrying until the
+organization's server accepts each push. An organization without session sync set up is told nothing.
+
+- **A session that ends** (signing it out, signing out or forgetting its device, removing the passkey that opened it, or
+  a device found to have been signed out since) is told to every organization the account is in: one `revoke` for each
+  session or, when the account has no live session left, one `revokeAccount`, which withdraws all of its sessions there.
+  When that can't be written in the same transaction, the call is refused and ends nothing. That happens for an account
+  in more than 512 organizations (`MOST_ORGANIZATIONS_TOLD`), and when it would take more than 8,000 messages
+  (`MOST_MESSAGES_WRITTEN`): the sessions ended times the organizations with session sync. Telling one organization takes
+  up to three of the 4,096 index ranges a Convex transaction may read, and one of the 1,000 functions it may schedule, so
+  512 leaves a quarter of the reads to the rest of a call that also renews the caller's session. 8,000 messages are half
+  of the 16,000 documents a transaction may write. An account in 250 organizations can sign out a device with 32 sessions
+  in one call, and one with 33 is refused. Signing out the account's last device takes one message an organization,
+  however many sessions it had. The refusal names the numbers.
+- **A session that opens or renews** (a renewal is told at most every six hours) is told to the first 512 organizations
+  the account joined, which is every one for an account in no more. Such a call is never refused for it: an organization
+  that isn't told of a session refuses it, which is safe, but leaves that organization out of reach with the session.
+- **A user added to an organization** brings every live session they have. A user with more than 8,000 is refused, and
+  isn't added.
+- **A user removed from an organization** is withdrawn from it with one `revokeAccount`, and from no other.
 
 ## Handing a connector's credential to a pipeline
 
@@ -775,10 +801,18 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   refused everywhere.
 - `test/complete-reads.test.ts`, in Convex's in-memory test runtime: with hundreds of rows, signing out a device and
   removing a passkey end every session they should and no other, revoked sessions hide no live one, the device list
-  shows every signed-in device, an organization keeps its only owner, and what can't be done whole is refused.
+  shows every signed-in device, an organization keeps its only owner and lists every repository, the deploy migrates
+  the owner of every organization past thousands, and what can't be done whole is refused.
 - `test/organizations.test.ts`: an account with no memberships reads no organizations; a dead session is refused.
 - `test/session-sync.test.ts` covers organization-specific credentials, session updates, revocations, snapshots and
   renewal of sessions created before synchronization was enabled.
+- `test/session-sync-reach.test.ts`, in Convex's in-memory test runtime under Convex's own limits: an ended session is
+  told to each of 150 organizations, and an account's last one as one `revokeAccount` each; a renewal reaches 150
+  organizations, and the first 512 of an account in more without being refused; an added user brings each of 150 live
+  sessions and no revoked or expired one; the largest sign-out one transaction holds is told whole, and one more session,
+  or an account in more than 512 organizations, is refused and ends nothing. It also holds who may sign out what, that
+  an ended session is refused here at once, that an expired or revoked session is never sent as live, that a removed
+  user is withdrawn from that organization only, and that no organization is told of another's users.
 - `test/membership-isolation.test.ts`: exported queries/actions in Convex's in-memory test runtime deny unauthenticated and nonmember reads, isolate A
   from B including nested repositories and npm access, preserve owner membership,
   enforce revocation across repeated migrations, and withhold usage after revocation during its external read.

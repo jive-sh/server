@@ -49,7 +49,7 @@ async function fixture() {
     await ctx.db.insert("codeRepositories", { organizationId: a, repositoryId: "a", repositoryOwnerId: "owner", owner: "repo-owner", name: "a" });
     return { owner, other, a, b };
   });
-  await t.mutation(internal.organizations.initializeMemberships, {});
+  await t.action(internal.organizations.initializeMemberships, {});
   return { t, token, otherToken, ...ids };
 }
 
@@ -67,7 +67,7 @@ test("new/no-membership and unauthenticated accounts see no organization data", 
 
 test("legacy owner gets explicit memberships and nested repositories; migration is idempotent", async () => {
   const { t, token, owner, a } = await fixture();
-  await t.mutation(internal.organizations.initializeMemberships, {});
+  await t.action(internal.organizations.initializeMemberships, {});
   expect(await t.query(api.organizations.list, { sessionToken: token })).toContainEqual({
     name: "org-a",
     codeRepositories: [{ owner: "repo-owner", name: "a" }],
@@ -104,7 +104,7 @@ test("production's shape migrates: the owner recorded on jive-sh and open-empire
     await ctx.db.insert("organizations", { name: "ownerless", seeded: true, convexServer: managed("ownerless") });
     return { owner, other };
   });
-  await t.mutation(internal.organizations.initializeMemberships, {});
+  await t.action(internal.organizations.initializeMemberships, {});
   expect((await t.query(api.organizations.list, { sessionToken: token })).map(({ name }) => name)).toEqual(["jive-sh", "open-empires"]);
   expect(await t.query(api.organizations.list, { sessionToken: otherToken })).toEqual([]);
   for (const name of ["jive-sh", "open-empires", "ownerless"]) {
@@ -138,7 +138,7 @@ test("a registered organization with no recorded owner gets its owner, and the m
     for (const name of ["jive-sh", "not-registered"]) await ctx.db.insert("organizations", { name, seeded: true });
     return { owner };
   });
-  await t.mutation(internal.organizations.initializeMemberships, {});
+  await t.action(internal.organizations.initializeMemberships, {});
   expect(await t.action(internal.organizations.membershipCounts, {})).toEqual({ organizations: 2, withoutOwner: 2, registeredWithOwner: 0 });
   expect(await t.mutation(internal.organizations.recordRegisteredOwner, { organizationName: "jive-sh" })).toBe(true);
   expect((await t.query(api.organizations.list, { sessionToken: token })).map(({ name }) => name)).toEqual(["jive-sh"]);
@@ -207,7 +207,7 @@ test("membership in A permits A, never B or owner-only nested npm/signing/provis
 test("revocation immediately removes direct/nested/list access without legacy-owner bypass or migration resurrection", async () => {
   const { t, token, owner, a } = await fixture();
   await t.mutation(internal.organizationMemberships.set, { organizationId: a, accountId: owner, ...encodeRole({ role: Option.none() }) });
-  await t.mutation(internal.organizations.initializeMemberships, {});
+  await t.action(internal.organizations.initializeMemberships, {});
   expect((await t.query(api.organizations.list, { sessionToken: token })).map((org) => org.name)).toEqual(["org-b"]);
   expect(await maybe(t.query(api.organizations.convexServerUrl, { name: "org-a", sessionToken: token }))).toEqual(Option.none());
   await expect(t.query(api.npmSessions.status, { sessionToken: token, repositoryOwner: "repo-owner", repositoryName: "a" })).rejects.toThrow();

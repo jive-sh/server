@@ -97,7 +97,7 @@ test("an organization whose recorded owner's account was deleted gets no members
     await db.insert("organizations", { name: "left", seeded: true, ownerAccountId: other });
     await db.delete(other);
   });
-  await t.mutation(internal.organizations.initializeMemberships, {});
+  await t.action(internal.organizations.initializeMemberships, {});
   expect(await t.run(({ db }) => db.query("organizationMemberships").withIndex("by_creation_time").take(256))).toEqual([]);
 });
 

@@ -25,7 +25,7 @@ export const afterDeploy = internalAction({
     memberships: v.object({ organizations: v.number(), withoutOwner: v.number(), registeredWithOwner: v.number() }),
   }),
   handler: async (ctx) => {
-    await ctx.runMutation(internal.organizations.initializeMemberships, {});
+    await ctx.runAction(internal.organizations.initializeMemberships, {});
     const devices = await ctx.runMutation(internal.linkedDevices.backfill, {});
     const phoneCheckIns = await ctx.runAction(internal.linkedDevices.phoneCheckIns, {});
     let repositories = 0;

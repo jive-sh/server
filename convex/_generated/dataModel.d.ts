@@ -574,7 +574,6 @@ export type DataModel = {
         "_creationTime",
       ];
       by_organization_and_role: ["organizationId", "role", "_creationTime"];
-      by_role: ["role", "_creationTime"];
     };
     searchIndexes: {};
     vectorIndexes: {};
@@ -1186,7 +1185,6 @@ export type DataModel = {
         "expiresAt",
         "_creationTime",
       ];
-      by_expiry: ["expiresAt", "_creationTime"];
       by_token_hash: ["tokenHash", "_creationTime"];
     };
     searchIndexes: {};

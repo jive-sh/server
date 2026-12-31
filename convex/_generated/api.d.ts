@@ -2601,7 +2601,13 @@ export declare const internal: {
       { cursor: string | null },
       { cursor: string | null; organizationIds: Array<Id<"organizations">> }
     >;
-    initializeMemberships: FunctionReference<"mutation", "internal", {}, null>;
+    initializeMemberships: FunctionReference<"action", "internal", {}, null>;
+    initializeMembershipsPage: FunctionReference<
+      "mutation",
+      "internal",
+      { cursor: string | null },
+      { cursor: string | null }
+    >;
     insert: FunctionReference<
       "mutation",
       "internal",

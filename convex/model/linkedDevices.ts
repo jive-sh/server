@@ -6,7 +6,7 @@ import { trimEveryOutcome } from "./deviceEvents";
 import { documentOf, everyDocument } from "./documents";
 import { optionalField } from "./optionalField";
 import { SESSION_MS, devicesOf, isRevoked, liveSessionsOnDevice } from "./sessions";
-import { enqueueAccountSessionRevoke, enqueueAccountSessionsRevoke } from "./sessionSync";
+import { enqueueAccountSessionsRevoke, type SessionSyncMutationCtx } from "./sessionSync";
 
 /**
  * The devices signed in to an account: one row per device, however many sessions it opens. A device is recognised again
@@ -130,10 +130,42 @@ export async function lastUseOf(db: DatabaseReader, device: Device): Promise<Opt
 }
 
 /**
+ * Revokes every live session of the device, 256 read at a time, and answers them. Each leaves the range as it is revoked,
+ * so the next read starts at the next live one.
+ */
+async function revokeLiveSessionsOnDevice(db: DatabaseWriter, deviceId: Id<"linkedDevices">, revokedAt: number): Promise<ReadonlyArray<Doc<"sessions">>> {
+  const revoked: Array<Doc<"sessions">> = [];
+  for (;;) {
+    const live = await liveSessionsOnDevice(db, Option.some(deviceId)).take(256);
+    if (live.length === 0) break;
+    for (const session of live) {
+      await db.patch(session._id, { revokedAt });
+      revoked.push(session);
+    }
+  }
+  return revoked;
+}
+
+/**
+ * Tells every organization of each session's account that these sessions ended, once all of them are revoked: one
+ * `enqueueAccountSessionsRevoke` an account, which refuses the whole transaction when it can't tell them all.
+ */
+async function tellOrganizationsOfEnd(syncCtx: SessionSyncMutationCtx, ended: ReadonlyArray<Doc<"sessions">>, revokedAt: number): Promise<void> {
+  const byAccount = new Map<Id<"accounts">, Array<Id<"sessions">>>();
+  for (const session of ended) {
+    const maybeIds = Option.fromUndefinedOr(byAccount.get(session.accountId));
+    if (Option.isSome(maybeIds)) maybeIds.value.push(session._id);
+    else byAccount.set(session.accountId, [session._id]);
+  }
+  for (const [accountId, sessionIds] of byAccount) await enqueueAccountSessionsRevoke(syncCtx, { accountId, sessionIds, revokedAt });
+}
+
+/**
  * Ends every live session of the device and clears its session admin role, and returns how many sessions that ended. The
- * sessions are revoked one by one, so no call made with any of them after this transaction finds one. One transaction
- * holds about 4,000 of them (4,096 reads, one for each it revokes). Convex refuses the whole call beyond that, so it ends
- * none and never answers as if it had.
+ * sessions are revoked one by one, so no call made with any of them after this transaction finds one, and then every
+ * organization of their account is told. One transaction holds about 4,000 of them (4,096 reads, one for each it
+ * revokes), and at most 8,000 messages to organizations (`enqueueAccountSessionsRevoke`). Beyond either the whole call is
+ * refused, so it ends none and never answers as if it had.
  */
 export async function signOutDevice(
   db: DatabaseWriter,
@@ -141,43 +173,18 @@ export async function signOutDevice(
   maybeScheduler: Option.Option<Scheduler> = Option.none(),
 ): Promise<number> {
   const now = Date.now();
-  const syncCtx = { db, maybeScheduler };
-  let ended = 0;
-  for (;;) {
-    const live = await liveSessionsOnDevice(db, Option.some(deviceId)).take(256);
-    if (live.length === 0) break;
-    const byAccount = new Map<Id<"accounts">, Array<Id<"sessions">>>();
-    for (const session of live) {
-      await db.patch(session._id, { revokedAt: now });
-      const maybeIds = Option.fromUndefinedOr(byAccount.get(session.accountId));
-      if (Option.isSome(maybeIds)) maybeIds.value.push(session._id);
-      else byAccount.set(session.accountId, [session._id]);
-    }
-    for (const [accountId, sessionIds] of byAccount) {
-      await enqueueAccountSessionsRevoke(syncCtx, { accountId, sessionIds, revokedAt: now });
-    }
-    ended += live.length;
-  }
+  const ended = await revokeLiveSessionsOnDevice(db, deviceId, now);
+  await tellOrganizationsOfEnd({ db, maybeScheduler }, ended, now);
   await turnOffApproval(db, deviceId);
   await db.patch(deviceId, { signedOutAt: now, sessionAdmin: false });
-  return ended;
+  return ended.length;
 }
 
 /** Delete the device's own records and clear its references in history owned by other devices. */
 export async function forgetDevice(db: DatabaseWriter, device: Device, maybeScheduler: Option.Option<Scheduler> = Option.none()): Promise<void> {
   const deviceId = device._id;
   const now = Date.now();
-  const syncCtx = { db, maybeScheduler };
-  for (;;) {
-    const live = await liveSessionsOnDevice(db, Option.some(deviceId)).take(256);
-    if (live.length === 0) break;
-    const sessionIds: Array<Id<"sessions">> = [];
-    for (const session of live) {
-      await db.patch(session._id, { revokedAt: now });
-      sessionIds.push(session._id);
-    }
-    await enqueueAccountSessionsRevoke(syncCtx, { accountId: device.accountId, sessionIds, revokedAt: now });
-  }
+  await tellOrganizationsOfEnd({ db, maybeScheduler }, await revokeLiveSessionsOnDevice(db, deviceId, now), now);
   await turnOffApproval(db, deviceId);
   const approvedForAnother = (request: Doc<"signInRequests">) =>
     Option.exists(Option.fromUndefinedOr(request.approvedAccountId), (accountId) => accountId !== device.accountId);
@@ -318,7 +325,8 @@ export async function joinDevices(
 ): Promise<void> {
   const { from, into } = input;
   if (from._id === into._id || from.accountId !== into.accountId || isRecognisable(from)) return;
-  const syncCtx = { db, maybeScheduler };
+  const revokedAt = Date.now();
+  const ended: Array<Doc<"sessions">> = [];
   for (;;) {
     const sessions = await db
       .query("sessions")
@@ -326,14 +334,12 @@ export async function joinDevices(
       .take(256);
     if (sessions.length === 0) break;
     for (const session of sessions) {
-      const ended = !isRevoked(session) && signedOutSince(into, session.createdAt);
-      const revokedAt = Date.now();
-      await db.patch(session._id, { deviceId: into._id, ...(ended ? { revokedAt } : {}) });
-      if (ended) {
-        await enqueueAccountSessionRevoke(syncCtx, { accountId: session.accountId, sessionId: session._id, revokedAt });
-      }
+      const ends = !isRevoked(session) && signedOutSince(into, session.createdAt);
+      await db.patch(session._id, { deviceId: into._id, ...(ends ? { revokedAt } : {}) });
+      if (ends) ended.push(session);
     }
   }
+  await tellOrganizationsOfEnd({ db, maybeScheduler }, ended, revokedAt);
   for (;;) {
     const events = await db
       .query("deviceEvents")

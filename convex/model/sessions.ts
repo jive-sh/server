@@ -84,17 +84,22 @@ export const isRevoked = (session: Pick<Doc<"sessions">, "revokedAt">): boolean 
 /** The index range of the sessions nobody revoked. */
 const encodeNotRevoked = Schema.encodeSync(Schema.Tuple([Schema.Literal("revokedAt"), Schema.OptionFromUndefinedOr(Schema.Never)]));
 
+/** The live sessions of the account, the first to expire first. A session leaves the range as soon as it is revoked. */
+const liveSessionRangeOfAccount = (db: DatabaseReader, accountId: Id<"accounts">) =>
+  db.query("sessions").withIndex("by_account_revocation_and_expiry", (q) =>
+    q
+      .eq("accountId", accountId)
+      .eq(...encodeNotRevoked(["revokedAt", Option.none()]))
+      .gt("expiresAt", Date.now()),
+  );
+
 /** Every live session of the account, the first to expire first. */
 export const liveSessionsOfAccount = (db: DatabaseReader, accountId: Id<"accounts">): Promise<ReadonlyArray<Doc<"sessions">>> =>
-  everyDocument(
-    db.query("sessions").withIndex("by_account_revocation_and_expiry", (q) =>
-      q
-        .eq("accountId", accountId)
-        .eq(...encodeNotRevoked(["revokedAt", Option.none()]))
-        .gt("expiresAt", Date.now()),
-    ),
-    "live sessions on this account",
-  );
+  everyDocument(liveSessionRangeOfAccount(db, accountId), "live sessions on this account");
+
+/** Whether the account has a live session, from one read. */
+export const hasLiveSession = async (db: DatabaseReader, accountId: Id<"accounts">): Promise<boolean> =>
+  Option.isSome(Option.fromNullOr(await liveSessionRangeOfAccount(db, accountId).first()));
 
 const DeviceId = Schema.declare((value: unknown): value is Id<"linkedDevices"> => typeof value === "string");
 const encodeDevice = Schema.encodeSync(Schema.Tuple([Schema.Literal("deviceId"), Schema.OptionFromUndefinedOr(DeviceId)]));

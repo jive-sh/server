@@ -79,10 +79,10 @@ export const list = query({
     const organizations = await organizationsForMember(ctx.db, accountId);
     return await Promise.all(
       organizations.map(async (organization) => {
-        const repositories = await ctx.db
-          .query("codeRepositories")
-          .withIndex("by_organization", (q) => q.eq("organizationId", organization._id))
-          .take(512);
+        const repositories = await everyDocument(
+          ctx.db.query("codeRepositories").withIndex("by_organization", (q) => q.eq("organizationId", organization._id)),
+          `code repositories in ${organization.name}`,
+        );
         const maybeBoundId = Option.flatMapNullishOr(Option.fromUndefinedOr(organization.convexServer), (server) => server.codeRepositoryId);
         const maybeBoundRepo = Option.flatMap(maybeBoundId, (boundId) =>
           Option.map(
@@ -1038,14 +1038,41 @@ export const billingSnapshot = query({
   },
 });
 
-/** Migrates existing owners once; deleting a membership after this is permanent across deployments. */
-export const initializeMemberships = internalMutation({
+/**
+ * How many organizations one page of `initializeMemberships` migrates. Each takes up to two reads (its owner's account and
+ * membership) and two writes, each of which reads the document it writes.
+ */
+const ORGANIZATIONS_MIGRATED_AT_ONCE = 512;
+
+const pageCursor = v.object({ cursor: v.union(v.string(), v.null()) });
+
+/** `initializeMemberships` for one page of organizations, and where the next page starts. */
+export const initializeMembershipsPage = internalMutation({
+  args: pageCursor.fields,
+  returns: pageCursor,
+  handler: async (ctx, start) => {
+    const page = await ctx.db
+      .query("organizations")
+      .withIndex("by_creation_time")
+      .paginate({ ...start, numItems: ORGANIZATIONS_MIGRATED_AT_ONCE });
+    for (const organization of page.page) await initializeOwnerMembership(ctx.db, organization);
+    return encodeCursor({ cursor: page.isDone ? Option.none() : Option.some(page.continueCursor) });
+  },
+});
+
+/**
+ * Migrates existing owners once; deleting a membership after this is permanent across deployments. It reads every
+ * organization, a page at a time, each page a transaction of its own; migrating one organization is whole within its page.
+ */
+export const initializeMemberships = internalAction({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {
-    for (const organization of await ctx.db.query("organizations").withIndex("by_creation_time").take(4096)) {
-      await initializeOwnerMembership(ctx.db, organization);
-    }
+    let maybeCursor: Option.Option<string> = Option.none();
+    do {
+      const page: Infer<typeof pageCursor> = await ctx.runMutation(internal.organizations.initializeMembershipsPage, encodeCursor({ cursor: maybeCursor }));
+      maybeCursor = Option.fromNullOr(page.cursor);
+    } while (Option.isSome(maybeCursor));
   },
 });
 

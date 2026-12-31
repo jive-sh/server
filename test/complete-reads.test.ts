@@ -397,6 +397,23 @@ describe("an organization", () => {
   );
 
   test(
+    "with hundreds of repositories lists every one of them to its users",
+    async () => {
+      const { t, organizationId } = await crowded();
+      await t.run(async ({ db }) => {
+        for (const place of Arr.makeBy(600, (index) => index)) {
+          const id = `${place}`;
+          await db.insert("codeRepositories", { organizationId, repositoryId: id, repositoryOwnerId: id, owner: `owner-${place}`, name: "app" });
+        }
+      });
+      const listed = await t.query(api.organizations.list, { sessionToken: "last" });
+      expect(listed).toHaveLength(1);
+      expect(firstOf(listed).codeRepositories).toHaveLength(600);
+    },
+    TIMEOUT,
+  );
+
+  test(
     "is among its member's organizations, however many joined before it",
     async () => {
       const { t, accountId } = await setUp();
@@ -460,6 +477,26 @@ test(
         { running: older, phones: 1050, lastAt: 2099 },
       ],
     });
+  },
+  TIMEOUT,
+);
+
+test(
+  "the deploy makes the recorded owner of every organization a member, past thousands",
+  async () => {
+    const { t, accountId } = await setUp();
+    await t.run(async ({ db }) => {
+      for (const place of Arr.makeBy(4100, (index) => index)) await db.insert("organizations", { name: `organization-${place}`, ownerAccountId: accountId });
+    });
+    await t.action(internal.organizations.initializeMemberships, {});
+    const memberships = await t.run(({ db }) =>
+      db
+        .query("organizationMemberships")
+        .withIndex("by_account", (q) => q.eq("accountId", accountId))
+        .take(5000),
+    );
+    expect(new Set(memberships.map(({ organizationId }) => organizationId)).size).toBe(4100);
+    expect(memberships.every(({ role }) => role === "owner")).toBe(true);
   },
   TIMEOUT,
 );
