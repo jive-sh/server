@@ -106,7 +106,8 @@ sign-ups, posts and comments at the same moment to a real backend.
 The package index looks up unscoped public npm names every minute through the replication API's ordered
 `_all_docs` ranges. Each new name is stored with its kind and first-seen time. A later scan keeps each name it finds
 again, with its first-seen time, and removes each name npm no longer lists, such as an unpublished package; a scan that
-fails part way removes nothing. Community Workflows calls the public index with kind `workflow`. See the [Package index API](https://docs.jive.sh/packages/index-api/).
+fails part way removes nothing. A complete scan finding the same names as the last one stored touches no stored name: it
+reads only the one-row `packageIndexFingerprint`, the SHA-256 of those names, so a minute with no change costs one tiny read. Community Workflows calls the public index with kind `workflow`. See the [Package index API](https://docs.jive.sh/packages/index-api/).
 
 **Changing which passkeys open an account takes a passkey it already has** (`convex/keychain.ts`). A session alone changes
 none: each change takes an assertion by one of the account's own passkeys over a challenge issued to that session for that

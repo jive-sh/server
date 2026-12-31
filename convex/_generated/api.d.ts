@@ -2867,8 +2867,14 @@ export declare const internal: {
     removeNamesNoLongerListed: FunctionReference<
       "mutation",
       "internal",
-      { listed: Array<string> },
+      { listed: Array<string>; namesSha256: string },
       Array<string>
+    >;
+    storedNamesSha256: FunctionReference<
+      "query",
+      "internal",
+      {},
+      string | null
     >;
   };
   pendingGitHostConnections: {

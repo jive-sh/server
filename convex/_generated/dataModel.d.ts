@@ -898,6 +898,20 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
+  packageIndexFingerprint: {
+    document: {
+      namesSha256: string;
+      _id: Id<"packageIndexFingerprint">;
+      _creationTime: number;
+    };
+    fieldPaths: "_creationTime" | "_id" | "namesSha256";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
   passkeys: {
     document: {
       accountId: Id<"accounts">;

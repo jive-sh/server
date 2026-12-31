@@ -1,8 +1,9 @@
 import { v, type Infer } from "convex/values";
 import { Array as Arr, Option, Result, Schema } from "effect";
 import { internal } from "./_generated/api";
-import { internalAction, internalMutation, query, type DatabaseReader } from "./_generated/server";
+import { internalAction, internalMutation, internalQuery, query, type DatabaseReader } from "./_generated/server";
 import { isConvexPackageIndexerDisabled } from "./model/deploymentVariables";
+import { sha256Hex } from "./model/tokens";
 
 const conventions = [
   { prefix: "jive-abstract-", kind: "abstraction" },
@@ -129,11 +130,28 @@ export const insertNewNames = internalMutation({
   },
 });
 
-/** Removes every indexed name not in `listed`, the names one complete walk of npm found, and answers the names it removed. */
+/** The fingerprint of the names the last complete walk stored; none before the first. */
+export const storedNamesSha256 = internalQuery({
+  args: {},
+  returns: v.union(v.string(), v.null()),
+  handler: async ({ db }) =>
+    Option.match(Option.fromNullOr(await db.query("packageIndexFingerprint").withIndex("by_creation_time").first()), {
+      onNone: () => {},
+      onSome: ({ namesSha256 }) => namesSha256,
+    }),
+});
+
+/**
+ * Removes every indexed name not in `listed`, the names one complete walk of npm found, records `namesSha256` as the
+ * fingerprint of the names now stored, and answers the names it removed.
+ */
 export const removeNamesNoLongerListed = internalMutation({
-  args: { listed: v.array(v.string()) },
+  args: { listed: v.array(v.string()), namesSha256: v.string() },
   returns: v.array(v.string()),
-  handler: async (ctx, { listed }) => {
+  handler: async (ctx, { listed, namesSha256 }) => {
+    const maybeFingerprint = Option.fromNullOr(await ctx.db.query("packageIndexFingerprint").withIndex("by_creation_time").first());
+    if (Option.isSome(maybeFingerprint)) await ctx.db.patch(maybeFingerprint.value._id, { namesSha256 });
+    else await ctx.db.insert("packageIndexFingerprint", { namesSha256 });
     const stillListed = new Set(listed);
     const removed: Array<string> = [];
     let maybeAfter = Option.none<string>();
@@ -163,17 +181,18 @@ export const refresh = internalAction({
   handler: async (ctx): Promise<number> => {
     if (isConvexPackageIndexerDisabled()) return 0;
     const firstSeenAt = Date.now();
-    let added = 0;
-    const listed: Array<string> = [];
+    const pages: Array<Array<string>> = [];
     for (const { prefix } of conventions) {
-      for await (const names of namesInRange(prefix)) {
-        listed.push(...names);
-        added += await ctx.runMutation(internal.packageIndex.insertNewNames, { names, firstSeenAt });
-      }
+      for await (const names of namesInRange(prefix)) pages.push(names);
     }
-    // npm's _all_docs stops listing a package once it is unpublished. A walk that failed part way threw above, so this
-    // runs only after every range was read to its end.
-    const removed = await ctx.runMutation(internal.packageIndex.removeNamesNoLongerListed, { listed });
+    // A walk that failed part way threw above, so everything below sees every range read to its end.
+    const listed = pages.flat();
+    const namesSha256 = await sha256Hex(JSON.stringify([...listed].sort()));
+    if (Option.contains(Option.fromNullOr(await ctx.runQuery(internal.packageIndex.storedNamesSha256, {})), namesSha256)) return 0;
+    let added = 0;
+    for (const names of pages) added += await ctx.runMutation(internal.packageIndex.insertNewNames, { names, firstSeenAt });
+    // npm's _all_docs stops listing a package once it is unpublished.
+    const removed = await ctx.runMutation(internal.packageIndex.removeNamesNoLongerListed, { listed, namesSha256 });
     if (removed.length > 0) console.log(`Removed from the package index because npm no longer lists them: ${removed.join(", ")}`);
     return added;
   },

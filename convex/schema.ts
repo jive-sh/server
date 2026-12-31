@@ -100,6 +100,11 @@ export default defineSchema({
   })
     .index("by_name", ["name"])
     .index("by_kind_and_name", ["kind", "name"]),
+  /**
+   * At most one row: the SHA-256 of the sorted names the package index's last complete walk of npm found and stored.
+   * A walk that finds the same names skips the database, so a minute with no change reads only this row.
+   */
+  packageIndexFingerprint: defineTable({ namesSha256: v.string() }),
 
   feedbackPosts: defineTable({
     authorId: v.optional(v.id("accounts")),
