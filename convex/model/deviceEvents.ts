@@ -2,6 +2,8 @@ import { Array as Arr, Option, Schema, Struct } from "effect";
 import type { WithoutSystemFields } from "convex/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
+import { optionalField } from "./optionalField";
+import { storedCaller } from "./signInCallers";
 
 /**
  * A device's login history: one entry per passkey sign-in and one per program's sign-in request, whose outcome changes
@@ -76,12 +78,31 @@ export async function entryOfRequest(
   return Arr.findFirst(events, (event) => event.accountId === input.accountId);
 }
 
-/** A request that ended without being approved or refused expired, in every account's history it is in. */
-export async function expireRequestEvents(db: DatabaseWriter, requestId: Id<"signInRequests">): Promise<void> {
+/** What an entry keeps of a request that expired, beside its programs, time and place. */
+export type ExpiredRequest = Required<Pick<DeviceEvent, "expiredRequest">>["expiredRequest"];
+
+/**
+ * A request that ended without being approved or refused expired, in every account's history it is in. `maybeShown` is what
+ * its approval page showed; none for one somebody answered, such as another account, which nobody is shown afterwards.
+ */
+export async function expireRequestEvents(
+  db: DatabaseWriter,
+  input: { readonly requestId: Id<"signInRequests">; readonly maybeShown: Option.Option<ExpiredRequest> },
+): Promise<void> {
   for (const event of await db
     .query("deviceEvents")
-    .withIndex("by_request", (q) => q.eq("requestId", requestId))
+    .withIndex("by_request", (q) => q.eq("requestId", input.requestId))
     .take(64)) {
-    if (event.outcome === "pending") await changeEvent(db, { ...event, outcome: "expired" });
+    if (event.outcome !== "pending") continue;
+    await changeEvent(db, {
+      ...event,
+      outcome: "expired",
+      // An older entry's program labels can hold launch arguments.
+      ...optionalField(
+        "callers",
+        Option.map(Option.fromUndefinedOr(event.callers), (callers) => callers.map(storedCaller)),
+      ),
+      ...optionalField("expiredRequest", input.maybeShown),
+    });
   }
 }

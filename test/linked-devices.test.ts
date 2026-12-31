@@ -482,6 +482,37 @@ describe("a computer", () => {
   );
 
   test(
+    "a machine's request that expired still says what its page showed, only to a live session of the account it asked",
+    async () => {
+      const account = await newAccount();
+      const stranger = await newAccount();
+      const signedOut = await signIn(account.passkey);
+      await client.mutation(api.sessions.signOut, { sessionToken: signedOut });
+      const key = await createMachineKey();
+      const request = await openForMachine({ key, previousSessionToken: account.sessionToken }, ["launchd", "jive"]);
+      const { requestId } = request;
+      const caller = { programs: ["synthetic-secret"], executableNames: ["bash", "jive"] };
+      await client.action(api.signInRequests.addCaller, { requestId, claimSecret: request.claimSecret, caller });
+      const expired = (sessionToken: string) => maybe(client.query(api.signInRequests.describeExpired, { sessionToken, requestId }));
+      expect(await expired(account.sessionToken)).toEqual(Option.none());
+      const { name, trusted } = Option.getOrThrow(Option.fromUndefinedOr((await present(client.query(api.signInRequests.describe, { requestId }))).machine));
+
+      await convex(["run", "signInRequests:deleteRequest", JSON.stringify({ id: requestId })]);
+      expect<unknown>(Option.getOrThrow(await expired(account.sessionToken))).toEqual({
+        callers: [{ programs: ["launchd", "jive"] }, { programs: ["bash", "jive"] }],
+        requestedAt: expect.any(Number),
+        ipAddress: "203.0.113.7",
+        location: TORONTO,
+        machine: { name, trusted, keyName: await machineKeyNameOf(key.publicKey) },
+      });
+      for (const sessionToken of [stranger.sessionToken, signedOut, "jive_unknown", ""]) expect(await expired(sessionToken)).toEqual(Option.none());
+      expect(await refusal(signIn(account.passkey, { ...directApproval(request) }))).toContain("expired or was already used");
+      expect((await claimAnswer(request, key)).status).toBe("gone");
+    },
+    TIMEOUT,
+  );
+
+  test(
     "the approver's check-in names it in the machine's history",
     async () => {
       const account = await newAccount();

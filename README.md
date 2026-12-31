@@ -78,6 +78,7 @@ its account and passkey.
 | `workflows:list` | query | Compatibility read for older apps, returning workflow names and npm links |
 | `sessions:signOut` | mutation | Signs out the device that presents it: every session it holds |
 | `signInRequests:open`, `:describe`, `:claim`, `:addCaller` | action, query, action, action | Sign a program in (below) |
+| `signInRequests:describeExpired` | query | What the approval page showed of a request that expired, for a live session of the account it asked (below) |
 | `signInRequests:refuse` | mutation | A session admin refuses a request opened for the caller's account |
 | `POST <site>/sign-in-requests` | HTTP action | Open a sign-in request for a machine, signed with the machine's key (below) |
 | `linkedDevices:list`, `:history`, `:rename`, `:trust`, `:untrust` | queries, mutations | The account's devices and their login history (below) |
@@ -142,6 +143,15 @@ fake machine stand out (Alex, 2026-11-28: "if it shows up as not trusted then it
   machine that copies a trusted machine's nickname still shows another key name. Trust follows the whole key, so a key
   made to match a name still shows as untrusted;
 - the programs, the address, and roughly where it is.
+
+**A request that expired unanswered keeps what its page showed.** The request is deleted when it expires. Its entry in the
+account's login history already holds the programs (executable names only), time, address and place, and the deletion adds
+the machine's name, trust and key name as the page last showed them, and the jive version. `signInRequests:describeExpired`
+returns them for as long as the entry is kept (at most 90 days, and the newest 50 expired requests of each device), to a live
+session of the account the request asked. A visitor who isn't signed in, another account and an ended session get null, the
+same answer as for a request that never existed. A request that was approved, refused or claimed also returns null, even
+when another account approved it, and so does one that expired before the server kept these details. An expired request
+can't be approved, refused or claimed. `test/expired-requests.test.ts` holds each of these.
 
 **The account's linked devices** (`convex/linkedDevices.ts`) are every phone, browser and computer signed in to it, one row
 each however many sessions it opens. A device is recognised again by what it proves, within the account: a computer by its

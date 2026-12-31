@@ -20,11 +20,11 @@ import {
 import { placeOfAddress } from "./model/ipLocation";
 import { OPEN_SIGNATURE_WINDOW_MS, claimMessage, openMessage, verifyMachineSignature } from "./model/machineKeys";
 import { machineKeyNameOf } from "./model/naming";
-import { changeEvent, expireRequestEvents, entryOfRequest, recordEvent } from "./model/deviceEvents";
+import { EVENTS_KEPT_MS, changeEvent, expireRequestEvents, entryOfRequest, recordEvent } from "./model/deviceEvents";
 import { documentOf } from "./model/documents";
 import { computerWithKey, insertDevice, isUnnamedComputer, joinDevices, signedOutSince } from "./model/linkedDevices";
 import { optionalField } from "./model/optionalField";
-import { extendLiveSession, insertAccountSession, isLive, isRevoked, sealOrgMasterForSession } from "./model/sessions";
+import { extendLiveSession, insertAccountSession, isLive, isRevoked, liveSession, sealOrgMasterForSession } from "./model/sessions";
 import { enqueueAccountSessionUpsert, syncCtxOf } from "./model/sessionSync";
 import {
   approveSignInRequest,
@@ -34,11 +34,13 @@ import {
   describeMachine,
   isPending,
   isUnidentifiedMachine,
+  shownIfUnanswered,
   shownJiveVersionOf,
   signInRequestNamed,
 } from "./model/signInRequests";
 import { CLAIM_SECRET_PREFIX, SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
 import { relyingParty } from "./model/ceremony";
+import { expiredRequest } from "./schema";
 
 /**
  * Signing in a program on a person's machine (a CLI or the Jive daemon), which holds no passkey and opens no
@@ -210,8 +212,10 @@ export const deleteRequest = internalMutation({
   args: { id: v.id("signInRequests") },
   returns: v.null(),
   handler: async (ctx, { id }) => {
-    if (Option.isSome(Option.fromNullOr(await ctx.db.get(id)))) await ctx.db.delete(id);
-    await expireRequestEvents(ctx.db, id);
+    const maybeRequest = Option.fromNullOr(await ctx.db.get(id));
+    const maybeShown = Option.isNone(maybeRequest) ? Option.none() : await shownIfUnanswered(ctx.db, maybeRequest.value);
+    if (Option.isSome(maybeRequest)) await ctx.db.delete(id);
+    await expireRequestEvents(ctx.db, { requestId: id, maybeShown });
   },
 });
 
@@ -284,7 +288,7 @@ const claimableRequest = async (
   Option.filter(await signInRequestNamed(db, input.requestId), (request) => request.claimSecretHash === input.claimSecretHash && isPending(request));
 
 /** The programs a request names, as they are shown and kept. */
-const callersOf = (request: Doc<"signInRequests">) => Option.getOrElse(Option.fromUndefinedOr(request.callers), () => []);
+const callersOf = (request: Pick<Doc<"signInRequests">, "callers">) => Option.getOrElse(Option.fromUndefinedOr(request.callers), () => []);
 
 export const appendCaller = internalMutation({
   args: { requestId: v.string(), claimSecretHash: v.string(), caller },
@@ -347,6 +351,47 @@ export const describe = query({
       ...Struct.pick(request, ["ipAddress", "location"]),
       ...(isUnidentifiedMachine(request) ? { unidentifiedMachine: Struct.pick(request, ["previousSignInAt"]) } : {}),
     } as const;
+  },
+});
+
+/**
+ * What the approval page showed of a request that expired unanswered, for the account it asked, for as long as that
+ * account's history keeps it. Only a live session of that account reads it. Everything else is answered null alike: no such
+ * request, another account's, one still waiting, one approved, refused or claimed, and a session that is unknown or ended.
+ * It reads the history alone, since the request is deleted as it expires, so nothing it answers can approve or claim one.
+ */
+export const describeExpired = query({
+  args: { sessionToken: v.string(), requestId: v.string() },
+  returns: v.union(
+    v.null(),
+    v.object({
+      callers: v.array(v.object({ programs: v.array(v.string()) })),
+      requestedAt: v.number(),
+      ipAddress: v.optional(v.string()),
+      location: v.optional(location),
+      ...expiredRequest.fields,
+      /** Present as in `describe`, for a request that named no machine. */
+      unidentifiedMachine: v.optional(v.object({})),
+    }),
+  ),
+  handler: async (ctx, { sessionToken, requestId }) => {
+    const maybeSession = await liveSession(ctx.db, sessionToken);
+    const maybeId = Option.fromNullOr(ctx.db.normalizeId("signInRequests", requestId));
+    if (Option.isNone(maybeSession) || Option.isNone(maybeId)) return;
+    const { accountId } = maybeSession.value;
+    const maybeEntry = await entryOfRequest(ctx.db, { requestId: maybeId.value, accountId });
+    const maybeExpired = Option.filter(maybeEntry, ({ outcome, at }) => outcome === "expired" && at > Date.now() - EVENTS_KEPT_MS);
+    const maybeShown = Option.flatMapNullishOr(maybeExpired, (entry) => entry.expiredRequest);
+    if (Option.isNone(maybeExpired) || Option.isNone(maybeShown)) return;
+    const entry = maybeExpired.value;
+    const shown = maybeShown.value;
+    return {
+      callers: callersOf(entry).map(executableCaller),
+      requestedAt: entry.at,
+      ...Struct.pick(entry, ["ipAddress", "location"]),
+      ...shown,
+      ...(Option.isNone(Option.fromUndefinedOr(shown.machine)) ? { unidentifiedMachine: {} } : {}),
+    };
   },
 });
 

@@ -225,6 +225,10 @@ export type DataModel = {
       decidedBySessionId?: Id<"sessions">;
       deviceId?: Id<"linkedDevices">;
       event: "signIn" | "request" | "phoneLink";
+      expiredRequest?: {
+        jiveVersion?: string;
+        machine?: { keyName?: string; name: string; trusted: boolean };
+      };
       ipAddress?: string;
       location?: {
         city?: string;
@@ -248,6 +252,12 @@ export type DataModel = {
       | "decidedBySessionId"
       | "deviceId"
       | "event"
+      | "expiredRequest"
+      | "expiredRequest.jiveVersion"
+      | "expiredRequest.machine"
+      | "expiredRequest.machine.keyName"
+      | "expiredRequest.machine.name"
+      | "expiredRequest.machine.trusted"
       | "ipAddress"
       | "location"
       | "location.city"

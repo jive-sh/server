@@ -66,6 +66,15 @@ export const deviceKind = v.union(v.literal("computer"), v.literal("phone"), v.l
 export const deviceEventKind = v.union(v.literal("signIn"), v.literal("request"), v.literal("phoneLink"));
 export const deviceEventOutcome = v.union(v.literal("signedIn"), v.literal("pending"), v.literal("approved"), v.literal("refused"), v.literal("expired"));
 
+/**
+ * What the approval page of a request nobody answered showed that the rest of its history entry doesn't hold: how the
+ * account knew the machine, absent for jive 0.12 or older, which names none, and the version of jive, when it said.
+ */
+export const expiredRequest = v.object({
+  machine: v.optional(v.object({ name: v.string(), trusted: v.boolean(), keyName: v.optional(v.string()) })),
+  jiveVersion: v.optional(v.string()),
+});
+
 /** A pipeline job's claims, kept on its session (`model/pipelineCaller.ts`'s `PipelineJob`). */
 export const pipelineJob = v.object({
   ref: v.string(),
@@ -307,6 +316,11 @@ export default defineSchema({
     callers: v.optional(v.array(signInCaller)),
     ipAddress: v.optional(v.string()),
     location: v.optional(coarseLocation),
+    /**
+     * Present only on a request that expired with nobody having approved, refused or claimed it, which its account can still
+     * read (`signInRequests:describeExpired`). Absent on one another account approved, and on those from before it was kept.
+     */
+    expiredRequest: v.optional(expiredRequest),
     /** The session the approving passkey opened or acted in, whose device approved it. */
     decidedBySessionId: v.optional(v.id("sessions")),
   })

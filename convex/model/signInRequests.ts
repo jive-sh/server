@@ -4,7 +4,7 @@ import { Array as Arr, Option, Struct, pipe } from "effect";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter, MutationCtx } from "../_generated/server";
 import type { CoarseLocation } from "./ipLocation";
-import { changeEvent, entryOfRequest, recordEvent } from "./deviceEvents";
+import { changeEvent, entryOfRequest, recordEvent, type ExpiredRequest } from "./deviceEvents";
 import { documentOf } from "./documents";
 import { computerWithKey, insertDevice, shownNameOf } from "./linkedDevices";
 import { nicknameOf } from "./machines";
@@ -208,6 +208,29 @@ export async function describeMachine(
     name: Option.getOrElse(Option.flatMap(maybeKnown, shownNameOf), () => machine.osName),
     trusted: Option.exists(maybeKnown, ({ trusted }) => trusted),
   };
+}
+
+/**
+ * What the history keeps of a request as it is deleted: what its approval page showed, for one nobody approved, refused or
+ * claimed. None for any other, which ended by being answered.
+ */
+export async function shownIfUnanswered(db: DatabaseReader, request: Doc<"signInRequests">): Promise<Option.Option<ExpiredRequest>> {
+  const answered =
+    Option.isSome(Option.fromUndefinedOr(request.approvedAccountId)) ||
+    Option.isSome(Option.fromUndefinedOr(request.refusedAt)) ||
+    Option.isSome(Option.fromUndefinedOr(request.claimedAt));
+  if (answered) return Option.none();
+  const maybeOpener = Option.fromUndefinedOr(request.machine);
+  const maybeMachine = Option.isNone(maybeOpener)
+    ? Option.none()
+    : Option.some(await describeMachine(db, { maybeAccountId: Option.fromUndefinedOr(request.forAccountId), machine: maybeOpener.value }));
+  return Option.some({
+    ...optionalField(
+      "machine",
+      Option.map(maybeMachine, (machine) => Struct.pick(machine, ["name", "trusted", "keyName"])),
+    ),
+    ...optionalField("jiveVersion", shownJiveVersionOf(request)),
+  });
 }
 
 /**

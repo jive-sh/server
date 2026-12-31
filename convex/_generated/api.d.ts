@@ -1540,6 +1540,26 @@ export declare const api: {
         unidentifiedMachine?: { previousSignInAt?: number };
       }
     >;
+    describeExpired: FunctionReference<
+      "query",
+      "public",
+      { requestId: string; sessionToken: string },
+      null | {
+        callers: Array<{ programs: Array<string> }>;
+        ipAddress?: string;
+        jiveVersion?: string;
+        location?: {
+          city?: string;
+          countryCode?: string;
+          latitude: number;
+          longitude: number;
+          region?: string;
+        };
+        machine?: { keyName?: string; name: string; trusted: boolean };
+        requestedAt: number;
+        unidentifiedMachine?: {};
+      }
+    >;
     open: FunctionReference<
       "action",
       "public",
