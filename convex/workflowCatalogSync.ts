@@ -1,7 +1,7 @@
 "use node";
 
 import { v } from "convex/values";
-import { Array as Arr, Option } from "effect";
+import { Array as Arr, Equal, Option } from "effect";
 import { internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { isConvexPackageIndexerDisabled } from "./model/deploymentVariables";
@@ -25,8 +25,9 @@ export const refresh = internalAction({
         (known) => known.status === "ready" && known.workflows.every((workflow) => Option.isSome(Option.fromUndefinedOr(workflow.inputs))),
       );
       const metadata = await readNpmWorkflowMetadata(entry.name, maybeWithInputs);
-      // The very object that was known: an answer equal to it but read again is published, with its new time.
-      if (Option.exists(maybeKnown, (known) => known === metadata)) continue;
+      // An answer equal to the stored one, such as a deprecated package's every pass, isn't written again: each write
+      // would end every cached read of the package index.
+      if (Option.exists(maybeKnown, (known) => Equal.equals(known, metadata))) continue;
       await ctx.runMutation(publishWorkflowMetadata, { name: entry.name, sampledAt, metadata });
     }
     const maybeLast = Arr.last(page);
