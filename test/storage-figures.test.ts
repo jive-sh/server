@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bu
 import { convexTest } from "convex-test";
 import { Array as Arr, Effect, Option, Result } from "effect";
 import { api, internal } from "../convex/_generated/api";
+import crons from "../convex/crons";
 import schema from "../convex/schema";
 import { CONVEX_PRICES } from "../convex/model/convexPrices";
 import { CONVEX_DASHBOARD_API_URL, readProjectStorage, storageWindow } from "../convex/model/convexStorageUsage";
@@ -326,18 +327,25 @@ describe("organizationStorage:refresh", () => {
 });
 
 describe("the hourly read", () => {
-  test("the first billing refresh of a UTC hour starts the storage read with every managed organization's name, and later ones don't", async () => {
+  test("billing is refreshed every hour at minute 2, which reads storage, and rolled over at 00:00 UTC on the 1st, which doesn't", () => {
+    expect(Object.values(crons.crons).filter((job) => job.name === "organizationSnapshots:refresh")).toEqual([
+      { name: "organizationSnapshots:refresh", args: [{ readsStorage: true }], schedule: { type: "hourly", minuteUTC: 2 } },
+      { name: "organizationSnapshots:refresh", args: [{ readsStorage: false }], schedule: { type: "monthly", day: 1, hourUTC: 0, minuteUTC: 0 } },
+    ]);
+  });
+
+  test("a billing refresh that reads storage starts the storage read with every managed organization's name, at any minute, and one that doesn't, doesn't", async () => {
     const fixture = await setUp();
     const { t, a, b } = fixture;
     const requests = serve(answerRows);
     const scheduled = () => t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
 
-    setSystemTime(Date.UTC(2026, 11, 31, 0, 30));
-    await t.action(internal.organizationSnapshots.refresh, {});
+    setSystemTime(NOW);
+    await t.action(internal.organizationSnapshots.refresh, { readsStorage: false });
     expect(await scheduled()).toEqual([]);
 
-    setSystemTime(NOW);
-    await t.action(internal.organizationSnapshots.refresh, {});
+    setSystemTime(Date.UTC(2026, 11, 31, 0, 30));
+    await t.action(internal.organizationSnapshots.refresh, { readsStorage: true });
     const jobs = await scheduled();
     expect(jobs).toHaveLength(1);
     expect(firstOf(jobs).args).toEqual([

@@ -1728,14 +1728,14 @@ describe("organizations and their Convex servers", () => {
           else billing.push(billed.usage.status);
         }
       });
-      const refresh = () => convex(["run", "organizationSnapshots:refresh", "{}"]);
+      const refresh = () => convex(["run", "organizationSnapshots:refresh", JSON.stringify({ readsStorage: false })]);
       const until = async (condition: () => boolean) => {
         const deadline = Date.now() + 8_000;
         while (!condition() && Date.now() < deadline) await Bun.sleep(20);
         expect(condition()).toBe(true);
       };
       try {
-        await refresh();
+        // Creating it read its first figures, without waiting for the hourly refresh.
         await until(() => billing.includes(340));
         snapshotUsage = 411;
         await refresh();
