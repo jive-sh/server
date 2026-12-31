@@ -1,10 +1,10 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { api, internal } from "../convex/_generated/api";
 import { publishWorkflowMetadata, refreshWorkflowCatalog, workflowCatalogPage } from "../convex/model/workflowCatalogReferences";
 import schema from "../convex/schema";
 import { Option } from "effect";
-import { emptyResponse, withNulls } from "./support/calls";
+import { emptyResponse, present, withNulls } from "./support/calls";
 
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
@@ -82,6 +82,34 @@ test("a package that npm no longer serves remains indexed but is unavailable for
     expect(await t.query(api.packageIndex.list, { kind: "workflow" })).toEqual(packages.filter(({ kind }) => kind === "workflow"));
   } finally {
     globalThis.fetch = realFetch;
+  }
+});
+
+test("a workflow package npm answers the same for again is not written again", async () => {
+  const t = await fixture();
+  const name = "jive-agentic-workflow-sample";
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = Object.assign(async () => emptyResponse(404), { preconnect: realFetch.preconnect });
+  const stored = () =>
+    present(
+      t.run(({ db }) =>
+        db
+          .query("publicPackageNames")
+          .withIndex("by_name", (q) => q.eq("name", name))
+          .unique(),
+      ),
+    );
+  try {
+    setSystemTime(1_000);
+    await t.action(refreshWorkflowCatalog, {});
+    const first = await stored();
+    // A write would give the row a new modification and the metadata a new sampling time.
+    setSystemTime(2_000);
+    await t.action(refreshWorkflowCatalog, {});
+    expect(await stored()).toEqual(first);
+  } finally {
+    globalThis.fetch = realFetch;
+    setSystemTime();
   }
 });
 

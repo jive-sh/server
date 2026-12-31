@@ -214,6 +214,31 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
+  convexDashboardUsageAccess: {
+    document: {
+      checkedAt: number;
+      outcome:
+        | { status: "accepted" }
+        | { httpStatus: number; status: "refused" }
+        | { reason: string; status: "failed" };
+      _id: Id<"convexDashboardUsageAccess">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "checkedAt"
+      | "outcome"
+      | "outcome.httpStatus"
+      | "outcome.reason"
+      | "outcome.status";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
   deviceEvents: {
     document: {
       accountId: Id<"accounts">;
@@ -749,6 +774,7 @@ export type DataModel = {
               lines: Array<{
                 included?: number;
                 label: string;
+                measuredOn?: number;
                 projectedCost?: number;
                 projectedValue?: number;
                 unit: string;
@@ -787,6 +813,40 @@ export type DataModel = {
       | "billing.value.status"
       | "organizationId"
       | "workflows";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_organization: ["organizationId", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
+  organizationStorage: {
+    document: {
+      database?: { bytes: number; measuredOn: number };
+      file?: { bytes: number; measuredOn: number };
+      organizationId: Id<"organizations">;
+      search?: { bytes: number; measuredOn: number };
+      target: { team: number; url: string };
+      _id: Id<"organizationStorage">;
+      _creationTime: number;
+    };
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "database"
+      | "database.bytes"
+      | "database.measuredOn"
+      | "file"
+      | "file.bytes"
+      | "file.measuredOn"
+      | "organizationId"
+      | "search"
+      | "search.bytes"
+      | "search.measuredOn"
+      | "target"
+      | "target.team"
+      | "target.url";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];

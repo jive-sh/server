@@ -21,6 +21,8 @@ import { BILLING_ORGANIZATION, publishedKeysOf, readBillingStatusToken, siteUrlO
 import { deploymentKey } from "./model/sealing";
 import { liveSession, notSignedIn } from "./model/sessions";
 import { snapshotOf } from "./organizationSnapshots";
+import { storageOf } from "./organizationStorage";
+import { withStorage } from "./model/organizationBilling";
 
 /**
  * Billing details before a managed organization (`model/billing.ts`), per-organization usage-limit tiers
@@ -134,9 +136,10 @@ export const organization = query({
     if (month !== utcMonth(Date.now()) || value.status === "unavailable") {
       return { hosting: "managed" as const, tier, tiers, limitsSync, usage: { status: "unavailable" as const } };
     }
+    const billed = withStorage(value, { maybeStorage: await storageOf(ctx.db, { organizationId: org._id, maybeServer }), now: Date.now() });
 
     const usedByLabel = new Map<string, number>();
-    for (const line of value.lines) {
+    for (const line of billed.lines) {
       const maybeValue = Option.fromUndefinedOr(line.value);
       if (Option.isSome(maybeValue)) usedByLabel.set(line.label, maybeValue.value);
     }
@@ -157,13 +160,13 @@ export const organization = query({
       limitsSync,
       usage: {
         status: "measured" as const,
-        complete: value.complete,
-        monthEndsAt: value.monthEndsAt,
+        complete: billed.complete,
+        monthEndsAt: billed.monthEndsAt,
         sampledAt,
         metrics,
-        lines: value.lines,
-        ...optionalField("projectedCost", Option.fromUndefinedOr(value.projectedCost)),
-        prices: value.prices,
+        lines: billed.lines,
+        ...optionalField("projectedCost", Option.fromUndefinedOr(billed.projectedCost)),
+        prices: billed.prices,
       },
     };
   },
