@@ -4,7 +4,7 @@ import { snapshotTarget } from "./organizationSnapshot";
 /**
  * What an organization's managed server stores, as Convex's dashboard usage endpoint last answered it
  * (`convexStorageUsage.ts`), and whether that endpoint accepts Jive's team access token. Read at most once an hour, in
- * the first `organizationSnapshots:refresh` of each UTC hour (`convex/organizationStorage.ts`).
+ * the hourly `organizationSnapshots:refresh`, the one run that passes `readsStorage` (`convex/crons.ts`).
  */
 
 /** Bytes on one UTC day, given as that day's first instant. */
@@ -30,6 +30,3 @@ export const dashboardUsageAccessOutcome = v.union(
   v.object({ status: v.literal("failed"), reason: v.string() }),
 );
 export const dashboardUsageAccess = { checkedAt: v.number(), outcome: dashboardUsageAccessOutcome };
-
-/** Storage is read in the first `organizationSnapshots:refresh` of each UTC hour, which runs every five minutes. */
-export const isStorageReadDue = (now: number): boolean => new Date(now).getUTCMinutes() < 5;

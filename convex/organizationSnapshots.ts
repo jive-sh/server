@@ -7,7 +7,6 @@ import { readCurrentMonthUsage, usageReader } from "./model/convexDeploymentUsag
 import { managedServerOf } from "./model/convexServers";
 import { billingOf } from "./model/organizationBilling";
 import { isTargetOf, snapshotBilling, snapshotTarget, utcMonth } from "./model/organizationSnapshot";
-import { isStorageReadDue } from "./model/organizationStorage";
 
 const PAGE_SIZE = 64;
 const encodeCursor = Schema.encodeSync(Schema.Struct({ cursor: Schema.OptionFromNullOr(Schema.String) }));
@@ -84,18 +83,17 @@ export const publish = internalMutation({
 });
 
 /**
- * Refresh current-month billing snapshots for every managed organization in Jive's Convex team. The first run of each UTC
- * hour also starts `organizationStorage:refresh` for the same organizations, so storage is read hourly with no read of
- * its own.
+ * Refresh current-month billing snapshots for every managed organization in Jive's Convex team. With `readsStorage`, which
+ * only the hourly run passes (`crons.ts`), it also starts `organizationStorage:refresh` for the same organizations, so
+ * storage is read once an hour with no read of its own.
  */
 export const refresh = internalAction({
-  args: {},
+  args: { readsStorage: v.boolean() },
   returns: v.null(),
-  handler: async (ctx): Promise<void> => {
+  handler: async (ctx, { readsStorage }): Promise<void> => {
     const maybeReader = usageReader();
     if (Option.isNone(maybeReader)) return;
     const { team, token } = maybeReader.value;
-    const isStorageDue = isStorageReadDue(Date.now());
     const storageTargets: Array<Infer<typeof targetEntry>> = [];
     let maybeCursor: Option.Option<string> = Option.none();
     do {
@@ -119,6 +117,6 @@ export const refresh = internalAction({
       }
       maybeCursor = Option.fromNullOr(page.cursor);
     } while (Option.isSome(maybeCursor));
-    if (isStorageDue && storageTargets.length > 0) await ctx.scheduler.runAfter(0, internal.organizationStorage.refresh, { targets: storageTargets });
+    if (readsStorage && storageTargets.length > 0) await ctx.scheduler.runAfter(0, internal.organizationStorage.refresh, { targets: storageTargets });
   },
 });

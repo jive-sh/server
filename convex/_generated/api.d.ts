@@ -2846,7 +2846,12 @@ export declare const internal: {
       },
       null
     >;
-    refresh: FunctionReference<"action", "internal", {}, null>;
+    refresh: FunctionReference<
+      "action",
+      "internal",
+      { readsStorage: boolean },
+      null
+    >;
     targetsPage: FunctionReference<
       "mutation",
       "internal",

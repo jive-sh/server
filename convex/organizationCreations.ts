@@ -225,6 +225,8 @@ export const managed = internalAction({
       ...optionalField("pendingConnectionId", maybePendingId),
     });
     await ctx.runAction(internal.billing.syncOrganizationLimits, { organizationId });
+    // Its first figures, without waiting up to an hour for the hourly refresh.
+    await ctx.scheduler.runAfter(0, internal.organizationSnapshots.refresh, { readsStorage: false });
     return publicConvexServerOf(server);
   },
 });

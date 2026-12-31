@@ -326,8 +326,9 @@ be too low. A self-hosted organization is not listed.
   so organizations that together exceed one cost more than their projections add up to. Convex's documented usage API
   reports no storage figure, so this live read lists database, file and search storage without one.
 - `organizations:billingSnapshot` is a query for subscriptions answering the same billing shape, with `null` while the
-  first read of the current deployment is outstanding. Jive samples managed billing every five minutes and at the UTC
-  month boundary (`convex/organizationSnapshots.ts`). Central server workflow-count polling was removed; each
+  first read of the current deployment is outstanding. Jive samples managed billing every hour, at minute 2, at the UTC
+  month boundary, and once when a managed organization is created (`convex/organizationSnapshots.ts`), so a figure is
+  up to an hour old; the page shows when it was measured. The figures are for display only: Convex enforces the limits. Central server workflow-count polling was removed; each
   organization's installed workflows are read directly from that organization's own Convex server.
 - **Storage figures** (`convex/organizationStorage.ts`, `convex/model/convexStorageUsage.ts`). `billing:organization`
   and `organizations:billingSnapshot` fill the database, file and search storage lines with what Convex last measured
@@ -340,8 +341,8 @@ be too low. A self-hosted organization is not listed.
   included. Only complete UTC days are read (the last seven up to yesterday). Convex sends no row for a kind a project
   holds none of, so an empty file or search answer is 0 on the database's latest day, and unknown when the database
   answer is empty too. Each query's answer is decoded exactly,
-  and any other shape, a row of another project or day, or no answer within 10 seconds gives no figure. The first
-  `organizationSnapshots:refresh` of each UTC hour starts `organizationStorage:refresh` for the organizations it read.
+  and any other shape, a row of another project or day, or no answer within 10 seconds gives no figure. The hourly
+  `organizationSnapshots:refresh` starts `organizationStorage:refresh` for the organizations it read.
   That read rewrites an organization's `organizationStorage` row only when a figure changed, and records in the one
   `convexDashboardUsageAccess` row how the endpoint answered: `accepted`, `refused` with Convex's HTTP status (the first
   refusal ends the hour's read), or `failed` with Jive's reason. Neither row holds the token or Convex's reply.

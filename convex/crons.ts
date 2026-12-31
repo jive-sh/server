@@ -14,9 +14,10 @@ crons.interval("read published workflow definitions", { minutes: 30 }, refreshWo
 crons.hourly("delete old feedback activity", { minuteUTC: 47 }, internal.feedback.pruneActivity, {});
 crons.hourly("delete expired pending git-host handoffs", { minuteUTC: 23 }, internal.pendingGitHostConnections.pruneExpired, {});
 
-// Convex's usage API has no documented update interval. Bound polling at the server and refresh at UTC rollover.
-crons.interval("refresh organization billing", { minutes: 5 }, internal.organizationSnapshots.refresh, {});
-crons.monthly("roll over organization billing", { day: 1, hourUTC: 0, minuteUTC: 0 }, internal.organizationSnapshots.refresh, {});
+// Convex's usage API has no documented update interval. Figures are display only (Convex enforces the limits), so hourly is
+// enough; the hourly run also reads storage, and the rollover run clears the old month at once.
+crons.hourly("refresh organization billing", { minuteUTC: 2 }, internal.organizationSnapshots.refresh, { readsStorage: true });
+crons.monthly("roll over organization billing", { day: 1, hourUTC: 0, minuteUTC: 0 }, internal.organizationSnapshots.refresh, { readsStorage: false });
 // Applies a usage limit Convex refused (its monthly count resets on the 1st at 00:00 UTC, so the first run of a month is
 // 00:05), couldn't be reached for, or lost. A run where every limit is already set costs one Convex list call per
 // organization and writes nothing.
