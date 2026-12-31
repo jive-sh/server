@@ -200,6 +200,11 @@ export default defineSchema({
     accountId: v.id("accounts"),
     credentialId: v.string(),
     publicKey: v.string(),
+    /**
+     * The one hostname it was made for and answers at, on a pull request's server, where each preview is a relying party
+     * of its own (`model/websiteDomain.ts`). Absent in production, whose passkeys are all `jive.sh`'s.
+     */
+    relyingPartyId: v.optional(v.string()),
     createdAt: v.number(),
     /** What the person called it; absent until they name it. */
     name: v.optional(v.string()),

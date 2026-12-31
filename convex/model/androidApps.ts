@@ -1,6 +1,6 @@
 import { Effect, Option, Schema, pipe } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
-import { CeremonyFailed, type RelyingParty } from "./webAuthn";
+import { CeremonyFailed, signedOriginOf, type RelyingParty } from "./webAuthn";
 
 /**
  * Which origins a passkey ceremony may come from. A browser on the website answers with the website's origin. An
@@ -24,9 +24,6 @@ const AssetLinks = Schema.Array(
   }),
 );
 
-const WithClientData = Schema.Struct({ response: Schema.Struct({ clientDataJSON: Schema.String }) });
-const ClientData = Schema.fromJsonString(Schema.Struct({ origin: Schema.String }));
-
 /** `AA:BB:…` (hex) becomes the base64url, unpadded, that follows `android:apk-key-hash:`. */
 export function androidOriginOfFingerprint(fingerprint: string): string {
   const bytes = Uint8Array.from(fingerprint.split(":").map((pair) => Number.parseInt(pair, 16)));
@@ -37,16 +34,10 @@ export function androidOriginOfFingerprint(fingerprint: string): string {
 }
 
 /**
- * Whether the origin the authenticator signed over, in the response's `clientDataJSON`, is an Android app's. A response
- * it can't be read from claims none: the verifier refuses that one, whatever origins it is given.
+ * Whether the origin the authenticator signed over is an Android app's. A response it can't be read from claims none: the
+ * verifier refuses that one, whatever origins it is given.
  */
-const claimsAndroidOrigin = (response: unknown): boolean =>
-  pipe(
-    Schema.decodeUnknownOption(WithClientData)(response),
-    Option.flatMap(({ response: { clientDataJSON } }) => Option.liftThrowable(atob)(clientDataJSON.replaceAll("-", "+").replaceAll("_", "/"))),
-    Option.flatMap(Schema.decodeUnknownOption(ClientData)),
-    Option.exists(({ origin }) => origin.startsWith(ANDROID_ORIGIN_PREFIX)),
-  );
+const claimsAndroidOrigin = (response: unknown): boolean => Option.exists(signedOriginOf(response), (origin) => origin.startsWith(ANDROID_ORIGIN_PREFIX));
 
 /** The Android app origins the website's asset links grant its passkeys to. */
 function androidOrigins(relyingParty: RelyingParty): Effect.Effect<ReadonlyArray<string>, CeremonyFailed> {

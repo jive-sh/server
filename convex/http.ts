@@ -4,10 +4,11 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { api, components, internal } from "./_generated/api";
 import { httpAction } from "./_generated/server";
 import { CALLBACK_PATH, oauthCallbackOf } from "./model/connectorOAuth";
-import { relyingParty } from "./model/ceremony";
+import { currentWebsite } from "./model/ceremony";
 import { edgeInternalToken } from "./model/deploymentVariables";
 import { optionalField } from "./model/optionalField";
 import { parseOrganizationUuid } from "./model/organizationDomain";
+import { readableFrom } from "./model/websiteDomain";
 import { packageKindNamed, packageKinds } from "./packageIndex";
 
 /**
@@ -66,9 +67,12 @@ const ComputerCheckInBody = Schema.Struct({
 });
 const decodeComputerCheckIn = Schema.decodeUnknownOption(Schema.fromJsonString(ComputerCheckInBody));
 
-/** Only the website's pages call `/device-check-in` from a browser; the app and `jive-daemon` are not browsers. */
-const websiteHeaders = async (): Promise<Record<string, string>> => ({
-  "access-control-allow-origin": (await relyingParty()).origin,
+/**
+ * Only the website's pages call `/device-check-in` from a browser; the app and `jive-daemon` are not browsers. A page that
+ * asks a pull request's server and isn't one of its previews is named nowhere, so its browser lets it read nothing.
+ */
+const websiteHeaders = async (request: Request): Promise<Record<string, string>> => ({
+  ...optionalField("access-control-allow-origin", readableFrom(await currentWebsite(), Option.fromNullOr(request.headers.get("origin")))),
   "access-control-allow-methods": "POST",
   "access-control-allow-headers": "content-type",
   vary: "origin",
@@ -247,7 +251,7 @@ http.route({
   path: "/device-check-in",
   method: "POST",
   handler: httpAction(async (ctx, request) => {
-    const headers = await websiteHeaders();
+    const headers = await websiteHeaders(request);
     const maybeBody = decodeCheckIn(await request.text());
     if (Option.isNone(maybeBody))
       return Response.json({ status: "refused", reason: "that is not a check-in of this server's shape" }, { status: 400, headers });
@@ -262,7 +266,7 @@ http.route({
 http.route({
   path: "/device-check-in",
   method: "OPTIONS",
-  handler: httpAction(async () => emptyResponse(204, await websiteHeaders())),
+  handler: httpAction(async (_ctx, request) => emptyResponse(204, await websiteHeaders(request))),
 });
 
 /** `POST /computer-check-in`: `jive-daemon` says which computer its session is on, signed with the machine's key. */

@@ -39,7 +39,8 @@ import {
   signInRequestNamed,
 } from "./model/signInRequests";
 import { CLAIM_SECRET_PREFIX, SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
-import { relyingParty } from "./model/ceremony";
+import { currentWebsite } from "./model/ceremony";
+import { loginOriginOf } from "./model/websiteDomain";
 import { expiredRequest } from "./schema";
 
 /**
@@ -89,12 +90,14 @@ const openedBy = v.object({
   location: v.optional(location),
 });
 
+/** Why no program signs in to a pull request's server, whose website has an address for each preview. */
+const NO_LOGIN_PAGE = "this server is a preview, and has no one page where a program's sign-in could be approved";
+
 /** Opens a request, and answers the secrets only its opener gets. */
 async function openRequest(
   ctx: ActionCtx,
-  input: { readonly maybePreviousSessionToken: Option.Option<string>; readonly openedBy: Infer<typeof openedBy> },
+  input: { readonly loginOrigin: string; readonly maybePreviousSessionToken: Option.Option<string>; readonly openedBy: Infer<typeof openedBy> },
 ): Promise<Infer<typeof opened>> {
-  const party = await relyingParty();
   const claimSecret = mintSecret(CLAIM_SECRET_PREFIX);
   const approvalLinkSecret = mintSecret("");
   const maybePreviousHash = Option.isNone(input.maybePreviousSessionToken)
@@ -106,7 +109,7 @@ async function openRequest(
     ...optionalField("previousSessionTokenHash", maybePreviousHash),
     ...input.openedBy,
   });
-  return { requestId, claimSecret, loginUrl: `${party.origin}/login?request=${requestId}&approval=${approvalLinkSecret}`, expiresAt, approvalDevices };
+  return { requestId, claimSecret, loginUrl: `${input.loginOrigin}/login?request=${requestId}&approval=${approvalLinkSecret}`, expiresAt, approvalDevices };
 }
 
 export const open = action({
@@ -119,8 +122,10 @@ export const open = action({
     previousSessionToken: v.optional(v.string()),
   },
   returns: opened,
-  handler: async (ctx, args): Promise<Infer<typeof opened>> =>
-    await openRequest(ctx, { maybePreviousSessionToken: Option.fromUndefinedOr(args.previousSessionToken), openedBy: {} }),
+  handler: async (ctx, args): Promise<Infer<typeof opened>> => {
+    const loginOrigin = Option.getOrThrowWith(loginOriginOf(await currentWebsite()), () => new ConvexError(NO_LOGIN_PAGE));
+    return await openRequest(ctx, { loginOrigin, maybePreviousSessionToken: Option.fromUndefinedOr(args.previousSessionToken), openedBy: {} });
+  },
 });
 
 export const store = internalMutation({
@@ -242,9 +247,12 @@ export const openForMachine = internalAction({
     if (!(await verifyMachineSignature({ publicKey: opener.publicKey, message: openMessage({ publicKey: opener.publicKey, signedAt }), signature }))) {
       return { status: "refused", reason: "the request was not signed by the machine key it names" } as const;
     }
+    const maybeLoginOrigin = loginOriginOf(await currentWebsite());
+    if (Option.isNone(maybeLoginOrigin)) return { status: "refused", reason: NO_LOGIN_PAGE } as const;
     const maybeIpAddress = Option.fromUndefinedOr(said.ipAddress);
     const maybeLocation = Option.isNone(maybeIpAddress) ? Option.none() : await placeOfAddress(maybeIpAddress.value);
     const request = await openRequest(ctx, {
+      loginOrigin: maybeLoginOrigin.value,
       maybePreviousSessionToken: Option.fromUndefinedOr(said.previousSessionToken),
       openedBy: {
         machine: {

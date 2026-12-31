@@ -1696,6 +1696,7 @@ export declare const internal: {
         name?: string;
         phoneLink: boolean;
         publicKey: string;
+        relyingPartyId?: string;
         sessionToken: string;
       },
       null
@@ -1708,6 +1709,7 @@ export declare const internal: {
         credentialId: string;
         orgMasterKeyVersion?: number;
         publicKey: string;
+        relyingPartyId?: string;
         sealedOrgMaster?: string;
         signInRequestId?: string;
         tokenHash: string;
@@ -1747,6 +1749,7 @@ export declare const internal: {
         credentialId: string;
         passkeyId: Id<"passkeys">;
         publicKey: string;
+        relyingPartyId?: string;
       }
     >;
     spendChallenge: FunctionReference<
@@ -2147,6 +2150,7 @@ export declare const internal: {
         credentialId: string;
         passkeyId: Id<"passkeys">;
         publicKey: string;
+        relyingPartyId?: string;
       }
     >;
     phoneLinkAuthorization: FunctionReference<

@@ -3,8 +3,7 @@ import { Array as Arr, Option, Struct } from "effect";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, mutation, query, type ActionCtx, type DatabaseReader } from "./_generated/server";
-import { allowedOrigins } from "./model/androidApps";
-import { relyingParty, run } from "./model/ceremony";
+import { currentWebsite, run, verifyPasskeyAnswer } from "./model/ceremony";
 import { documentOf } from "./model/documents";
 import { sessionAdminsOf, shownNameOf, turnOffApproval } from "./model/linkedDevices";
 import { typedNickname } from "./model/machines";
@@ -14,7 +13,8 @@ import { devicesOf, extendedSession, isOnDevice, isSignedIn, liveSession, liveSe
 import { enqueueAccountPasskeyRemoved, syncCtxOf } from "./model/sessionSync";
 import { SIGN_IN_REQUEST_MS } from "./model/signInRequests";
 import { CLAIM_SECRET_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
-import { authenticationOptions, claimedCredentialId, registrationOptions, verifyAuthentication } from "./model/webAuthn";
+import { authenticationOptions, claimedCredentialId, registrationOptions } from "./model/webAuthn";
+import { promptedRelyingPartyId } from "./model/websiteDomain";
 
 /**
  * Changing which passkeys open the account. A session alone changes none of them: each change takes a fresh assertion
@@ -61,11 +61,11 @@ async function challengeOver(
   ctx: ActionCtx,
   input: { readonly session: SessionPasskeys; readonly change: PasskeyChange; readonly allowCredentialIds: ReadonlyArray<string> },
 ): Promise<{ options: unknown }> {
-  const party = await relyingParty();
+  const maybeRelyingPartyId = promptedRelyingPartyId(await currentWebsite());
   const { accountId, sessionId } = input.session;
   const challenge = mintSecret("");
   await ctx.runMutation(internal.auth.storeChallenge, { challengeHash: await sha256Hex(challenge), accountId, sessionId, ...input.change });
-  return { options: await run(authenticationOptions({ relyingParty: party, challenge, allowCredentialIds: input.allowCredentialIds })) };
+  return { options: await run(authenticationOptions({ maybeRelyingPartyId, challenge, allowCredentialIds: input.allowCredentialIds })) };
 }
 
 /** Assertion options over all of the account's own passkeys, for one change by this session. */
@@ -101,7 +101,7 @@ export async function authorize(
     readonly response: unknown;
   },
 ): Promise<SessionPasskeys & { readonly passkeyId: Id<"passkeys"> }> {
-  const party = await relyingParty();
+  const website = await currentWebsite();
   const { change, challenge, response } = input;
   const session = await sessionPasskeysOf(ctx, input.sessionToken);
   const maybeSpent = Option.fromNullOr(
@@ -122,15 +122,17 @@ export async function authorize(
   );
   // The passkey a removal removes is never the one that answers for it.
   if (change.purpose === "removePasskey" && passkey.passkeyId === change.removes) throw anotherPasskey();
-  const expectedOrigins = await run(allowedOrigins({ relyingParty: party, response }));
-  await run(verifyAuthentication({ relyingParty: party, expectedOrigins, challenge, response, passkey }));
+  await verifyPasskeyAnswer({ website, challenge, response, passkey });
   return { ...session, passkeyId: passkey.passkeyId };
 }
 
 /** The account's passkey with this credential id; null for one of another account, as for an unknown one. */
 export const passkeyOfAccount = internalQuery({
   args: { accountId: v.id("accounts"), credentialId: v.string() },
-  returns: v.union(v.null(), v.object({ passkeyId: v.id("passkeys"), credentialId: v.string(), publicKey: v.string() })),
+  returns: v.union(
+    v.null(),
+    v.object({ passkeyId: v.id("passkeys"), credentialId: v.string(), publicKey: v.string(), relyingPartyId: v.optional(v.string()) }),
+  ),
   handler: async (ctx, { accountId, credentialId }) => {
     const maybePasskey = Option.fromNullOr(
       await ctx.db
@@ -142,7 +144,7 @@ export const passkeyOfAccount = internalQuery({
       Option.filter(maybePasskey, (passkey) => passkey.accountId === accountId),
       {
         onNone: () => {},
-        onSome: (passkey) => ({ passkeyId: passkey._id, credentialId: passkey.credentialId, publicKey: passkey.publicKey }),
+        onSome: (passkey) => ({ passkeyId: passkey._id, ...Struct.pick(passkey, ["credentialId", "publicKey", "relyingPartyId"]) }),
       },
     );
   },
@@ -175,7 +177,7 @@ export const authorizeAddPasskey = action({
     return {
       options: await run(
         registrationOptions({
-          relyingParty: await relyingParty(),
+          maybeRelyingPartyId: promptedRelyingPartyId(await currentWebsite()),
           challenge: creation,
           webAuthnUserId: authorized.webAuthnUserId,
           username: authorized.username,

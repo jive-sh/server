@@ -415,6 +415,52 @@ person approval prompts, and one mistaken tap would hand them a session. A phone
 for is forgotten. `test/phone-approval.test.ts` runs the whole flow against a fake Expo push service and a fake
 `assetlinks.json`, with software passkeys for the desktop and the app.
 
+## A pull request's own server
+
+Each pull request gets a Convex deployment of its own, with an empty database (`Preview` in `package.json`, deployed by
+[jive-abstract-backend-convex](https://github.com/jive-sh/jive-abstract-backend-convex#previews-beside-a-production-deploy-key)).
+Its website is every preview of the app: `WEBSITE_DOMAIN` is `jive-sh--*.expo.app`. A person or CI creates an account on a
+preview and signs in there with a passkey. What it can use is
+[limited, and Convex deletes it 3 days after its last deploy](https://github.com/jive-sh/jive-abstract-backend-convex#what-a-preview-can-use).
+
+**What the `*` takes in** (`convex/model/websiteDomain.ts`): one run of letters, digits and inner hyphens, in lowercase, that
+ends the hostname's first label. A dot, port, other scheme, trailing dot or anything around it doesn't match. The `*` must follow `--`.
+Expo serves a project's deployments at `<project>--<deployment>.expo.app`, and its CLI, which says it follows the backend's
+rule, takes no project name with
+[two hyphens in a row](https://github.com/expo/eas-cli/blob/main/packages/eas-cli/src/worker/deployment.ts). So only whoever can
+deploy the Expo project `jive-sh` gets a hostname that matches. A `*` anywhere else stops every sign-in with an error.
+
+**Each preview has passkeys of its own.** `expo.app` is on the [Public Suffix List](https://publicsuffix.org/list/), so no
+passkey can be for all previews. A prompt names no relying party, and the browser takes the page's hostname. The server reads the
+origin the passkey signed, matches it against the `*`, and only then checks the signature, that origin and the passkey's hash of that
+one hostname. It keeps the hostname with the passkey (`passkeys.relyingPartyId`), and another preview refuses it. A new commit has a
+new hostname, so it takes a new account.
+
+Every place that reads `WEBSITE_DOMAIN`, all through `currentWebsite` (`convex/model/ceremony.ts`):
+
+| Place | One address, as in production | With a `*` |
+| --- | --- | --- |
+| Prompts for a new passkey or an answer (`auth.ts`, `keychain.ts`) | Name the address | Name none |
+| Sign-up, sign-in, adding a passkey (`auth.ts`); each change to an account, a phone link, session admin and approving from a phone (`keychain:authorize`) | The response must be from the address or an Android app its asset links allow | The response must be from a preview, by a passkey kept for that preview. Everything else is checked as in production: the challenge, its session, purpose and age, and the person |
+| An Android app's response (`model/androidApps.ts`) | Checked against the address's asset links | Refused, asking no website |
+| A program's sign-in request (`signInRequests:open`, `POST /sign-in-requests`) | Links to the address's `/login` | Refused: there is no one page to link to |
+| Who may read `/device-check-in` from a browser (`http.ts`) | The address, whoever asks | The asking page when it is a preview, else nobody |
+
+Without a `*` nothing differs from before previews. `test/preview-website.test.ts` holds each row, and that production refuses a preview.
+
+**Its variables.** `CONNECTION_KEY` is made for each deployment. `GITHUB_ACTIONS_JWKS` is the address of GitHub's public keys, which
+Convex needs before it takes `auth.config.ts`. A job that signs in with them gets nothing, since no repository is registered
+there. `DISABLE_CONVEX_PACKAGE_INDEXER` stops the jobs that read npm all day, whose database use every preview would take from the
+allowance it shares with production, so a preview lists no packages. No other variable is set, since each would hold a secret of
+production’s or point at it, so these are off:
+
+- programs signing in (`jive login`, `jive-daemon`), and with them approving from a phone;
+- the Android app;
+- managed organizations, their usage and usage limits (`CONVEX_TEAM_ACCESS_TOKEN`);
+- organizations' DNS records (`CLOUDFLARE_API_TOKEN`) and the edge's lookups (`EDGE_INTERNAL_TOKEN`);
+- workers' reports (`WORKER_REPORT_URL`), and connecting Jira (`JIRA_OAUTH_*`);
+- jive-sh's npm connection (`NPM_TOKEN`).
+
 ## Community Feedback
 
 Signed-in accounts can read and write in Platform, Workflows, Connectors, and Abstractions. Use
@@ -904,6 +950,9 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   local backend through `ConvexHttpClient`, with a software passkey (`test/support/softwareAuthenticator.ts`) whose
   real WebAuthn responses `@simplewebauthn/server` verifies; a wrong origin, a reused challenge and an unknown
   passkey are refused.
+- `test/preview-website.test.ts`, in Convex's in-memory test runtime: a pull request's server takes sign-ups and sign-ins from
+  each preview of the app and from no origin that only looks like one, keeps each passkey to its preview, and opens no
+  program's request; production's refuses every preview.
 - `test/machine-sign-in.test.ts`: a machine's signed request through `POST /sign-in-requests`: the phone's title and
   text name the programs, ✓ or ⚠, the nickname, the key's name, the place and the address, the location lookup gets
   only the address and private addresses are never looked up, a joining program shares the request, a claim without the machine's

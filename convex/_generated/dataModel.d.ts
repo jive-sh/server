@@ -980,6 +980,7 @@ export type DataModel = {
       lastUsedAt?: number;
       name?: string;
       publicKey: string;
+      relyingPartyId?: string;
       _id: Id<"passkeys">;
       _creationTime: number;
     };
@@ -991,7 +992,8 @@ export type DataModel = {
       | "credentialId"
       | "lastUsedAt"
       | "name"
-      | "publicKey";
+      | "publicKey"
+      | "relyingPartyId";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
