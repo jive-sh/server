@@ -9,6 +9,7 @@ const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
   "../convex/afterDeploy.ts": () => import("../convex/afterDeploy"),
   "../convex/billing.ts": () => import("../convex/billing"),
+  "../convex/organizations.ts": () => import("../convex/organizations"),
   "../convex/provisioningAudit.ts": () => import("../convex/provisioningAudit"),
 };
 
@@ -33,6 +34,8 @@ test("the deploy hook audits provisioning and syncs usage limits without accessi
     invalidProvisioningRows: 0,
     usageLimitsSynced: 0,
     usageLimitsFailed: 0,
+    backfilledOrgUuids: installed.length,
+    dnsReconcileScheduled: false,
   });
 });
 

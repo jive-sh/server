@@ -822,7 +822,11 @@ records the owner of each registered organization that has none, and prints how 
 membership, which no account sees, and how many registered ones have one (`organizations:membershipCounts`, which reads
 every organization a page at a time, so the numbers are whole however many there are).
 
-The current deploy manifest runs `afterDeploy:run`, which audits the provisioning rows through `provisioningAudit:afterDeploy`.
+The current deploy manifest runs `afterDeploy:run`, which audits the provisioning rows through
+`provisioningAudit:afterDeploy`, idempotently backfills missing organization UUIDs through
+`organizations:backfillMissingUuids`, schedules Cloudflare DNS reconciliation (`organizations:reconcileAllOrgDns`) when
+Cloudflare credentials are configured, and syncs managed organization usage limits through
+`billing:syncAllOrganizationLimits`.
 
 Until `codeRepositories.provision` and a CLI call that creates a connection exist, a deployment admin registers
 repositories and connections by hand.
