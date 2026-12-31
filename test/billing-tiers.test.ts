@@ -1,7 +1,11 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { internalActionGeneric, makeFunctionReference } from "convex/server";
+import { v } from "convex/values";
 import { convexTest } from "convex-test";
 import { Effect, Option, Result, Schema } from "effect";
 import { api, internal } from "../convex/_generated/api";
+import type { Id } from "../convex/_generated/dataModel";
+import crons from "../convex/crons";
 import schema from "../convex/schema";
 import {
   BILLING_TIERS,
@@ -41,6 +45,7 @@ let restoreFetch = () => {};
 afterEach(() => {
   restoreFetch();
   restoreVariables();
+  setSystemTime();
 });
 
 const decodeBody = Schema.decodeUnknownSync(
@@ -60,15 +65,23 @@ interface RecordedRequest {
   readonly maybeBody: Option.Option<unknown>;
 }
 
-/** Stateful in-memory fake for Convex's Deployment Usage Limits API (`/api/v1/*_usage_limit*`). */
+/**
+ * Stateful in-memory fake for Convex's Deployment Usage Limits API (`/api/v1/*_usage_limit*`). `conditions.unreachable`
+ * makes every request fail as a network error; a deployment in `conditions.refusing` refuses every disable limit it is
+ * asked to create or set, as Convex does while the month's usage is already above it (the body's shape is illustrative).
+ */
 function fakeConvexUsageLimitsApi(initial: Readonly<Record<string, Array<ConvexUsageLimit>>> = {}) {
   process.env["CONVEX_TEAM_ID"] = String(TEAM);
   process.env["CONVEX_TEAM_ACCESS_TOKEN"] = TEAM_TOKEN;
   const store = new Map<string, Array<ConvexUsageLimit>>(Object.entries(initial).map(([origin, rules]) => [origin, rules.map((rule) => ({ ...rule }))]));
   const requests: Array<RecordedRequest> = [];
+  const conditions = { unreachable: false, refusing: new Set<string>() };
   let nextId = 1;
+  const refusal = () =>
+    Response.json({ code: "UsageLimitBelowCurrentUsage", message: "The limit is below this month's current usage." }, { status: 400 });
 
   restoreFetch = answerRequests(async (request) => {
+    if (conditions.unreachable) throw new TypeError("socket closed");
     const parsed = new URL(request.url);
     const origin = parsed.origin;
     const authorization = Option.getOrThrow(Option.fromNullOr(request.headers.get("authorization")));
@@ -89,6 +102,7 @@ function fakeConvexUsageLimitsApi(initial: Readonly<Record<string, Array<ConvexU
     }
     if (request.method === "POST" && parsed.pathname === "/api/v1/create_usage_limit") {
       const input = decodeBody(Option.getOrThrow(maybeBody));
+      if (conditions.refusing.has(origin) && input.limitType === "disable") return refusal();
       const created: ConvexUsageLimit = { id: `limit-${nextId++}`, ...input };
       rules.push(created);
       return Response.json({ usageLimit: created });
@@ -99,6 +113,7 @@ function fakeConvexUsageLimitsApi(initial: Readonly<Record<string, Array<ConvexU
       const index = rules.findIndex((rule) => rule.id === id);
       if (index < 0) return new Response("not found", { status: 404 });
       const input = decodeBody(Option.getOrThrow(maybeBody));
+      if (conditions.refusing.has(origin) && input.limitType === "disable") return refusal();
       const updated: ConvexUsageLimit = { id, ...input };
       rules[index] = updated;
       return Response.json({ usageLimit: updated });
@@ -114,7 +129,7 @@ function fakeConvexUsageLimitsApi(initial: Readonly<Record<string, Array<ConvexU
     return new Response("not found", { status: 404 });
   });
 
-  return { store, requests };
+  return { store, requests, conditions };
 }
 
 describe("billing tier definitions", () => {
@@ -252,8 +267,8 @@ describe("Convex Deployment Usage Limits API sync", () => {
 });
 
 describe("billing:organization and tier sync actions", () => {
-  async function setUp() {
-    const t = convexTest(schema, modules);
+  async function setUp(functions: Readonly<Record<string, () => Promise<unknown>>> = modules) {
+    const t = convexTest(schema, functions);
     const now = Date.now();
     const accounts = ["owner", "member", "stranger"] as const;
     const hashes = await Promise.all(accounts.map(sha256Hex));
@@ -402,5 +417,122 @@ describe("billing:organization and tier sync actions", () => {
     const failedView = await t.query(api.billing.organization, { sessionToken: "owner", name: "org-a" });
     expect(failedView).toMatchObject({ hosting: "managed", tier: "scale", limitsSync: { status: "failed" } });
     expect(JSON.stringify(failedView)).not.toContain(TEAM_TOKEN);
+  });
+
+  describe("the hourly usage-limit run (convex/crons.ts)", () => {
+    const SYNC_ALL = "billing:syncAllOrganizationLimits";
+    const scheduledSyncs = () => Object.values(crons.crons).filter((job) => job.name === SYNC_ALL);
+    /** Runs the function the cron runs, with the arguments the first test checks it passes (`{}`). */
+    const runHourly = (t: Awaited<ReturnType<typeof setUp>>["t"]) => {
+      const job = firstOf(scheduledSyncs());
+      return t.action(makeFunctionReference<"action", Record<string, never>, { synced: number; failed: number; skipped: boolean }>(job.name), {});
+    };
+    const storedSyncOf = async (t: Awaited<ReturnType<typeof setUp>>["t"], organizationId: Id<"organizations">) =>
+      Option.fromUndefinedOr((await present(t.run((ctx) => ctx.db.get(organizationId)))).usageLimitsSync);
+    const at = (iso: string) => {
+      setSystemTime(new Date(iso));
+      return Date.parse(iso);
+    };
+
+    test("syncs every managed organization's limits every hour at minute 5, so a month's first run is 00:05 UTC on the 1st", () => {
+      expect(scheduledSyncs()).toEqual([{ name: SYNC_ALL, args: [{}], schedule: { type: "hourly", minuteUTC: 5 } }]);
+    });
+
+    test("a limit Convex refused in December, and still refuses just after midnight, is applied by the next hourly run while other organizations stay synced", async () => {
+      at("2026-12-28T15:00:00Z");
+      const { t, orgA, orgJive } = await setUp();
+      const fake = fakeConvexUsageLimitsApi();
+      fake.conditions.refusing.add(DEPLOYMENT_JIVE);
+      const rulesFor = (url: string) => Option.getOrThrow(Option.fromUndefinedOr(fake.store.get(url)));
+
+      // The deploy on 28 Dec: Convex refuses jive-sh's 15 GB shutoff, org-a gets its limits.
+      expect(await t.action(internal.billing.syncAllOrganizationLimits, {})).toEqual({ synced: 1, failed: 1, skipped: false });
+      const refusedView = await t.query(api.billing.organization, { sessionToken: "owner", name: "jive-sh" });
+      expect(refusedView).toMatchObject({ hosting: "managed", tier: "pro", limitsSync: { status: "failed", attemptedAt: Date.parse("2026-12-28T15:00:00Z") } });
+      expect(JSON.stringify(refusedView)).toContain("UsageLimitBelowCurrentUsage");
+
+      // 00:05 UTC on 1 Jan: Convex hasn't reset its count yet and still refuses; the owner sees the new attempt.
+      const justAfterMidnight = at("2027-01-01T00:05:00Z");
+      expect(await runHourly(t)).toEqual({ synced: 1, failed: 1, skipped: false });
+      expect(await storedSyncOf(t, orgJive)).toEqual(Option.some(expect.objectContaining({ status: "failed", attemptedAt: justAfterMidnight })));
+      expect(rulesFor(DEPLOYMENT_JIVE)).not.toContainEqual(expect.objectContaining({ metric: "databaseIoGb", limitType: "disable" }));
+
+      // 01:05 UTC: Convex has reset and accepts it.
+      fake.conditions.refusing.delete(DEPLOYMENT_JIVE);
+      const nextHour = at("2027-01-01T01:05:00Z");
+      expect(await runHourly(t)).toEqual({ synced: 2, failed: 0, skipped: false });
+      expect(rulesFor(DEPLOYMENT_JIVE)).toContainEqual(
+        expect.objectContaining({ metric: "databaseIoGb", window: "month", limitType: "disable", limit: 15, enabled: true }),
+      );
+      expect(await storedSyncOf(t, orgJive)).toEqual(Option.some({ status: "synced", tier: "pro", deploymentUrl: DEPLOYMENT_JIVE, syncedAt: nextHour }));
+      expect(await storedSyncOf(t, orgA)).toEqual(Option.some(expect.objectContaining({ status: "synced", tier: "free", deploymentUrl: DEPLOYMENT_A })));
+    });
+
+    test("a sync that couldn't reach Convex is tried again on the next hourly run", async () => {
+      const { t, orgA, orgJive } = await setUp();
+      const fake = fakeConvexUsageLimitsApi();
+
+      fake.conditions.unreachable = true;
+      expect(await runHourly(t)).toEqual({ synced: 0, failed: 2, skipped: false });
+      expect(await storedSyncOf(t, orgA)).toEqual(Option.some(expect.objectContaining({ status: "failed", reason: expect.stringContaining("socket closed") })));
+
+      fake.conditions.unreachable = false;
+      expect(await runHourly(t)).toEqual({ synced: 2, failed: 0, skipped: false });
+      for (const organizationId of [orgA, orgJive]) {
+        expect(await storedSyncOf(t, organizationId)).toEqual(Option.some(expect.objectContaining({ status: "synced" })));
+      }
+    });
+
+    test("when every limit is set, a run makes one Convex list call per organization and writes nothing; a limit deleted while recorded as synced is set again", async () => {
+      const startedAt = at("2027-01-02T10:05:00Z");
+      const { t, orgA, orgJive } = await setUp();
+      const fake = fakeConvexUsageLimitsApi();
+      expect(await runHourly(t)).toEqual({ synced: 2, failed: 0, skipped: false });
+      const recorded = await t.run(async (ctx) => [await ctx.db.get(orgA), await ctx.db.get(orgJive)]);
+
+      fake.requests.length = 0;
+      at("2027-01-02T11:05:00Z");
+      expect(await runHourly(t)).toEqual({ synced: 2, failed: 0, skipped: false });
+      expect(fake.requests.map(({ method, url }) => `${method} ${url}`).toSorted()).toEqual([
+        `GET ${DEPLOYMENT_A}/api/v1/list_usage_limits`,
+        `GET ${DEPLOYMENT_JIVE}/api/v1/list_usage_limits`,
+      ]);
+      expect(await t.run(async (ctx) => [await ctx.db.get(orgA), await ctx.db.get(orgJive)])).toEqual(recorded);
+      expect(await storedSyncOf(t, orgJive)).toEqual(Option.some(expect.objectContaining({ status: "synced", syncedAt: startedAt })));
+
+      // Someone deletes jive-sh's database shutoff in Convex; the stored status still says synced.
+      const jiveRules = Option.getOrThrow(Option.fromUndefinedOr(fake.store.get(DEPLOYMENT_JIVE)));
+      const shutoff = jiveRules.findIndex((rule) => rule.metric === "databaseIoGb" && rule.limitType === "disable");
+      jiveRules.splice(shutoff, 1);
+      fake.requests.length = 0;
+      at("2027-01-02T12:05:00Z");
+      expect(await runHourly(t)).toEqual({ synced: 2, failed: 0, skipped: false });
+      expect(jiveRules).toContainEqual(expect.objectContaining({ metric: "databaseIoGb", window: "month", limitType: "disable", limit: 15, enabled: true }));
+      expect(fake.requests.map(({ method, url }) => `${method} ${url}`)).toContain(`POST ${DEPLOYMENT_JIVE}/api/v1/create_usage_limit`);
+    });
+
+    test("an organization whose sync throws counts as failed and the organizations after it are still synced", async () => {
+      const attempted: Array<string> = [];
+      const throwingForOrgA = {
+        ...modules,
+        "../convex/billing.ts": async () => ({
+          ...(await import("../convex/billing")),
+          syncOrganizationLimits: internalActionGeneric({
+            args: { organizationId: v.id("organizations") },
+            handler: async (ctx, { organizationId }) => {
+              const target = await present(ctx.runQuery(internal.billing.organizationLimitsTarget, { organizationId }));
+              attempted.push(target.name);
+              if (target.name === "org-a") throw new Error("Transient error while executing action");
+              return { status: "synced" as const, tier: target.tier, created: 0, updated: 0, deleted: 0, unchanged: 8 };
+            },
+          }),
+        }),
+      };
+      const { t } = await setUp(throwingForOrgA);
+      fakeConvexUsageLimitsApi();
+
+      expect(await runHourly(t)).toEqual({ synced: 1, failed: 1, skipped: false });
+      expect(attempted).toEqual(["org-a", "jive-sh"]);
+    });
   });
 });
