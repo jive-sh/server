@@ -1599,12 +1599,15 @@ export declare const api: {
  */
 export declare const internal: {
   afterDeploy: {
+    continueUuidBackfill: FunctionReference<"action", "internal", {}, null>;
     run: FunctionReference<
       "action",
       "internal",
       { environment: string; sourceCommitSha: string },
       {
+        backfilledOrgUuids: number;
         checkedProvisioningRows: number;
+        dnsReconcileScheduled: boolean;
         invalidProvisioningRows: number;
         usageLimitsFailed: number;
         usageLimitsSynced: number;

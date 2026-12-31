@@ -48,10 +48,13 @@ const sampleRepository = (seed: number, name = `repo-${seed}`) => ({
 function setUp() {
   const t = convexTest(schema, {
     "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
+    "../convex/afterDeploy.ts": () => import("../convex/afterDeploy"),
+    "../convex/billing.ts": () => import("../convex/billing"),
     "../convex/http.ts": () => import("../convex/http"),
     "../convex/organizationCreations.ts": () => import("../convex/organizationCreations"),
     "../convex/organizations.ts": () => import("../convex/organizations"),
     "../convex/packageIndex.ts": () => import("../convex/packageIndex"),
+    "../convex/provisioningAudit.ts": () => import("../convex/provisioningAudit"),
     "../convex/seed.ts": () => import("../convex/seed"),
     "../convex/workflowCatalogIndex.ts": () => import("../convex/workflowCatalogIndex"),
     "../convex/workflowCatalogSync.ts": () => import("../convex/workflowCatalogSync"),
@@ -358,6 +361,109 @@ describe("immutable org UUIDs and backfill", () => {
     }));
     expect(Option.flatMap(rowsAfter.maybeLegacyA, (r) => Option.fromUndefinedOr(r.uuid))).toEqual(Option.some(uuidA));
     expect(Option.flatMap(rowsAfter.maybeLegacyB, (r) => Option.fromUndefinedOr(r.uuid))).toEqual(Option.some(uuidB));
+  });
+
+  test("afterDeploy:run idempotently backfills missing organization UUIDs and skips DNS reconcile when Cloudflare env vars are unset", async () => {
+    unsetEnv(["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ZONE_ID", "ORG_DNS_CNAME_TARGET", "ORG_DNS_PROXIED"]);
+    const { t } = setUp();
+    const existingUuid = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const ids = await t.run(async ({ db }) => {
+      const existing = await db.insert("organizations", { name: "existing-org", uuid: existingUuid });
+      const jiveSh = await db.insert("organizations", { name: "jive-sh" });
+      const legacy = await db.insert("organizations", { name: "legacy-org" });
+      return { existing, jiveSh, legacy };
+    });
+
+    expect(await t.action(internal.afterDeploy.run, { sourceCommitSha: "abc123", environment: "latest" })).toEqual({
+      checkedProvisioningRows: 0,
+      invalidProvisioningRows: 0,
+      usageLimitsSynced: 0,
+      usageLimitsFailed: 0,
+      backfilledOrgUuids: 2,
+      dnsReconcileScheduled: false,
+    });
+
+    const firstRows = await t.run(async ({ db }) => ({
+      maybeExisting: Option.fromNullOr(await db.get(ids.existing)),
+      maybeJiveSh: Option.fromNullOr(await db.get(ids.jiveSh)),
+      maybeLegacy: Option.fromNullOr(await db.get(ids.legacy)),
+    }));
+    expect(Option.flatMap(firstRows.maybeExisting, (r) => Option.fromUndefinedOr(r.uuid))).toEqual(Option.some(existingUuid));
+    const jiveShUuid = Option.getOrThrow(Option.flatMap(firstRows.maybeJiveSh, (r) => Option.fromUndefinedOr(r.uuid)));
+    const legacyUuid = Option.getOrThrow(Option.flatMap(firstRows.maybeLegacy, (r) => Option.fromUndefinedOr(r.uuid)));
+    expect(jiveShUuid).toMatch(UUID_PATTERN);
+    expect(legacyUuid).toMatch(UUID_PATTERN);
+    expect(jiveShUuid).not.toBe(legacyUuid);
+
+    const scheduled = await t.run(({ db }) => db.system.query("_scheduled_functions").take(10));
+    expect(scheduled.some(({ name }) => name === "organizations:reconcileAllOrgDns")).toBe(false);
+
+    // Second deploy run is completely idempotent and preserves assigned UUIDs.
+    expect(await t.action(internal.afterDeploy.run, { sourceCommitSha: "def456", environment: "latest" })).toEqual({
+      checkedProvisioningRows: 0,
+      invalidProvisioningRows: 0,
+      usageLimitsSynced: 0,
+      usageLimitsFailed: 0,
+      backfilledOrgUuids: 0,
+      dnsReconcileScheduled: false,
+    });
+    const secondRows = await t.run(async ({ db }) => ({
+      maybeJiveSh: Option.fromNullOr(await db.get(ids.jiveSh)),
+      maybeLegacy: Option.fromNullOr(await db.get(ids.legacy)),
+    }));
+    expect(Option.flatMap(secondRows.maybeJiveSh, (r) => Option.fromUndefinedOr(r.uuid))).toEqual(Option.some(jiveShUuid));
+    expect(Option.flatMap(secondRows.maybeLegacy, (r) => Option.fromUndefinedOr(r.uuid))).toEqual(Option.some(legacyUuid));
+  });
+
+  test("afterDeploy:run schedules organizations:reconcileAllOrgDns after UUID backfill when Cloudflare credentials are configured", async () => {
+    const cf = mockCloudflareDns();
+    setEnv({
+      CLOUDFLARE_API_TOKEN: "cf-test-token",
+      CLOUDFLARE_ZONE_ID: "zone-123",
+      CLOUDFLARE_API_BASE_URL: "https://api.cloudflare.example/client/v4",
+    });
+    unsetEnv(["ORG_DNS_CNAME_TARGET", "ORG_DNS_PROXIED"]);
+    const { t } = setUp();
+    const jiveShId = await t.run(({ db }) =>
+      db.insert("organizations", {
+        name: "jive-sh",
+        convexServer: {
+          hosting: "managed",
+          url: "https://adventurous-viper-740.convex.cloud",
+          team: 551884,
+        },
+      }),
+    );
+
+    expect(await t.action(internal.afterDeploy.run, { sourceCommitSha: "abc123", environment: "latest" })).toEqual({
+      checkedProvisioningRows: 0,
+      invalidProvisioningRows: 0,
+      usageLimitsSynced: 0,
+      usageLimitsFailed: 0,
+      backfilledOrgUuids: 1,
+      dnsReconcileScheduled: true,
+    });
+
+    const scheduled = await t.run(({ db }) => db.system.query("_scheduled_functions").take(10));
+    expect(scheduled.some(({ name }) => name === "organizations:reconcileAllOrgDns")).toBe(true);
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 10);
+    });
+    await t.finishInProgressScheduledFunctions();
+
+    const jiveShRow = await present(t.run(({ db }) => db.get(jiveShId)));
+    const uuid = Option.getOrThrow(Option.fromUndefinedOr(jiveShRow.uuid));
+    expect(uuid).toMatch(UUID_PATTERN);
+    expect([...cf.records.values()]).toEqual([
+      {
+        id: "rec-1",
+        type: "CNAME",
+        name: orgDomainOf(uuid),
+        content: "org-proxy.jive.sh",
+        proxied: true,
+        ttl: 1,
+      },
+    ]);
   });
 });
 
