@@ -20,10 +20,17 @@ import { sha256Hex } from "./tokens";
 /**
  * How long a session lasts after its last use (Alex, 2026-11-06: "Let's do session length of a day and then the each
  * use you talked about extends the expiry to a day after that moment of use"): a day from sign-in, and every call that
- * acts with it moves its expiry to a day after that call (`extendedSession`). No upper limit: a session used
+ * acts with it moves its expiry to a day after that call (`extendedSession`), written in steps of `RENEWAL_STEP_MS`. No upper limit: a session used
  * at least once a day never ends.
  */
 export const SESSION_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The least a use moves a session's end before the new end is written (`extendLiveSession`), so a session ends between
+ * 23 h 45 min and 24 h after its last use. Each write ends every cached query that read the session row, and a program
+ * that uses its session every few seconds would otherwise make each of them miss.
+ */
+export const RENEWAL_STEP_MS = 15 * 60 * 1000;
 
 /** What a call made with a token that opens no live session refuses with. */
 export const NOT_SIGNED_IN = "The session token opens no live session. Sign in again.";
@@ -265,6 +272,9 @@ export async function extendLiveSession(
       return { ...session, expiresAt, sealedOrgMaster: sealed, orgMasterKeyVersion: keyVersion, lastSyncedExpiresAt: expiresAt };
     }
   }
+  // A use that would move the end less than a step writes nothing, so the session row, and every cached query that read
+  // it, stays as it was. Revoking writes its own field, so it still ends the session at once.
+  if (expiresAt - session.expiresAt < RENEWAL_STEP_MS) return session;
   const shouldSync = hasSealedMaster && needsCoarseRenewalSync(session, expiresAt);
   await db.patch(session._id, { expiresAt, ...(shouldSync ? { lastSyncedExpiresAt: expiresAt } : {}) });
   if (shouldSync) {

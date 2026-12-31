@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import { api } from "../convex/_generated/api";
-import { SESSION_MS } from "../convex/model/sessions";
+import { RENEWAL_STEP_MS, SESSION_MS } from "../convex/model/sessions";
 import { sha256Hex } from "../convex/model/tokens";
 import { directApproval, registerAccount } from "./support/accounts";
 import {
@@ -67,9 +67,9 @@ test(
     const renamed = await client.query(api.keychain.list, { sessionToken: browser.sessionToken });
     expect(Option.fromUndefinedOr(firstOf(renamed.passkeys).name)).toEqual(Option.some("Work"));
     const extendedTo = (await present(client.query(api.accounts.me, { sessionToken: program }))).sessionExpiresAt;
-    expect(extendedTo).toBeGreaterThan(claimed.expiresAt);
-    expect(extendedTo).toBeGreaterThanOrEqual(renamedAt + SESSION_MS);
-    expect(extendedTo).toBeLessThanOrEqual(Date.now() + SESSION_MS);
+    // A use 1.5 seconds after the last write moves the end less than a renewal step, so nothing is written.
+    expect(extendedTo).toBe(claimed.expiresAt);
+    expect(extendedTo).toBeGreaterThanOrEqual(renamedAt + SESSION_MS - RENEWAL_STEP_MS);
     expect((await present(client.query(api.accounts.me, { sessionToken: browser.sessionToken }))).sessionExpiresAt).toBe(browser.expiresAt);
 
     const accountId = printedText(

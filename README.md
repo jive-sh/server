@@ -31,6 +31,9 @@ token.
 
 **A person's session lasts a day after its last use** (Alex, 2026-11-06: "Let's do session length of a day and then
 the each use you talked about extends the expiry to a day after that moment of use"). A new session lasts 24 hours.
+A use writes the new expiry only once it moves it at least 15 minutes, so a session ends between 23 h 45 min and 24 h
+after its last use, and a device's last use and "active now" can show up to 15 minutes early; each write would end every
+cached query that read the session. Signing out or removing a member still writes at once.
 Adding or renaming a passkey resets the expiry to 24 hours after the call. The server checks that the session is
 still active before extending it.
 Each successful signed-in check-in renews the account session for 24 hours. Online computers use

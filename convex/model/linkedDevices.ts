@@ -116,7 +116,7 @@ function latestOf(times: ReadonlyArray<Option.Option<number>>): Option.Option<nu
 
 /**
  * When the device was last used: its last check-in, or the last use of any of its sessions, whichever is later. A use
- * moves a session's end to `SESSION_MS` after it (`extendedSession`), so the end says when it was.
+ * moves a session's end to `SESSION_MS` after it (`extendedSession`), so the end says when it was, to within `RENEWAL_STEP_MS`.
  */
 export async function lastUseOf(db: DatabaseReader, device: Device): Promise<Option.Option<number>> {
   const maybeLatest = Option.fromNullOr(
