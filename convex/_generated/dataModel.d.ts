@@ -807,7 +807,8 @@ export type DataModel = {
               sessionIds: Array<Id<"sessions">>;
             };
             kind: "snapshot";
-          };
+          }
+        | { accountId: Id<"accounts">; kind: "syncPasskeys" };
       nextAttemptAt: number;
       organizationId: Id<"organizations">;
       seq: number;

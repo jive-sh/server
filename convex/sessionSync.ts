@@ -13,6 +13,7 @@ import {
   syncUrlForServer,
 } from "./model/orgSessionToken";
 import { membershipIn } from "./model/organizationMembership";
+import { syncedPasskeysOf, type SyncedPasskey } from "./model/passkeys";
 import { openWithDeploymentKey, sealWithDeploymentKey } from "./model/sealing";
 import { isLive } from "./model/sessions";
 import {
@@ -27,15 +28,16 @@ import {
   syncCtxOf,
   syncStateOf,
 } from "./model/sessionSync";
-import { sessionSyncOutboxEvent } from "./model/sessionSyncValues";
+import { sessionSyncOutboxEvent, syncedPasskey } from "./model/sessionSyncValues";
 import { mintSecret } from "./model/tokens";
 
 /**
  * Push-sync delivery from `@jive-sh/server` to each organization's Convex server (`POST /jive/session-sync`).
  *
  * Strictly enforces Alex's ownership boundary:
- * - `@jive-sh/server` owns user identity (`sessions`) and org membership (`organizationMemberships`).
- * - Push payloads carry ONLY `{ sessionId, accountId, orgTokenHash, deviceId, expiresAt }` on upsert (never `role`,
+ * - `@jive-sh/server` owns user identity (`sessions`), public passkeys (`passkeys`), and org membership (`organizationMemberships`).
+ * - Push payloads carry ONLY `{ sessionId, accountId, orgTokenHash, deviceId, expiresAt, passkeys }` on upsert/snapshot
+ *   and `{ accountId, passkeys }` on `syncPasskeys` (public `credentialId` and `publicKey` only — never `role`,
  *   never resource permissions, never the raw `sessionToken`).
  * - Every query uses an explicit index with bounded `.take(...)` / pagination (zero unbounded `.collect()`).
  */
@@ -59,6 +61,7 @@ interface SyncedSessionWire {
   readonly orgTokenHash: string;
   readonly maybeDeviceId: Option.Option<string>;
   readonly expiresAt: number;
+  readonly passkeys: ReadonlyArray<SyncedPasskey>;
 }
 
 const encodeWireSession = (session: SyncedSessionWire) => ({
@@ -67,6 +70,7 @@ const encodeWireSession = (session: SyncedSessionWire) => ({
   orgTokenHash: session.orgTokenHash,
   ...optionalField("deviceId", session.maybeDeviceId),
   expiresAt: session.expiresAt,
+  passkeys: session.passkeys,
 });
 
 const encodeWireEvent = (event: PushEventWire) => {
@@ -85,7 +89,8 @@ type PushEventWire =
   | { readonly kind: "revoke"; readonly sessionId: string; readonly revokedAt: number }
   | { readonly kind: "revokeAccount"; readonly accountId: string; readonly revokedAt: number }
   | { readonly kind: "heartbeat" }
-  | { readonly kind: "snapshot"; readonly sessions: ReadonlyArray<SyncedSessionWire> };
+  | { readonly kind: "snapshot"; readonly sessions: ReadonlyArray<SyncedSessionWire> }
+  | { readonly kind: "syncPasskeys"; readonly accountId: string; readonly passkeys: ReadonlyArray<SyncedPasskey> };
 
 const backoffMs = (attempts: number): number => Math.min(MAX_BACKOFF_MS, 1_000 * 2 ** Math.min(attempts, 6));
 
@@ -217,6 +222,7 @@ const sessionForUpsertAnswer = v.union(
     expiresAt: v.number(),
     sealedOrgMaster: v.string(),
     orgMasterKeyVersion: v.number(),
+    passkeys: v.array(syncedPasskey),
   }),
   v.object({
     status: v.literal("revoked"),
@@ -246,6 +252,7 @@ export const readSessionForUpsert = internalQuery({
       orgMasterKeyVersion: Option.fromUndefinedOr(session.orgMasterKeyVersion),
     });
     if (Option.isNone(maybeSealed)) return { status: "skip" as const };
+    const passkeys = await syncedPasskeysOf(ctx.db, session.accountId);
     return {
       status: "live" as const,
       sessionId: session._id,
@@ -254,6 +261,30 @@ export const readSessionForUpsert = internalQuery({
       expiresAt: session.expiresAt,
       sealedOrgMaster: maybeSealed.value.sealedOrgMaster,
       orgMasterKeyVersion: maybeSealed.value.orgMasterKeyVersion,
+      passkeys,
+    };
+  },
+});
+
+const passkeysForSyncAnswer = v.union(
+  v.object({
+    status: v.literal("sync"),
+    passkeys: v.array(syncedPasskey),
+  }),
+  v.object({
+    status: v.literal("skip"),
+  }),
+);
+
+export const readPasskeysForSync = internalQuery({
+  args: { organizationId: v.id("organizations"), accountId: v.id("accounts") },
+  returns: passkeysForSyncAnswer,
+  handler: async (ctx, { organizationId, accountId }) => {
+    const maybeMembership = await membershipIn(ctx.db, organizationId, accountId);
+    if (Option.isNone(maybeMembership)) return { status: "skip" as const };
+    return {
+      status: "sync" as const,
+      passkeys: await syncedPasskeysOf(ctx.db, accountId),
     };
   },
 });
@@ -265,6 +296,7 @@ const snapshotSessionRow = v.object({
   expiresAt: v.number(),
   sealedOrgMaster: v.string(),
   orgMasterKeyVersion: v.number(),
+  passkeys: v.array(syncedPasskey),
 });
 
 type SnapshotSessionRow = Infer<typeof snapshotSessionRow>;
@@ -301,6 +333,14 @@ export const readSnapshotSessions = internalQuery({
       memberships.set(accountId, member);
       return member;
     };
+    const passkeysByAccount = new Map<Id<"accounts">, Array<SyncedPasskey>>();
+    const passkeysFor = async (accountId: Id<"accounts">): Promise<Array<SyncedPasskey>> => {
+      const maybeKnown = Option.fromUndefinedOr(passkeysByAccount.get(accountId));
+      if (Option.isSome(maybeKnown)) return maybeKnown.value;
+      const passkeys = await syncedPasskeysOf(ctx.db, accountId);
+      passkeysByAccount.set(accountId, passkeys);
+      return passkeys;
+    };
     const sessions: Array<SnapshotSessionRow> = [];
     for (const sessionId of maybeContents.value.sessionIds) {
       const maybeSession = Option.filter(Option.fromNullOr(await ctx.db.get(sessionId)), isLive);
@@ -318,6 +358,7 @@ export const readSnapshotSessions = internalQuery({
         expiresAt: session.expiresAt,
         sealedOrgMaster: maybeSealed.value.sealedOrgMaster,
         orgMasterKeyVersion: maybeSealed.value.orgMasterKeyVersion,
+        passkeys: await passkeysFor(session.accountId),
       });
     }
     return { status: "carries" as const, sessions };
@@ -345,31 +386,35 @@ export const markOutboxDelivered = internalMutation({
     outboxId: v.id("orgSessionSyncOutbox"),
     seq: v.number(),
     deliveredAt: v.number(),
+    confirmed: v.optional(v.boolean()),
   },
   returns: v.null(),
-  handler: async (ctx, { organizationId, outboxId, seq, deliveredAt }) => {
+  handler: async (ctx, { organizationId, outboxId, seq, deliveredAt, ...asked }) => {
     if (Option.isSome(Option.fromNullOr(await ctx.db.get(outboxId)))) {
       await ctx.db.delete(outboxId);
     }
     const maybeState = await syncStateOf(ctx.db, organizationId);
     if (Option.isSome(maybeState)) {
       const state = maybeState.value;
-      await ctx.db.patch(state._id, {
-        lastConfirmedSeq: Math.max(state.lastConfirmedSeq, seq),
-        lastConfirmedSyncAt: Math.max(
-          Option.getOrElse(Option.fromUndefinedOr(state.lastConfirmedSyncAt), () => 0),
-          deliveredAt,
-        ),
-        // The delivery under way goes on, so it isn't taken as lost. One that another delivery already ended stays ended.
-        ...optionalField(
-          "delivery",
-          pipe(
-            Option.fromUndefinedOr(state.delivery),
-            Option.filter(({ kind }) => kind === "due"),
-            Option.map(() => ({ kind: "due" as const, at: Date.now() })),
+      const confirmed = Option.getOrElse(Option.fromUndefinedOr(asked.confirmed), () => true);
+      // The delivery under way goes on, so it isn't taken as lost. One that another delivery already ended stays ended.
+      const maybeDelivery = pipe(
+        Option.fromUndefinedOr(state.delivery),
+        Option.filter(({ kind }) => kind === "due"),
+        Option.map(() => ({ kind: "due" as const, at: Date.now() })),
+      );
+      if (confirmed) {
+        await ctx.db.patch(state._id, {
+          lastConfirmedSeq: Math.max(state.lastConfirmedSeq, seq),
+          lastConfirmedSyncAt: Math.max(
+            Option.getOrElse(Option.fromUndefinedOr(state.lastConfirmedSyncAt), () => 0),
+            deliveredAt,
           ),
-        ),
-      });
+          ...optionalField("delivery", maybeDelivery),
+        });
+      } else if (Option.isSome(maybeDelivery)) {
+        await ctx.db.patch(state._id, { delivery: maybeDelivery.value });
+      }
     }
   },
 });
@@ -421,6 +466,7 @@ async function deriveWireSession(input: {
   readonly expiresAt: number;
   readonly sealedOrgMaster: string;
   readonly orgMasterKeyVersion: number;
+  readonly passkeys: ReadonlyArray<SyncedPasskey>;
 }): Promise<Option.Option<SyncedSessionWire>> {
   const opened = await Effect.runPromise(Effect.result(openWithDeploymentKey({ sealed: input.sealedOrgMaster, keyVersion: input.orgMasterKeyVersion })));
   if (Result.isFailure(opened)) return Option.none();
@@ -431,15 +477,18 @@ async function deriveWireSession(input: {
     orgTokenHash,
     maybeDeviceId: input.maybeDeviceId,
     expiresAt: input.expiresAt,
+    passkeys: input.passkeys,
   });
 }
+
+type PushOutcome = { readonly kind: "delivered" } | { readonly kind: "httpError"; readonly status: number } | { readonly kind: "networkError" };
 
 async function sendSignedPush(input: {
   readonly syncUrl: string;
   readonly sentAt: number;
   readonly signature: string;
   readonly rawBody: string;
-}): Promise<boolean> {
+}): Promise<PushOutcome> {
   try {
     const response = await fetch(input.syncUrl, {
       method: "POST",
@@ -452,9 +501,9 @@ async function sendSignedPush(input: {
       },
       body: input.rawBody,
     });
-    return response.ok;
+    return response.ok ? { kind: "delivered" } : { kind: "httpError", status: response.status };
   } catch {
-    return false;
+    return { kind: "networkError" };
   }
 }
 
@@ -513,6 +562,7 @@ export const drainOrganization = internalAction({
             expiresAt: read.expiresAt,
             sealedOrgMaster: read.sealedOrgMaster,
             orgMasterKeyVersion: read.orgMasterKeyVersion,
+            passkeys: read.passkeys,
           });
           if (Option.isNone(maybeWire)) {
             await ctx.runMutation(internal.sessionSync.markOutboxDelivered, {
@@ -545,10 +595,24 @@ export const drainOrganization = internalAction({
             expiresAt: row.expiresAt,
             sealedOrgMaster: row.sealedOrgMaster,
             orgMasterKeyVersion: row.orgMasterKeyVersion,
+            passkeys: row.passkeys,
           });
           if (Option.isSome(maybeWire)) sessions.push(maybeWire.value);
         }
         maybeWireEvent = Option.some({ kind: "snapshot", sessions });
+      } else if (entry.event.kind === "syncPasskeys") {
+        const read = await ctx.runQuery(internal.sessionSync.readPasskeysForSync, { organizationId, accountId: entry.event.accountId });
+        if (read.status === "skip") {
+          await ctx.runMutation(internal.sessionSync.markOutboxDelivered, {
+            organizationId,
+            outboxId: entry.outboxId,
+            seq: entry.seq,
+            deliveredAt: Date.now(),
+            confirmed: false,
+          });
+          continue;
+        }
+        maybeWireEvent = Option.some({ kind: "syncPasskeys", accountId: entry.event.accountId, passkeys: read.passkeys });
       }
 
       if (Option.isNone(maybeWireEvent)) continue;
@@ -561,9 +625,21 @@ export const drainOrganization = internalAction({
         event: encodeWireEvent(maybeWireEvent.value),
       });
       const signature = await signSessionSyncPush({ secret: syncSecret, timestamp: sentAt, rawBody });
-      const ok = await sendSignedPush({ syncUrl: batch.syncUrl, sentAt, signature, rawBody });
+      const outcome = await sendSignedPush({ syncUrl: batch.syncUrl, sentAt, signature, rawBody });
 
-      if (!ok) {
+      if (outcome.kind !== "delivered") {
+        // Older organizations (jive-abstract-organization < 0.97.0) reject `syncPasskeys` with HTTP 400.
+        // Drop the unsupported event without advancing confirmation timestamps so the outbox keeps draining.
+        if (maybeWireEvent.value.kind === "syncPasskeys" && outcome.kind === "httpError" && outcome.status === 400) {
+          await ctx.runMutation(internal.sessionSync.markOutboxDelivered, {
+            organizationId,
+            outboxId: entry.outboxId,
+            seq: entry.seq,
+            deliveredAt: Date.now(),
+            confirmed: false,
+          });
+          continue;
+        }
         await ctx.runMutation(internal.sessionSync.markOutboxFailed, { organizationId, outboxId: entry.outboxId, now: Date.now() });
         return { delivered, failed: true };
       }

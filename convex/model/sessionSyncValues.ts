@@ -28,6 +28,9 @@ const snapshotContents = v.object({
 export const sessionSyncDelivery = v.union(v.object({ kind: v.literal("idle") }), v.object({ kind: v.literal("due"), at: v.number() }));
 export type SessionSyncDelivery = Infer<typeof sessionSyncDelivery>;
 
+/** Public passkey credential pushed to organizations for local WebAuthn `twoFactor:approve` verification. */
+export const syncedPasskey = v.object({ credentialId: v.string(), publicKey: v.string() });
+
 /** A message in an organization's session sync outbox (`orgSessionSyncOutbox`). A snapshot has no `contents` until its delivery reaches it. */
 export const sessionSyncOutboxEvent = v.union(
   v.object({ kind: v.literal("upsert"), sessionId: v.id("sessions") }),
@@ -35,4 +38,5 @@ export const sessionSyncOutboxEvent = v.union(
   v.object({ kind: v.literal("revokeAccount"), accountId: v.id("accounts"), revokedAt: v.number() }),
   v.object({ kind: v.literal("heartbeat") }),
   v.object({ kind: v.literal("snapshot"), contents: v.optional(snapshotContents) }),
+  v.object({ kind: v.literal("syncPasskeys"), accountId: v.id("accounts") }),
 );

@@ -40,6 +40,7 @@ afterEach(() => {
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
   "../convex/auth.ts": () => import("../convex/auth"),
+  "../convex/keychain.ts": () => import("../convex/keychain"),
   "../convex/sessions.ts": () => import("../convex/sessions"),
   "../convex/linkedDevices.ts": () => import("../convex/linkedDevices"),
   "../convex/organizationHandoff.ts": () => import("../convex/organizationHandoff"),
@@ -267,6 +268,7 @@ describe("session push-sync outbox and membership-driven fan-out", () => {
             orgTokenHash: await sha256Hex(await deriveOrgSessionToken(ownerToken, "acme-org")),
             deviceId: setup.ownerDeviceId,
             expiresAt: expect.any(Number),
+            passkeys: [{ credentialId: "cred-owner", publicKey: "pk" }],
           },
         ],
       },
@@ -289,11 +291,12 @@ describe("session push-sync outbox and membership-driven fan-out", () => {
           accountId: setup.memberId,
           orgTokenHash: await sha256Hex(await deriveOrgSessionToken(memberToken, "acme-org")),
           deviceId: setup.memberDeviceId,
+          passkeys: [],
         },
       },
     });
     const decodedAddEvent = Schema.decodeUnknownSync(UpsertEventSchema)(addPush.parsed);
-    expect(Object.keys(decodedAddEvent.event.session).sort()).toEqual(["accountId", "deviceId", "expiresAt", "orgTokenHash", "sessionId"]);
+    expect(Object.keys(decodedAddEvent.event.session).sort()).toEqual(["accountId", "deviceId", "expiresAt", "orgTokenHash", "passkeys", "sessionId"]);
 
     // 3. New sign-in via `auth:openSession` enqueues upsert for every org in `organizationMemberships`.
     const secondOwnerToken = "jive_owner_second_session";
@@ -705,5 +708,427 @@ describe("session push-sync outbox and membership-driven fan-out", () => {
         .take(10),
     }));
     expect(leftSyncRows).toEqual({ states: [], outbox: [] });
+  });
+});
+
+describe("passkey sync to organizations", () => {
+  test("syncs public passkeys on snapshot, upsert, passkey add, and passkey remove across member orgs only", async () => {
+    const t = convexTest(schema, modules);
+    const pushes: Array<RecordedPush> = [];
+
+    restores.push(
+      answerRequests(async (request) => {
+        const rawBody = await request.text();
+        pushes.push({
+          url: request.url,
+          timestamp: Number(Option.getOrElse(Option.fromNullOr(request.headers.get(SESSION_SYNC_TIMESTAMP_HEADER)), () => "0")),
+          signature: Option.getOrElse(Option.fromNullOr(request.headers.get(SESSION_SYNC_SIGNATURE_HEADER)), () => ""),
+          rawBody,
+          parsed: printedFields(rawBody),
+        });
+        return Response.json({ ok: true });
+      }),
+    );
+
+    const aliceToken1 = "jive_alice_session_1";
+    const aliceToken2 = "jive_alice_session_2";
+    const now = Date.now();
+    const aliceMaster1 = await Effect.runPromise(sealWithDeploymentKey(await deriveOrgMaster(aliceToken1)));
+    const aliceMaster2 = await Effect.runPromise(sealWithDeploymentKey(await deriveOrgMaster(aliceToken2)));
+
+    const setup = await t.run(async ({ db }) => {
+      const aliceId = await db.insert("accounts", { username: "alice", webAuthnUserId: "alice", createdAt: now });
+      const bobId = await db.insert("accounts", { username: "bob", webAuthnUserId: "bob", createdAt: now });
+      const pk1 = await db.insert("passkeys", {
+        accountId: aliceId,
+        credentialId: "cred-alice-1",
+        publicKey: "cose-alice-1",
+        name: "MacBook Pro",
+        lastUsedAt: now,
+        createdAt: now,
+      });
+      await db.insert("passkeys", {
+        accountId: bobId,
+        credentialId: "cred-bob-1",
+        publicKey: "cose-bob-1",
+        createdAt: now,
+      });
+      const aliceSession1 = await db.insert("sessions", {
+        accountId: aliceId,
+        tokenHash: await sha256Hex(aliceToken1),
+        origin: "browser",
+        passkeyId: pk1,
+        createdAt: now,
+        expiresAt: now + SESSION_MS,
+        sealedOrgMaster: aliceMaster1.sealed,
+        orgMasterKeyVersion: aliceMaster1.keyVersion,
+        lastSyncedExpiresAt: now + SESSION_MS,
+      });
+      const orgA = await db.insert("organizations", {
+        name: "org-a",
+        membershipsInitialized: true,
+        convexServer: { hosting: "managed", team: 1, url: "https://org-a.convex.cloud" },
+      });
+      const orgB = await db.insert("organizations", {
+        name: "org-b",
+        membershipsInitialized: true,
+        convexServer: { hosting: "managed", team: 1, url: "https://org-b.convex.cloud" },
+      });
+      const orgOther = await db.insert("organizations", {
+        name: "org-other",
+        membershipsInitialized: true,
+        convexServer: { hosting: "managed", team: 1, url: "https://org-other.convex.cloud" },
+      });
+      await db.insert("organizationMemberships", { organizationId: orgA, accountId: aliceId, role: "owner" });
+      await db.insert("organizationMemberships", { organizationId: orgB, accountId: aliceId, role: "member" });
+      await db.insert("organizationMemberships", { organizationId: orgOther, accountId: bobId, role: "owner" });
+      return { aliceId, bobId, pk1, aliceSession1, orgA, orgB, orgOther };
+    });
+
+    const secretA = (await t.action(internal.sessionSync.configureOrganization, { organizationId: setup.orgA })).syncSecret;
+    await t.action(internal.sessionSync.configureOrganization, { organizationId: setup.orgB });
+    await t.action(internal.sessionSync.configureOrganization, { organizationId: setup.orgOther });
+    await t.finishAllScheduledFunctions(() => {});
+
+    // 1. Snapshot includes Alice's public passkeys on org-a and org-b, with zero private metadata or roles.
+    const snapshotsA = pushes.filter((push) => push.url === "https://org-a.convex.site/jive/session-sync");
+    const snapshotsB = pushes.filter((push) => push.url === "https://org-b.convex.site/jive/session-sync");
+    const snapshotsOther = pushes.filter((push) => push.url === "https://org-other.convex.site/jive/session-sync");
+    expect(snapshotsA).toHaveLength(1);
+    expect(snapshotsB).toHaveLength(1);
+    expect(snapshotsOther).toHaveLength(1);
+    for (const push of [firstOf(snapshotsA), firstOf(snapshotsB)]) {
+      expect(push.rawBody).not.toContain("MacBook Pro");
+      expect(push.rawBody).not.toContain("cred-bob-1");
+      expect(push.rawBody).not.toContain('"role"');
+      expect(push.parsed).toMatchObject({
+        event: {
+          kind: "snapshot",
+          sessions: [
+            {
+              sessionId: setup.aliceSession1,
+              accountId: setup.aliceId,
+              passkeys: [{ credentialId: "cred-alice-1", publicKey: "cose-alice-1" }],
+            },
+          ],
+        },
+      });
+    }
+
+    // 2. Session upsert includes Alice's public passkeys.
+    const countBeforeUpsert = pushes.length;
+    await t.mutation(internal.auth.openSession, {
+      accountId: setup.aliceId,
+      passkeyId: setup.pk1,
+      tokenHash: await sha256Hex(aliceToken2),
+      sealedOrgMaster: aliceMaster2.sealed,
+      orgMasterKeyVersion: aliceMaster2.keyVersion,
+    });
+    await t.finishAllScheduledFunctions(() => {});
+    const upsertPushes = pushes.slice(countBeforeUpsert);
+    expect(upsertPushes).toHaveLength(2);
+    for (const push of upsertPushes) {
+      expect(push.parsed).toMatchObject({
+        event: {
+          kind: "upsert",
+          session: {
+            accountId: setup.aliceId,
+            passkeys: [{ credentialId: "cred-alice-1", publicKey: "cose-alice-1" }],
+          },
+        },
+      });
+    }
+
+    // 3. Adding a second passkey emits signed `syncPasskeys` to both org-a and org-b, and never to org-other.
+    const countBeforeAdd = pushes.length;
+    await t.mutation(internal.auth.attachPasskey, {
+      sessionToken: aliceToken1,
+      authorizedBy: setup.pk1,
+      phoneLink: false,
+      credentialId: "cred-alice-2",
+      publicKey: "cose-alice-2",
+      name: "Pixel 10",
+    });
+    await t.finishAllScheduledFunctions(() => {});
+    const addPasskeyPushes = pushes.slice(countBeforeAdd);
+    expect(addPasskeyPushes.map((push) => push.url).sort()).toEqual([
+      "https://org-a.convex.site/jive/session-sync",
+      "https://org-b.convex.site/jive/session-sync",
+    ]);
+    for (const push of addPasskeyPushes) {
+      expect(push.rawBody).not.toContain("Pixel 10");
+      expect(push.rawBody).not.toContain('"role"');
+      expect(push.parsed).toMatchObject({
+        event: {
+          kind: "syncPasskeys",
+          accountId: setup.aliceId,
+          passkeys: [
+            { credentialId: "cred-alice-1", publicKey: "cose-alice-1" },
+            { credentialId: "cred-alice-2", publicKey: "cose-alice-2" },
+          ],
+        },
+      });
+    }
+    const pushToA = firstOf(addPasskeyPushes.filter((push) => push.url === "https://org-a.convex.site/jive/session-sync"));
+    expect(
+      await verifySessionSyncPush({
+        secret: secretA,
+        timestamp: pushToA.timestamp,
+        rawBody: pushToA.rawBody,
+        signature: pushToA.signature,
+        now: pushToA.timestamp,
+      }),
+    ).toBe(true);
+
+    // 4. Removing the first passkey revokes its other session AND emits `syncPasskeys` with only the remaining passkey.
+    const pk2 = await present(
+      t.run(({ db }) =>
+        db
+          .query("passkeys")
+          .withIndex("by_credential_id", (q) => q.eq("credentialId", "cred-alice-2"))
+          .unique(),
+      ),
+    );
+    const countBeforeRemove = pushes.length;
+    const detached = await t.mutation(internal.keychain.detachPasskey, {
+      sessionToken: aliceToken1,
+      passkeyId: setup.pk1,
+      authorizedBy: pk2._id,
+    });
+    expect(detached).toEqual({ sessionsEnded: 1 });
+    await t.finishAllScheduledFunctions(() => {});
+
+    const removePushes = pushes.slice(countBeforeRemove);
+    for (const url of ["https://org-a.convex.site/jive/session-sync", "https://org-b.convex.site/jive/session-sync"]) {
+      const orgEvents = removePushes.filter((push) => push.url === url).map((push) => fieldsOf(push.parsed["event"]));
+      expect(orgEvents).toEqual([
+        { kind: "revoke", sessionId: expect.any(String), revokedAt: expect.any(Number) },
+        {
+          kind: "syncPasskeys",
+          accountId: setup.aliceId,
+          passkeys: [{ credentialId: "cred-alice-2", publicKey: "cose-alice-2" }],
+        },
+      ]);
+    }
+    expect(removePushes.filter((push) => push.url === "https://org-other.convex.site/jive/session-sync")).toEqual([]);
+  });
+
+  test("handles older organizations rejecting syncPasskeys with HTTP 400 without stalling the outbox, while retrying transient 503 failures", async () => {
+    const t = convexTest(schema, modules);
+    const pushes: Array<RecordedPush> = [];
+    let failSyncPasskeysWithStatus = 400;
+
+    restores.push(
+      answerRequests(async (request) => {
+        const rawBody = await request.text();
+        const parsed = printedFields(rawBody);
+        pushes.push({
+          url: request.url,
+          timestamp: Number(Option.getOrElse(Option.fromNullOr(request.headers.get(SESSION_SYNC_TIMESTAMP_HEADER)), () => "0")),
+          signature: Option.getOrElse(Option.fromNullOr(request.headers.get(SESSION_SYNC_SIGNATURE_HEADER)), () => ""),
+          rawBody,
+          parsed,
+        });
+        const event = fieldsOf(parsed["event"]);
+        if (event["kind"] === "syncPasskeys" && failSyncPasskeysWithStatus !== 200) {
+          return new Response(JSON.stringify({ error: "Malformed session sync envelope." }), { status: failSyncPasskeysWithStatus });
+        }
+        return Response.json({ ok: true });
+      }),
+    );
+
+    const token1 = "jive_legacy_org_token_1";
+    const token2 = "jive_legacy_org_token_2";
+    const now = Date.now();
+    const master1 = await Effect.runPromise(sealWithDeploymentKey(await deriveOrgMaster(token1)));
+    const master2 = await Effect.runPromise(sealWithDeploymentKey(await deriveOrgMaster(token2)));
+
+    const setup = await t.run(async ({ db }) => {
+      const accountId = await db.insert("accounts", { username: "alice", webAuthnUserId: "alice", createdAt: now });
+      const pk1 = await db.insert("passkeys", { accountId, credentialId: "cred-1", publicKey: "cose-1", createdAt: now });
+      await db.insert("sessions", {
+        accountId,
+        tokenHash: await sha256Hex(token1),
+        origin: "browser",
+        passkeyId: pk1,
+        createdAt: now,
+        expiresAt: now + SESSION_MS,
+        sealedOrgMaster: master1.sealed,
+        orgMasterKeyVersion: master1.keyVersion,
+        lastSyncedExpiresAt: now + SESSION_MS,
+      });
+      const orgId = await db.insert("organizations", {
+        name: "legacy-org",
+        membershipsInitialized: true,
+        convexServer: { hosting: "managed", team: 1, url: "https://legacy-org.convex.cloud" },
+      });
+      await db.insert("organizationMemberships", { organizationId: orgId, accountId, role: "owner" });
+      return { accountId, pk1, orgId };
+    });
+
+    await t.action(internal.sessionSync.configureOrganization, { organizationId: setup.orgId });
+    await t.finishAllScheduledFunctions(() => {});
+    const stateAfterSnapshot = await present(
+      t.run(({ db }) =>
+        db
+          .query("orgSessionSyncState")
+          .withIndex("by_organization", (q) => q.eq("organizationId", setup.orgId))
+          .unique(),
+      ),
+    );
+    expect(stateAfterSnapshot.lastConfirmedSeq).toBe(1);
+
+    // Older org (< 0.97.0) returns HTTP 400 for `syncPasskeys`. Outbox must drop it without advancing confirmation
+    // state or stalling subsequent events.
+    await t.mutation(internal.auth.attachPasskey, {
+      sessionToken: token1,
+      authorizedBy: setup.pk1,
+      phoneLink: false,
+      credentialId: "cred-2",
+      publicKey: "cose-2",
+    });
+    await t.finishAllScheduledFunctions(() => {});
+
+    const after400 = await t.run(async ({ db }) => ({
+      outbox: await db
+        .query("orgSessionSyncOutbox")
+        .withIndex("by_organization_and_seq", (q) => q.eq("organizationId", setup.orgId))
+        .take(10),
+      state: await present(
+        db
+          .query("orgSessionSyncState")
+          .withIndex("by_organization", (q) => q.eq("organizationId", setup.orgId))
+          .unique(),
+      ),
+    }));
+    expect(after400.outbox).toEqual([]);
+    expect(after400.state.lastConfirmedSeq).toBe(1);
+    expect(Option.fromUndefinedOr(after400.state.lastConfirmedSyncAt)).toEqual(Option.fromUndefinedOr(stateAfterSnapshot.lastConfirmedSyncAt));
+    expect(Option.fromUndefinedOr(after400.state.delivery)).toEqual(Option.some({ kind: "idle" }));
+
+    // A subsequent upsert (seq 3) delivers immediately with both passkeys attached.
+    await t.mutation(internal.auth.openSession, {
+      accountId: setup.accountId,
+      passkeyId: setup.pk1,
+      tokenHash: await sha256Hex(token2),
+      sealedOrgMaster: master2.sealed,
+      orgMasterKeyVersion: master2.keyVersion,
+    });
+    await t.finishAllScheduledFunctions(() => {});
+    expect(lastOf(pushes).parsed).toMatchObject({
+      seq: 3,
+      event: {
+        kind: "upsert",
+        session: {
+          accountId: setup.accountId,
+          passkeys: [
+            { credentialId: "cred-1", publicKey: "cose-1" },
+            { credentialId: "cred-2", publicKey: "cose-2" },
+          ],
+        },
+      },
+    });
+    const stateAfterUpsert = await present(
+      t.run(({ db }) =>
+        db
+          .query("orgSessionSyncState")
+          .withIndex("by_organization", (q) => q.eq("organizationId", setup.orgId))
+          .unique(),
+      ),
+    );
+    expect(stateAfterUpsert.lastConfirmedSeq).toBe(3);
+
+    // Transient HTTP 503 on `syncPasskeys` MUST still retry rather than drop.
+    failSyncPasskeysWithStatus = 503;
+    await t.mutation(internal.auth.attachPasskey, {
+      sessionToken: token1,
+      authorizedBy: setup.pk1,
+      phoneLink: false,
+      credentialId: "cred-3",
+      publicKey: "cose-3",
+    });
+    await t.finishAllScheduledFunctions(() => {});
+
+    const stillQueued = await t.run(async ({ db }) =>
+      db
+        .query("orgSessionSyncOutbox")
+        .withIndex("by_organization_and_seq", (q) => q.eq("organizationId", setup.orgId))
+        .take(10),
+    );
+    expect(stillQueued).toHaveLength(1);
+    expect(firstOf(stillQueued).attempts).toBe(1);
+    expect(firstOf(stillQueued).event).toEqual({ kind: "syncPasskeys", accountId: setup.accountId });
+
+    // Once the org recovers (200), retry delivers `syncPasskeys` cleanly.
+    failSyncPasskeysWithStatus = 200;
+    await t.run(async ({ db }) => {
+      for (const row of stillQueued) await db.patch(row._id, { nextAttemptAt: 0 });
+    });
+    expect(await t.action(internal.sessionSync.drainOrganization, { organizationId: setup.orgId })).toEqual({ delivered: 1, failed: false });
+    await t.finishAllScheduledFunctions(() => {});
+    expect(lastOf(pushes).parsed).toMatchObject({
+      event: {
+        kind: "syncPasskeys",
+        accountId: setup.accountId,
+        passkeys: [
+          { credentialId: "cred-1", publicKey: "cose-1" },
+          { credentialId: "cred-2", publicKey: "cose-2" },
+          { credentialId: "cred-3", publicKey: "cose-3" },
+        ],
+      },
+    });
+  });
+
+  test("skips syncPasskeys without leaking credentials when the account is no longer a member", async () => {
+    const t = convexTest(schema, modules);
+    const pushes: Array<RecordedPush> = [];
+
+    restores.push(
+      answerRequests(async (request) => {
+        const rawBody = await request.text();
+        pushes.push({
+          url: request.url,
+          timestamp: Number(Option.getOrElse(Option.fromNullOr(request.headers.get(SESSION_SYNC_TIMESTAMP_HEADER)), () => "0")),
+          signature: Option.getOrElse(Option.fromNullOr(request.headers.get(SESSION_SYNC_SIGNATURE_HEADER)), () => ""),
+          rawBody,
+          parsed: printedFields(rawBody),
+        });
+        return Response.json({ ok: true });
+      }),
+    );
+
+    const now = Date.now();
+    const setup = await t.run(async ({ db }) => {
+      const accountId = await db.insert("accounts", { username: "former", webAuthnUserId: "former", createdAt: now });
+      await db.insert("passkeys", { accountId, credentialId: "cred-former", publicKey: "cose-former", createdAt: now });
+      const orgId = await db.insert("organizations", {
+        name: "strict-org",
+        membershipsInitialized: true,
+        convexServer: { hosting: "managed", team: 1, url: "https://strict-org.convex.cloud" },
+      });
+      return { accountId, orgId };
+    });
+
+    await t.action(internal.sessionSync.configureOrganization, { organizationId: setup.orgId, deferInitialSync: true });
+    await t.run(async ({ db }) => {
+      await db.insert("orgSessionSyncOutbox", {
+        organizationId: setup.orgId,
+        seq: 1,
+        event: { kind: "syncPasskeys", accountId: setup.accountId },
+        attempts: 0,
+        nextAttemptAt: 0,
+        createdAt: now,
+      });
+    });
+
+    expect(await t.action(internal.sessionSync.drainOrganization, { organizationId: setup.orgId })).toEqual({ delivered: 0, failed: false });
+    expect(pushes).toEqual([]);
+    const remaining = await t.run(({ db }) =>
+      db
+        .query("orgSessionSyncOutbox")
+        .withIndex("by_organization_and_seq", (q) => q.eq("organizationId", setup.orgId))
+        .take(10),
+    );
+    expect(remaining).toEqual([]);
   });
 });
