@@ -3129,6 +3129,7 @@ export declare const internal: {
       "mutation",
       "internal",
       {
+        confirmed?: boolean;
         deliveredAt: number;
         organizationId: Id<"organizations">;
         outboxId: Id<"orgSessionSyncOutbox">;
@@ -3154,6 +3155,16 @@ export declare const internal: {
         outboxId: Id<"orgSessionSyncOutbox">;
       },
       "more" | "queued" | "gone"
+    >;
+    readPasskeysForSync: FunctionReference<
+      "query",
+      "internal",
+      { accountId: Id<"accounts">; organizationId: Id<"organizations"> },
+      | {
+          passkeys: Array<{ credentialId: string; publicKey: string }>;
+          status: "sync";
+        }
+      | { status: "skip" }
     >;
     readPendingOutbox: FunctionReference<
       "query",
@@ -3185,7 +3196,8 @@ export declare const internal: {
                   sessionIds: Array<Id<"sessions">>;
                 };
                 kind: "snapshot";
-              };
+              }
+            | { accountId: Id<"accounts">; kind: "syncPasskeys" };
           nextAttemptAt: number;
           outboxId: Id<"orgSessionSyncOutbox">;
           seq: number;
@@ -3205,6 +3217,7 @@ export declare const internal: {
           deviceId?: Id<"linkedDevices">;
           expiresAt: number;
           orgMasterKeyVersion: number;
+          passkeys: Array<{ credentialId: string; publicKey: string }>;
           sealedOrgMaster: string;
           sessionId: Id<"sessions">;
           status: "live";
@@ -3225,6 +3238,7 @@ export declare const internal: {
             deviceId?: Id<"linkedDevices">;
             expiresAt: number;
             orgMasterKeyVersion: number;
+            passkeys: Array<{ credentialId: string; publicKey: string }>;
             sealedOrgMaster: string;
             sessionId: Id<"sessions">;
           }>;

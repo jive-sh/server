@@ -11,7 +11,7 @@ import { typedNickname } from "./model/machines";
 import { optionalField } from "./model/optionalField";
 import { passkeysOf } from "./model/passkeys";
 import { devicesOf, extendedSession, isOnDevice, isSignedIn, liveSession, liveSessionsOfAccount, notSignedIn, permissionToAddPasskey } from "./model/sessions";
-import { enqueueAccountSessionsRevoke, syncCtxOf } from "./model/sessionSync";
+import { enqueueAccountPasskeyRemoved, syncCtxOf } from "./model/sessionSync";
 import { SIGN_IN_REQUEST_MS } from "./model/signInRequests";
 import { CLAIM_SECRET_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
 import { authenticationOptions, claimedCredentialId, registrationOptions, verifyAuthentication } from "./model/webAuthn";
@@ -335,7 +335,7 @@ export const detachPasskey = internalMutation({
     const now = Date.now();
     const ending = await sessionsEndingWith(ctx.db, { passkey, caller });
     for (const session of ending) await ctx.db.patch(session._id, { revokedAt: now });
-    await enqueueAccountSessionsRevoke(syncCtxOf(ctx), { accountId: caller.accountId, sessionIds: ending.map((session) => session._id), revokedAt: now });
+    await enqueueAccountPasskeyRemoved(syncCtxOf(ctx), { accountId: caller.accountId, sessionIds: ending.map((session) => session._id), revokedAt: now });
     const endApproval = async (deviceId: Id<"linkedDevices">) => {
       await turnOffApproval(ctx.db, deviceId);
       await ctx.db.patch(deviceId, { sessionAdmin: false });

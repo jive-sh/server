@@ -14,7 +14,7 @@ import { optionalField } from "./model/optionalField";
 import { passkeysOf } from "./model/passkeys";
 import type { SealedValue } from "./model/sealing";
 import { accountOf, extendedSession, insertAccountSession, liveSession, permissionToAddPasskey, sealOrgMasterForSession } from "./model/sessions";
-import { enqueueAccountSessionUpsert, syncCtxOf } from "./model/sessionSync";
+import { enqueueAccountPasskeysSync, enqueueAccountSessionUpsert, syncCtxOf } from "./model/sessionSync";
 import { approveSignInRequest } from "./model/signInRequests";
 import { UPDATE_FOR_SESSIONS } from "./model/sessionAdmins";
 import { challengePurpose } from "./schema";
@@ -292,6 +292,7 @@ export const attachPasskey = internalMutation({
     if (await isRegistered(ctx.db, credentialId)) throw new ConvexError("That passkey is already registered.");
     const maybeName = Option.flatMap(Option.fromUndefinedOr(named.name), typedNickname);
     await ctx.db.insert("passkeys", { accountId, credentialId, publicKey, createdAt: Date.now(), ...optionalField("name", maybeName) });
+    await enqueueAccountPasskeysSync(syncCtxOf(ctx), { accountId });
   },
 });
 

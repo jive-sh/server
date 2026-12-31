@@ -76,7 +76,8 @@ export type SessionSyncOutboxEvent =
   | { readonly kind: "revoke"; readonly sessionId: Id<"sessions">; readonly revokedAt: number }
   | { readonly kind: "revokeAccount"; readonly accountId: Id<"accounts">; readonly revokedAt: number }
   | { readonly kind: "heartbeat" }
-  | { readonly kind: "snapshot" };
+  | { readonly kind: "snapshot" }
+  | { readonly kind: "syncPasskeys"; readonly accountId: Id<"accounts"> };
 
 export interface SessionSyncMutationCtx {
   readonly db: DatabaseWriter;
@@ -286,6 +287,55 @@ export async function enqueueAccountSessionsRevoke(
   const events: ReadonlyArray<SessionSyncOutboxEvent> = (await hasLiveSession(ctx.db, accountId))
     ? sessionIds.map((sessionId): SessionSyncOutboxEvent => ({ kind: "revoke", sessionId, revokedAt }))
     : [{ kind: "revokeAccount", accountId, revokedAt }];
+  const messages = told.length * events.length;
+  if (messages > MOST_MESSAGES_WRITTEN) throw tooManyMessages({ sessions: sessionIds.length, messages, organizations: told.length });
+  for (const state of told) await appendToOutbox(ctx, state, events);
+  return messages;
+}
+
+/**
+ * Enqueues `syncPasskeys` for every organization the account belongs to via `organizationMemberships`. An account in
+ * more than `MOST_ORGANIZATIONS_TOLD` tells the first of them only, and is never refused for it: this runs when a
+ * passkey is added, and an organization that isn't told simply does not trust the new passkey until the next session sync.
+ */
+export async function enqueueAccountPasskeysSync(ctx: SessionSyncMutationCtx, input: { readonly accountId: Id<"accounts"> }): Promise<number> {
+  const memberships = await membershipsToTell(ctx.db, input.accountId);
+  const told = await configuredStatesOf(ctx.db, memberships.slice(0, MOST_ORGANIZATIONS_TOLD));
+  for (const state of told) await appendToOutbox(ctx, state, [{ kind: "syncPasskeys", accountId: input.accountId }]);
+  return told.length;
+}
+
+const revokeEventsFor = async (
+  db: DatabaseReader,
+  input: { readonly accountId: Id<"accounts">; readonly sessionIds: ReadonlyArray<Id<"sessions">>; readonly revokedAt: number },
+): Promise<ReadonlyArray<SessionSyncOutboxEvent>> => {
+  if (input.sessionIds.length === 0) return [];
+  return (await hasLiveSession(db, input.accountId))
+    ? input.sessionIds.map((sessionId): SessionSyncOutboxEvent => ({ kind: "revoke", sessionId, revokedAt: input.revokedAt }))
+    : [{ kind: "revokeAccount", accountId: input.accountId, revokedAt: input.revokedAt }];
+};
+
+/**
+ * Tells every organization the account is in that a passkey was removed, together with any sessions that ended with it,
+ * in one pass per organization. Call it after revoking those sessions, in the same transaction. Refuses the call whole
+ * when the account is in more than `MOST_ORGANIZATIONS_TOLD` organizations or the messages would exceed
+ * `MOST_MESSAGES_WRITTEN`, so a removed passkey or ended session is never left behind on an untold organization.
+ */
+export async function enqueueAccountPasskeyRemoved(
+  ctx: SessionSyncMutationCtx,
+  input: {
+    readonly accountId: Id<"accounts">;
+    readonly sessionIds: ReadonlyArray<Id<"sessions">>;
+    readonly revokedAt: number;
+  },
+): Promise<number> {
+  const { accountId, sessionIds, revokedAt } = input;
+  const memberships = await membershipsToTell(ctx.db, accountId);
+  if (memberships.length > MOST_ORGANIZATIONS_TOLD) throw inTooManyOrganizations();
+  const told = await configuredStatesOf(ctx.db, memberships);
+  if (told.length === 0) return 0;
+  const revokeEvents = await revokeEventsFor(ctx.db, { accountId, sessionIds, revokedAt });
+  const events: ReadonlyArray<SessionSyncOutboxEvent> = [...revokeEvents, { kind: "syncPasskeys", accountId }];
   const messages = told.length * events.length;
   if (messages > MOST_MESSAGES_WRITTEN) throw tooManyMessages({ sessions: sessionIds.length, messages, organizations: told.length });
   for (const state of told) await appendToOutbox(ctx, state, events);
