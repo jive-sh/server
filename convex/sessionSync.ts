@@ -1,8 +1,10 @@
 import { v, type Infer } from "convex/values";
 import { Array as Arr, Effect, Option, Result, pipe } from "effect";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { internalAction, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
+import { documentOf } from "./model/documents";
+import { shownNameOf } from "./model/linkedDevices";
 import { optionalField } from "./model/optionalField";
 import {
   orgSessionTokenHashFromMaster,
@@ -36,7 +38,7 @@ import { mintSecret } from "./model/tokens";
  *
  * Strictly enforces Alex's ownership boundary:
  * - `@jive-sh/server` owns user identity (`sessions`), public passkeys (`passkeys`), and org membership (`organizationMemberships`).
- * - Push payloads carry ONLY `{ sessionId, accountId, orgTokenHash, deviceId, expiresAt, passkeys }` on upsert/snapshot
+ * - Push payloads carry ONLY `{ sessionId, accountId, orgTokenHash, deviceId, deviceName, expiresAt, passkeys }` on upsert/snapshot
  *   and `{ accountId, passkeys }` on `syncPasskeys` (public `credentialId` and `publicKey` only — never `role`,
  *   never resource permissions, never the raw `sessionToken`).
  * - Every query uses an explicit index with bounded `.take(...)` / pagination (zero unbounded `.collect()`).
@@ -60,6 +62,7 @@ interface SyncedSessionWire {
   readonly accountId: string;
   readonly orgTokenHash: string;
   readonly maybeDeviceId: Option.Option<string>;
+  readonly maybeDeviceName: Option.Option<string>;
   readonly expiresAt: number;
   readonly passkeys: ReadonlyArray<SyncedPasskey>;
 }
@@ -69,9 +72,18 @@ const encodeWireSession = (session: SyncedSessionWire) => ({
   accountId: session.accountId,
   orgTokenHash: session.orgTokenHash,
   ...optionalField("deviceId", session.maybeDeviceId),
+  ...optionalField("deviceName", session.maybeDeviceName),
   expiresAt: session.expiresAt,
   passkeys: session.passkeys,
 });
+
+const syncedDeviceName = (maybeDevice: Option.Option<Doc<"linkedDevices">>, accountId: Id<"accounts">): Option.Option<string> =>
+  pipe(
+    maybeDevice,
+    Option.filter((device) => device.accountId === accountId),
+    Option.flatMap(shownNameOf),
+    Option.filter((name) => name.trim().length > 0),
+  );
 
 const encodeWireEvent = (event: PushEventWire) => {
   switch (event.kind) {
@@ -219,6 +231,7 @@ const sessionForUpsertAnswer = v.union(
     sessionId: v.id("sessions"),
     accountId: v.id("accounts"),
     deviceId: v.optional(v.id("linkedDevices")),
+    deviceName: v.optional(v.string()),
     expiresAt: v.number(),
     sealedOrgMaster: v.string(),
     orgMasterKeyVersion: v.number(),
@@ -252,12 +265,14 @@ export const readSessionForUpsert = internalQuery({
       orgMasterKeyVersion: Option.fromUndefinedOr(session.orgMasterKeyVersion),
     });
     if (Option.isNone(maybeSealed)) return { status: "skip" as const };
-    const passkeys = await syncedPasskeysOf(ctx.db, session.accountId);
+    const maybeDeviceId = Option.fromUndefinedOr(session.deviceId);
+    const [passkeys, maybeDevice] = await Promise.all([syncedPasskeysOf(ctx.db, session.accountId), documentOf(ctx.db, maybeDeviceId)]);
     return {
       status: "live" as const,
       sessionId: session._id,
       accountId: session.accountId,
-      ...optionalField("deviceId", Option.fromUndefinedOr(session.deviceId)),
+      ...optionalField("deviceId", maybeDeviceId),
+      ...optionalField("deviceName", syncedDeviceName(maybeDevice, session.accountId)),
       expiresAt: session.expiresAt,
       sealedOrgMaster: maybeSealed.value.sealedOrgMaster,
       orgMasterKeyVersion: maybeSealed.value.orgMasterKeyVersion,
@@ -293,6 +308,7 @@ const snapshotSessionRow = v.object({
   sessionId: v.id("sessions"),
   accountId: v.id("accounts"),
   deviceId: v.optional(v.id("linkedDevices")),
+  deviceName: v.optional(v.string()),
   expiresAt: v.number(),
   sealedOrgMaster: v.string(),
   orgMasterKeyVersion: v.number(),
@@ -341,6 +357,16 @@ export const readSnapshotSessions = internalQuery({
       passkeysByAccount.set(accountId, passkeys);
       return passkeys;
     };
+    const devicesById = new Map<Id<"linkedDevices">, Option.Option<Doc<"linkedDevices">>>();
+    const deviceFor = async (maybeDeviceId: Option.Option<Id<"linkedDevices">>): Promise<Option.Option<Doc<"linkedDevices">>> => {
+      if (Option.isNone(maybeDeviceId)) return Option.none();
+      const deviceId = maybeDeviceId.value;
+      const maybeKnown = Option.fromUndefinedOr(devicesById.get(deviceId));
+      if (Option.isSome(maybeKnown)) return maybeKnown.value;
+      const maybeDevice = Option.fromNullOr(await ctx.db.get(deviceId));
+      devicesById.set(deviceId, maybeDevice);
+      return maybeDevice;
+    };
     const sessions: Array<SnapshotSessionRow> = [];
     for (const sessionId of maybeContents.value.sessionIds) {
       const maybeSession = Option.filter(Option.fromNullOr(await ctx.db.get(sessionId)), isLive);
@@ -351,10 +377,13 @@ export const readSnapshotSessions = internalQuery({
         orgMasterKeyVersion: Option.fromUndefinedOr(session.orgMasterKeyVersion),
       });
       if (Option.isNone(maybeSealed) || !(await isMember(session.accountId))) continue;
+      const maybeDeviceId = Option.fromUndefinedOr(session.deviceId);
+      const maybeDevice = await deviceFor(maybeDeviceId);
       sessions.push({
         sessionId: session._id,
         accountId: session.accountId,
-        ...optionalField("deviceId", Option.fromUndefinedOr(session.deviceId)),
+        ...optionalField("deviceId", maybeDeviceId),
+        ...optionalField("deviceName", syncedDeviceName(maybeDevice, session.accountId)),
         expiresAt: session.expiresAt,
         sealedOrgMaster: maybeSealed.value.sealedOrgMaster,
         orgMasterKeyVersion: maybeSealed.value.orgMasterKeyVersion,
@@ -463,6 +492,7 @@ async function deriveWireSession(input: {
   readonly sessionId: Id<"sessions">;
   readonly accountId: Id<"accounts">;
   readonly maybeDeviceId: Option.Option<Id<"linkedDevices">>;
+  readonly maybeDeviceName: Option.Option<string>;
   readonly expiresAt: number;
   readonly sealedOrgMaster: string;
   readonly orgMasterKeyVersion: number;
@@ -476,6 +506,7 @@ async function deriveWireSession(input: {
     accountId: input.accountId,
     orgTokenHash,
     maybeDeviceId: input.maybeDeviceId,
+    maybeDeviceName: input.maybeDeviceName,
     expiresAt: input.expiresAt,
     passkeys: input.passkeys,
   });
@@ -559,6 +590,7 @@ export const drainOrganization = internalAction({
             sessionId: read.sessionId,
             accountId: read.accountId,
             maybeDeviceId: Option.fromUndefinedOr(read.deviceId),
+            maybeDeviceName: Option.fromUndefinedOr(read.deviceName),
             expiresAt: read.expiresAt,
             sealedOrgMaster: read.sealedOrgMaster,
             orgMasterKeyVersion: read.orgMasterKeyVersion,
@@ -592,6 +624,7 @@ export const drainOrganization = internalAction({
             sessionId: row.sessionId,
             accountId: row.accountId,
             maybeDeviceId: Option.fromUndefinedOr(row.deviceId),
+            maybeDeviceName: Option.fromUndefinedOr(row.deviceName),
             expiresAt: row.expiresAt,
             sealedOrgMaster: row.sealedOrgMaster,
             orgMasterKeyVersion: row.orgMasterKeyVersion,

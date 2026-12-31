@@ -3276,6 +3276,7 @@ export declare const internal: {
       | {
           accountId: Id<"accounts">;
           deviceId?: Id<"linkedDevices">;
+          deviceName?: string;
           expiresAt: number;
           orgMasterKeyVersion: number;
           passkeys: Array<{ credentialId: string; publicKey: string }>;
@@ -3297,6 +3298,7 @@ export declare const internal: {
           sessions: Array<{
             accountId: Id<"accounts">;
             deviceId?: Id<"linkedDevices">;
+            deviceName?: string;
             expiresAt: number;
             orgMasterKeyVersion: number;
             passkeys: Array<{ credentialId: string; publicKey: string }>;
