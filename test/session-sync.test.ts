@@ -19,7 +19,7 @@ import {
   verifySessionSyncPush,
 } from "../convex/model/orgSessionToken";
 import { sealWithDeploymentKey } from "../convex/model/sealing";
-import { liveSession, SESSION_MS } from "../convex/model/sessions";
+import { liveSession, RENEWAL_STEP_MS, SESSION_MS } from "../convex/model/sessions";
 import { COARSE_RENEWAL_SYNC_MS } from "../convex/model/sessionSync";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
@@ -369,7 +369,13 @@ describe("session push-sync outbox and membership-driven fan-out", () => {
     await t.finishAllScheduledFunctions(() => {});
     expect(pushes.length).toBe(countBeforeRenew);
 
-    await t.run(({ db }) => db.patch(setup.ownerSessionId, { lastSyncedExpiresAt: Date.now() + SESSION_MS - COARSE_RENEWAL_SYNC_MS - 1_000 }));
+    // The renewal must also move the end at least a renewal step, or it writes nothing at all.
+    await t.run(({ db }) =>
+      db.patch(setup.ownerSessionId, {
+        expiresAt: Date.now() + SESSION_MS - RENEWAL_STEP_MS - 1_000,
+        lastSyncedExpiresAt: Date.now() + SESSION_MS - COARSE_RENEWAL_SYNC_MS - 1_000,
+      }),
+    );
     await t.mutation(api.sessions.renew, { sessionToken: ownerToken });
     await t.finishAllScheduledFunctions(() => {});
     expect(pushes.length).toBe(countBeforeRenew + 1);

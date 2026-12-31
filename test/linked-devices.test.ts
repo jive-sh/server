@@ -371,7 +371,7 @@ describe("a device signed in with a passkey", () => {
   );
 
   test(
-    "a check-in extends the session, looks a place up once per address, and says nothing to a browser of another site",
+    "a check-in keeps the session, looks a place up once per address, and says nothing to a browser of another site",
     async () => {
       const account = await newAccount();
       const secret = randomSecret();
@@ -380,7 +380,8 @@ describe("a device signed in with a passkey", () => {
       const lookedUp = lookups;
       await phone(account.sessionToken, secret);
       await phone(account.sessionToken, secret);
-      expect(await ends()).toBeGreaterThan(before);
+      // Seconds after sign-in a check-in moves the end less than a renewal step, so it stays (session-renewal.test.ts).
+      expect(await ends()).toBe(before);
       expect(lookups - lookedUp).toBe(1);
       const { headers } = await post({ path: "/device-check-in", body: {} });
       expect(Option.fromNullOr(headers.get("access-control-allow-origin"))).toEqual(Option.some("https://jive.sh"));
