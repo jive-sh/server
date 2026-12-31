@@ -3,6 +3,7 @@ import type { Scheduler } from "convex/server";
 import { Array as Arr, Option } from "effect";
 import type { Doc, Id } from "./_generated/dataModel";
 import { internalMutation, mutation, query, type DatabaseReader, type DatabaseWriter } from "./_generated/server";
+import { everyDocument } from "./model/documents";
 import { memberOf, type Membership } from "./model/memberOrganization";
 import { membershipIn } from "./model/organizationMembership";
 import { extendedSession, liveSession } from "./model/sessions";
@@ -34,11 +35,12 @@ async function ownerChanging(
 
 const typedUsername = (typed: string): string => typed.trim().toLowerCase();
 
+/** Every membership of the organization, or a refusal when there are more than `everyDocument` reads at once, so an owner never takes part of the list for all of it. */
 const membershipsOf = (db: DatabaseReader, organizationId: Id<"organizations">) =>
-  db
-    .query("organizationMemberships")
-    .withIndex("by_organization_and_account", (q) => q.eq("organizationId", organizationId))
-    .take(512);
+  everyDocument(
+    db.query("organizationMemberships").withIndex("by_organization_and_account", (q) => q.eq("organizationId", organizationId)),
+    "users of this organization",
+  );
 
 /** The membership of the user named, in the caller's organization. */
 async function userNamed(

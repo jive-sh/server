@@ -792,23 +792,50 @@ export const phoneCheckInsSummary = v.object({
   running: v.array(v.object({ running: runningVersion, phones: v.number(), lastAt: v.number() })),
 });
 
-/**
- * For checking that a release reached the phones, printed in a public repository's logs (`phone-check-ins.yml`): how
- * many phones checked in, when the last one did, and how many run each version, with nothing that names a phone.
- */
-export const phoneCheckIns = internalQuery({
-  args: {},
-  returns: phoneCheckInsSummary,
-  handler: async (ctx) => {
-    const devices = await ctx.db
+/** How many phones one page of `phoneCheckIns` reads. Each row holds its crash reports, so a page stays far inside what one query may read. */
+const PHONES_AT_ONCE = 512;
+
+/** Where a page of phones starts, as `phoneCheckIns` passes it to `phoneCheckInsPage`: null for the first, and after the last. */
+const encodePhonesCursor = Schema.encodeSync(Schema.Struct({ cursor: Schema.OptionFromNullOr(Schema.String) }));
+
+const phoneCheckIn = v.object({ lastAt: v.number(), running: v.optional(runningVersion) });
+const phoneCheckInsPageAnswer = v.object({ phones: v.array(phoneCheckIn), cursor: v.union(v.string(), v.null()) });
+
+/** The phones of one page that checked in, each with when it last did and what it said it runs, and where the next page starts. */
+export const phoneCheckInsPage = internalQuery({
+  args: { cursor: v.union(v.string(), v.null()) },
+  returns: phoneCheckInsPageAnswer,
+  handler: async (ctx, start) => {
+    const page = await ctx.db
       .query("linkedDevices")
       .withIndex("by_kind", (q) => q.eq("kind", "phone"))
-      .take(2048);
+      .paginate({ ...start, numItems: PHONES_AT_ONCE });
     const phones = Arr.getSomes(
-      devices.map((device) =>
-        Option.map(Option.fromUndefinedOr(device.lastCheckInAt), (lastAt) => ({ lastAt, maybeRunning: Option.fromUndefinedOr(device.running) })),
-      ),
+      page.page.map((device) => Option.map(Option.fromUndefinedOr(device.lastCheckInAt), (lastAt) => ({ lastAt, ...Struct.pick(device, ["running"]) }))),
     );
+    return { phones, ...encodePhonesCursor({ cursor: page.isDone ? Option.none() : Option.some(page.continueCursor) }) };
+  },
+});
+
+/**
+ * For checking that a release reached the phones, printed in a public repository's logs (`phone-check-ins.yml`): how
+ * many phones checked in, when the last one did, and how many run each version, with nothing that names a phone. It
+ * reads every phone, a page at a time, so the numbers are whole however many there are.
+ */
+export const phoneCheckIns = internalAction({
+  args: {},
+  returns: phoneCheckInsSummary,
+  handler: async (ctx): Promise<Infer<typeof phoneCheckInsSummary>> => {
+    const phones: Array<{ readonly lastAt: number; readonly maybeRunning: Option.Option<RunningVersion> }> = [];
+    let maybeCursor: Option.Option<string> = Option.none();
+    do {
+      const page: Infer<typeof phoneCheckInsPageAnswer> = await ctx.runQuery(
+        internal.linkedDevices.phoneCheckInsPage,
+        encodePhonesCursor({ cursor: maybeCursor }),
+      );
+      for (const phone of page.phones) phones.push({ lastAt: phone.lastAt, maybeRunning: Option.fromUndefinedOr(phone.running) });
+      maybeCursor = Option.fromNullOr(page.cursor);
+    } while (Option.isSome(maybeCursor));
     const byVersion = new Map<string, { running: RunningVersion; phones: number; lastAt: number }>();
     for (const { lastAt, maybeRunning } of phones) {
       if (Option.isNone(maybeRunning)) continue;
@@ -822,7 +849,8 @@ export const phoneCheckIns = internalQuery({
     }
     return {
       phones: phones.length,
-      ...(phones.length === 0 ? {} : { lastAt: Math.max(...phones.map(({ lastAt }) => lastAt)) }),
+      // Folded rather than spread into Math.max, which takes only as many arguments as fit on the stack.
+      ...(phones.length === 0 ? {} : { lastAt: phones.reduce((latest, { lastAt }) => Math.max(latest, lastAt), 0) }),
       running: [...byVersion.values()].sort((a, b) => b.lastAt - a.lastAt),
     };
   },

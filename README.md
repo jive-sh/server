@@ -153,7 +153,8 @@ a check-in, over HTTP so the server sees its address:
   @jive-sh/app release the device runs and, in the app, the APK's runtime version and EAS Update channel, the update it
   launched (absent for the APK's own code) and what its last finished update check ended in (`upToDate` only when the
   update server had nothing newer). The row keeps the latest one sent, each name cut to 80 characters.
-  `linkedDevices:phoneCheckIns` lists it for each phone, and the Phone check-ins workflow
+  `linkedDevices:phoneCheckIns` counts every phone that checked in by the version it runs, reading them a page at a
+  time so the numbers are whole however many there are, and the Phone check-ins workflow
   (`.github/workflows/phone-check-ins.yml`, run by hand) prints that from production, so whether a release reached
   the phones is read there;
 - `POST <site>/computer-check-in` `{ sessionToken, machine: { publicKey, osName, keyStorage }, signedAt, signature }`, where
@@ -187,8 +188,10 @@ also deletes its device row, sessions, login history and device-bound requests. 
 one it opened, in one transaction. A Convex transaction makes at most 4,096 reads, and each session it ends takes one, so
 one call ends about 4,000 sessions (about 1,000 when each is on a device of its own). A call that would have to end more is
 refused and ends none. `linkedDevices:list` likewise shows every device that is signed in, recognisable or a session admin,
-or is refused, beyond about 4,000 devices (2,000 if none ever checked in) or 8,000 live sessions. Code that is wrong when a
-row is missing reads with `everyDocument` (`convex/model/documents.ts`), which refuses a range it can't answer whole.
+or is refused, beyond about 4,000 devices (2,000 if none ever checked in) or 8,000 live sessions. `sessions:passkeyProviders`
+reads every live session of the account and is refused beyond 8,000 of them; `organizationMemberships:list` shows every user
+of the organization and is refused beyond about 4,000, since it reads each one's account. Code that is wrong when a row is
+missing reads with `everyDocument` (`convex/model/documents.ts`), which refuses a range it can't answer whole.
 
 Turning on session admin takes a fresh passkey assertion on the calling device. A phone may register its push
 token in that ceremony. The migrated role goes to the devices that already received remote approval. A session
@@ -543,7 +546,7 @@ list. Missing, foreign and unauthenticated server-address reads all return null.
 npm and signing) additionally require an owner membership.
 
 **An organization's users** are the accounts with a membership in it. `organizationMemberships:list` answers the caller's role
-and each user's current username and role to any member. `organizationMemberships:add` (by the exact username an account is
+and every user's current username and role to any member. `organizationMemberships:add` (by the exact username an account is
 shown as now, so a name it only had before finds nobody), `:setRole` and `:remove` are an owner's only, decided from the
 membership in the transaction that writes. An organization keeps at least one owner: the last one can't be demoted or
 removed, even by themself. Someone with no membership is told the same about an organization that exists as about one that
@@ -720,7 +723,8 @@ stored from the deployment variable `NPM_TOKEN` on every deploy. Each registrati
 today) must have its managed server recorded already. A missing server stops the deploy. The same step
 turns each recorded owner into an owner membership (`organizations:initializeMemberships`),
 records the owner of each registered organization that has none, and prints how many organizations have no owner
-membership, which no account sees, and how many registered ones have one (`organizations:membershipCounts`).
+membership, which no account sees, and how many registered ones have one (`organizations:membershipCounts`, which reads
+every organization a page at a time, so the numbers are whole however many there are).
 
 The current deploy manifest runs `afterDeploy:run`, which audits the provisioning rows through `provisioningAudit:afterDeploy`.
 

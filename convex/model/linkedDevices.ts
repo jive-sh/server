@@ -81,6 +81,13 @@ export const sessionAdminsOf = (db: DatabaseReader, accountId: Id<"accounts">): 
     "session admins on this account",
   );
 
+/** Every phone and browser of the account: the devices that hold a secret, which each of their check-ins writes. */
+export const phonesAndBrowsersOf = (db: DatabaseReader, accountId: Id<"accounts">): Promise<ReadonlyArray<Device>> =>
+  everyDocument(
+    db.query("linkedDevices").withIndex("by_account_and_secret_hash", (q) => q.eq("accountId", accountId).gte("secretHash", "")),
+    "phones and browsers on this account",
+  );
+
 /**
  * Every device of the account that is signed in, that a later sign-in can be recognised as, or that is a session admin,
  * given the account's live sessions. What is left out, a row of each sign-in that never checked in, isn't read.
@@ -90,14 +97,7 @@ export async function lastingDevicesOf(
   input: { readonly accountId: Id<"accounts">; readonly live: ReadonlyArray<Doc<"sessions">> },
 ): Promise<ReadonlyArray<Device>> {
   const { accountId, live } = input;
-  const found = [
-    await computersOf(db, accountId),
-    await everyDocument(
-      db.query("linkedDevices").withIndex("by_account_and_secret_hash", (q) => q.eq("accountId", accountId).gte("secretHash", "")),
-      "phones and browsers on this account",
-    ),
-    await sessionAdminsOf(db, accountId),
-  ].flat();
+  const found = [await computersOf(db, accountId), await phonesAndBrowsersOf(db, accountId), await sessionAdminsOf(db, accountId)].flat();
   const devices = new Map(found.map((device) => [device._id, device]));
   const others = await Promise.all(
     devicesOf(live)

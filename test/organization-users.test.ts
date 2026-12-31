@@ -214,5 +214,5 @@ test("a removed user keeps nothing, and adding them again gives only what the ne
   expect((await as("newcomer").list()).role).toBe("member");
   expect(await refusal(as("newcomer").remove("owner"))).toBe(NOT_AN_OWNER);
   // The internal call stays internal: no public call sets a role the caller chooses without being an owner.
-  expect((await t.query(internal.organizations.membershipCounts, {})).withoutOwner).toBe(0);
+  expect((await t.action(internal.organizations.membershipCounts, {})).withoutOwner).toBe(0);
 });

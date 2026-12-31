@@ -11,16 +11,18 @@ import { ownedRepositoryNamed } from "../convex/model/organizationOwner";
 import { githubUsesOfAccount } from "../convex/model/systemConnections";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
-import { lastOf, present, refusal, type Row } from "./support/calls";
+import { firstOf, lastOf, present, refusal, type Row } from "./support/calls";
 
 /**
  * What acts on every row of an account, a device or an organization acts on every one, however many there are: ending
  * access, listing who has it, and deciding who keeps it. What a transaction can't hold is refused whole, never done in part.
+ * A count the deploy prints reads every row a page at a time, so it is whole however many there are.
  */
 
 const modules = {
   "../convex/_generated/api.js": () => import("../convex/_generated/api.js"),
   "../convex/accounts.ts": () => import("../convex/accounts"),
+  "../convex/appCrashReports.ts": () => import("../convex/appCrashReports"),
   "../convex/auth.ts": () => import("../convex/auth"),
   "../convex/keychain.ts": () => import("../convex/keychain"),
   "../convex/linkedDevices.ts": () => import("../convex/linkedDevices"),
@@ -354,6 +356,19 @@ describe("an organization", () => {
   );
 
   test(
+    "with hundreds of users lists every one of them, and which is the caller",
+    async () => {
+      const { t, members, owner } = await crowded();
+      const listed = await t.query(api.organizationMemberships.list, { sessionToken: "last", name: "acme" });
+      expect(listed.role).toBe("owner");
+      expect(listed.users.map(({ username }) => username).toSorted()).toEqual(members.map(({ username }) => username).toSorted());
+      expect(listed.users.filter(({ you }) => you).map(({ username }) => username)).toEqual([owner.username]);
+      expect(firstOf(listed.users)).toMatchObject({ username: owner.username, role: "owner" });
+    },
+    TIMEOUT,
+  );
+
+  test(
     "with hundreds of repositories finds the last one for its owner and for its server",
     async () => {
       const { t, organizationId, owner } = await crowded();
@@ -398,3 +413,69 @@ describe("an organization", () => {
     TIMEOUT,
   );
 });
+
+test(
+  "the account's passkey providers include the live one that expires last, behind hundreds of revoked and unready sessions, and never a revoked one",
+  async () => {
+    const { t, sessionToken, addDevices, addSessions } = await setUp();
+    await addSessions(300, { revokedAt: 1 });
+    await addSessions(300, {});
+    await addSessions(1, { passkeyProviderEnabled: true, revokedAt: 1, expiresAt: LATER + 20_000 });
+    const deviceId = lastOf(await addDevices(1, () => ({ kind: "phone", secretHash: "ready" })));
+    await addSessions(1, { deviceId, passkeyProviderEnabled: true, passkeyProviderUpdatedAt: 1, expiresAt: LATER + 10_000 });
+    expect(await t.query(api.sessions.passkeyProviders, { sessionToken })).toEqual([
+      expect.objectContaining({ deviceId, kind: "phone", thisSession: false, thisDevice: false, passkeyProviderEnabled: true }),
+    ]);
+  },
+  TIMEOUT,
+);
+
+test(
+  "an account's phone diagnostics include a phone added after hundreds of other devices",
+  async () => {
+    const { t, addDevices } = await setUp();
+    await addDevices(300, (place) => ({ secretHash: `browser-${place}`, lastCheckInAt: 1 }));
+    // Sign-ins that never checked in hold no secret, and are not read.
+    await addDevices(300, () => ({ kind: "phone" }));
+    const now = Date.now();
+    await addDevices(1, () => ({ kind: "phone", secretHash: "phone", lastCheckInAt: now }));
+    expect(await t.query(internal.appCrashReports.forPhoneCheckIns, { username: "owner" })).toEqual([{ lastCheckInAt: now, reports: [] }]);
+  },
+  TIMEOUT,
+);
+
+test(
+  "the phone check-ins count every phone that checked in, and each version, past thousands",
+  async () => {
+    const { t, addDevices } = await setUp();
+    const older = { release: "0.1.0" };
+    const newer = { release: "0.2.0", app: { runtime: "0.5.0" } };
+    await addDevices(2100, (place) => ({ kind: "phone", secretHash: `phone-${place}`, lastCheckInAt: place + 1, running: place % 2 === 0 ? older : newer }));
+    await addDevices(1, () => ({ kind: "phone" }));
+    expect(await t.action(internal.linkedDevices.phoneCheckIns, {})).toEqual({
+      phones: 2100,
+      lastAt: 2100,
+      running: [
+        { running: newer, phones: 1050, lastAt: 2100 },
+        { running: older, phones: 1050, lastAt: 2099 },
+      ],
+    });
+  },
+  TIMEOUT,
+);
+
+test(
+  "the deploy's membership counts read every organization, past thousands",
+  async () => {
+    const { t, accountId } = await setUp();
+    const withoutOwner = new Set([4096, 4097, 4098]);
+    await t.run(async ({ db }) => {
+      for (const place of Arr.makeBy(4100, (index) => index)) {
+        const organizationId = await db.insert("organizations", { name: place === 4099 ? "jive-sh" : `organization-${place}` });
+        if (!withoutOwner.has(place)) await db.insert("organizationMemberships", { organizationId, accountId, role: "owner" });
+      }
+    });
+    expect(await t.action(internal.organizations.membershipCounts, {})).toEqual({ organizations: 4100, withoutOwner: 3, registeredWithOwner: 1 });
+  },
+  TIMEOUT,
+);

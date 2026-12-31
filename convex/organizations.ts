@@ -783,29 +783,73 @@ export const usage = action({
   },
 });
 
+/** Where a page of organizations starts, as Convex takes it and these functions pass it on: null for the first, and after the last. */
+const encodeCursor = Schema.encodeSync(Schema.Struct({ cursor: Schema.OptionFromNullOr(Schema.String) }));
+
+/** How many organizations one page of `membershipCounts` reads, each with one read of whether it has an owner. */
+const ORGANIZATIONS_COUNTED_AT_ONCE = 512;
+
+const membershipCountsAnswer = v.object({ organizations: v.number(), withoutOwner: v.number(), registeredWithOwner: v.number() });
+const membershipCountsPageAnswer = v.object({ counts: membershipCountsAnswer, cursor: v.union(v.string(), v.null()) });
+
+/** `membershipCounts` of one page of organizations, and where the next page starts. */
+export const membershipCountsPage = internalQuery({
+  args: { cursor: v.union(v.string(), v.null()) },
+  returns: membershipCountsPageAnswer,
+  handler: async (ctx, start) => {
+    const page = await ctx.db
+      .query("organizations")
+      .withIndex("by_creation_time")
+      .paginate({ ...start, numItems: ORGANIZATIONS_COUNTED_AT_ONCE });
+    const counted = await Promise.all(
+      page.page.map(async ({ _id, name }) => ({
+        isRegistered: isRegisteredName(name),
+        hasOwner: Option.isSome(
+          Option.fromNullOr(
+            await ctx.db
+              .query("organizationMemberships")
+              .withIndex("by_organization_and_role", (q) => q.eq("organizationId", _id).eq("role", "owner"))
+              .first(),
+          ),
+        ),
+      })),
+    );
+    return {
+      counts: {
+        organizations: counted.length,
+        withoutOwner: counted.filter(({ hasOwner }) => !hasOwner).length,
+        registeredWithOwner: counted.filter(({ isRegistered, hasOwner }) => isRegistered && hasOwner).length,
+      },
+      ...encodeCursor({ cursor: page.isDone ? Option.none() : Option.some(page.continueCursor) }),
+    };
+  },
+});
+
 /**
  * How many organizations a live account can reach, as numbers only: the deploy prints them, so a deploy that left a
  * registered organization with no owner shows it. `registeredWithOwner` counts `REGISTRATIONS` that exist here and have
- * an owner membership; `withoutOwner` counts every organization that has none, which no account can see.
+ * an owner membership; `withoutOwner` counts every organization that has none, which no account can see. It reads every
+ * organization, a page at a time, so the numbers are whole however many there are.
  */
-export const membershipCounts = internalQuery({
+export const membershipCounts = internalAction({
   args: {},
-  returns: v.object({ organizations: v.number(), withoutOwner: v.number(), registeredWithOwner: v.number() }),
-  handler: async (ctx) => {
-    const organizations = await ctx.db.query("organizations").withIndex("by_creation_time").take(4096);
-    const owners = new Set(
-      (
-        await ctx.db
-          .query("organizationMemberships")
-          .withIndex("by_role", (q) => q.eq("role", "owner"))
-          .take(4096)
-      ).map(({ organizationId }) => organizationId),
-    );
-    return {
-      organizations: organizations.length,
-      withoutOwner: organizations.filter(({ _id }) => !owners.has(_id)).length,
-      registeredWithOwner: organizations.filter(({ _id, name }) => isRegisteredName(name) && owners.has(_id)).length,
-    };
+  returns: membershipCountsAnswer,
+  handler: async (ctx): Promise<Infer<typeof membershipCountsAnswer>> => {
+    let organizations = 0;
+    let withoutOwner = 0;
+    let registeredWithOwner = 0;
+    let maybeCursor: Option.Option<string> = Option.none();
+    do {
+      const page: Infer<typeof membershipCountsPageAnswer> = await ctx.runQuery(
+        internal.organizations.membershipCountsPage,
+        encodeCursor({ cursor: maybeCursor }),
+      );
+      organizations += page.counts.organizations;
+      withoutOwner += page.counts.withoutOwner;
+      registeredWithOwner += page.counts.registeredWithOwner;
+      maybeCursor = Option.fromNullOr(page.cursor);
+    } while (Option.isSome(maybeCursor));
+    return { organizations, withoutOwner, registeredWithOwner };
   },
 });
 
@@ -1006,7 +1050,6 @@ export const initializeMemberships = internalMutation({
 });
 
 const encodeNoUuid = Schema.encodeSync(Schema.Tuple([Schema.Literal("uuid"), Schema.OptionFromUndefinedOr(Schema.Never)]));
-const encodeDnsCursor = Schema.encodeSync(Schema.Struct({ cursor: Schema.OptionFromNullOr(Schema.String) }));
 const BACKFILL_UUID_BATCH_SIZE = 100;
 const DNS_RECONCILE_PAGE_SIZE = 64;
 
@@ -1142,7 +1185,7 @@ export const dnsTargetsPage = internalQuery({
       .paginate({ ...args, numItems: DNS_RECONCILE_PAGE_SIZE });
     return {
       organizationIds: page.page.map(({ _id }) => _id),
-      ...encodeDnsCursor({ cursor: page.isDone ? Option.none() : Option.some(page.continueCursor) }),
+      ...encodeCursor({ cursor: page.isDone ? Option.none() : Option.some(page.continueCursor) }),
     };
   },
 });
@@ -1223,7 +1266,7 @@ export const reconcileAllOrgDns = internalAction({
     let failed = 0;
     let maybeCursor: Option.Option<string> = Option.none();
     do {
-      const page: Infer<typeof orgDnsTargetsPageAnswer> = await ctx.runQuery(internal.organizations.dnsTargetsPage, encodeDnsCursor({ cursor: maybeCursor }));
+      const page: Infer<typeof orgDnsTargetsPageAnswer> = await ctx.runQuery(internal.organizations.dnsTargetsPage, encodeCursor({ cursor: maybeCursor }));
       for (const organizationId of page.organizationIds) {
         const result: Infer<typeof provisionOrgDnsResult> = await ctx.runAction(internal.organizations.provisionOrgDns, { organizationId });
         if (result.status === "created") created += 1;

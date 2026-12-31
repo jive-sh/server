@@ -27,7 +27,7 @@ export const afterDeploy = internalAction({
   handler: async (ctx) => {
     await ctx.runMutation(internal.organizations.initializeMemberships, {});
     const devices = await ctx.runMutation(internal.linkedDevices.backfill, {});
-    const phoneCheckIns = await ctx.runQuery(internal.linkedDevices.phoneCheckIns, {});
+    const phoneCheckIns = await ctx.runAction(internal.linkedDevices.phoneCheckIns, {});
     let repositories = 0;
     let npmConnections = 0;
     const convexServers = 0;
@@ -66,7 +66,7 @@ export const afterDeploy = internalAction({
         });
       }
     }
-    const memberships = await ctx.runQuery(internal.organizations.membershipCounts, {});
+    const memberships = await ctx.runAction(internal.organizations.membershipCounts, {});
     return { repositories, npmConnections, convexServers, ownersRecorded, devices, phoneCheckIns, memberships };
   },
 });

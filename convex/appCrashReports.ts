@@ -2,6 +2,7 @@ import { v, type Infer } from "convex/values";
 import { Array as Arr, Option, Struct } from "effect";
 import type { Doc } from "./_generated/dataModel";
 import { internalQuery, mutation } from "./_generated/server";
+import { phonesAndBrowsersOf } from "./model/linkedDevices";
 import { optionalField } from "./model/optionalField";
 import { deviceOfSession } from "./model/sessionAdmins";
 import { liveSession } from "./model/sessions";
@@ -66,11 +67,8 @@ export const forPhoneCheckIns = internalQuery({
   handler: async ({ db }, { username }) => {
     const maybeAccount = await accountShowing(db, username);
     if (Option.isNone(maybeAccount)) return [];
-    const accountId = maybeAccount.value._id;
-    const devices = await db
-      .query("linkedDevices")
-      .withIndex("by_account", (q) => q.eq("accountId", accountId))
-      .take(256);
+    // A phone that checked in holds a secret, so the rows of sign-ins that never checked in are not read.
+    const devices = await phonesAndBrowsersOf(db, maybeAccount.value._id);
     const cutoff = Date.now() - MAX_AGE_MS;
     const phones = devices
       .filter(({ kind }) => kind === "phone")

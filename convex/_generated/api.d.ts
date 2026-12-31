@@ -2260,7 +2260,7 @@ export declare const internal: {
       null
     >;
     phoneCheckIns: FunctionReference<
-      "query",
+      "action",
       "internal",
       {},
       {
@@ -2270,6 +2270,26 @@ export declare const internal: {
           lastAt: number;
           phones: number;
           running: {
+            app?: {
+              channel?: string;
+              runtime: string;
+              update?: { id: string; publishedAt: number };
+              updateCheck?: string;
+            };
+            release: string;
+          };
+        }>;
+      }
+    >;
+    phoneCheckInsPage: FunctionReference<
+      "query",
+      "internal",
+      { cursor: string | null },
+      {
+        cursor: string | null;
+        phones: Array<{
+          lastAt: number;
+          running?: {
             app?: {
               channel?: string;
               runtime: string;
@@ -2638,13 +2658,26 @@ export declare const internal: {
       }
     >;
     membershipCounts: FunctionReference<
-      "query",
+      "action",
       "internal",
       {},
       {
         organizations: number;
         registeredWithOwner: number;
         withoutOwner: number;
+      }
+    >;
+    membershipCountsPage: FunctionReference<
+      "query",
+      "internal",
+      { cursor: string | null },
+      {
+        counts: {
+          organizations: number;
+          registeredWithOwner: number;
+          withoutOwner: number;
+        };
+        cursor: string | null;
       }
     >;
     originByUuid: FunctionReference<

@@ -120,7 +120,7 @@ test("production's shape migrates: the owner recorded on jive-sh and open-empire
         .take(256),
     ),
   ).toEqual([]);
-  expect(await t.query(internal.organizations.membershipCounts, {})).toEqual({ organizations: 3, withoutOwner: 1, registeredWithOwner: 2 });
+  expect(await t.action(internal.organizations.membershipCounts, {})).toEqual({ organizations: 3, withoutOwner: 1, registeredWithOwner: 2 });
 });
 
 test("a registered organization with no recorded owner gets its owner, and the membership, from the deploy; a name that isn't registered never does", async () => {
@@ -139,10 +139,10 @@ test("a registered organization with no recorded owner gets its owner, and the m
     return { owner };
   });
   await t.mutation(internal.organizations.initializeMemberships, {});
-  expect(await t.query(internal.organizations.membershipCounts, {})).toEqual({ organizations: 2, withoutOwner: 2, registeredWithOwner: 0 });
+  expect(await t.action(internal.organizations.membershipCounts, {})).toEqual({ organizations: 2, withoutOwner: 2, registeredWithOwner: 0 });
   expect(await t.mutation(internal.organizations.recordRegisteredOwner, { organizationName: "jive-sh" })).toBe(true);
   expect((await t.query(api.organizations.list, { sessionToken: token })).map(({ name }) => name)).toEqual(["jive-sh"]);
-  expect(await t.query(internal.organizations.membershipCounts, {})).toEqual({ organizations: 2, withoutOwner: 1, registeredWithOwner: 1 });
+  expect(await t.action(internal.organizations.membershipCounts, {})).toEqual({ organizations: 2, withoutOwner: 1, registeredWithOwner: 1 });
   await expect(t.mutation(internal.organizations.recordRegisteredOwner, { organizationName: "not-registered" })).rejects.toThrow(
     "not a registered organization",
   );

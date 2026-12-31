@@ -5,7 +5,7 @@ import { documentOf } from "./model/documents";
 import { shownNameOf, signOutDevice } from "./model/linkedDevices";
 import { optionalField } from "./model/optionalField";
 import { deviceOfSession } from "./model/sessionAdmins";
-import { accountOf, extendLiveSession, isOnDevice, isRevoked, liveSession, notSignedIn } from "./model/sessions";
+import { accountOf, extendLiveSession, isOnDevice, liveSession, liveSessionsOfAccount, notSignedIn } from "./model/sessions";
 import { enqueueAccountSessionRevoke, syncCtxOf } from "./model/sessionSync";
 import { usernameOf } from "./model/usernames";
 import { deviceKind } from "./schema";
@@ -71,11 +71,9 @@ export const passkeyProviders = query({
   returns: v.array(passkeyProviderSession),
   handler: async (ctx, { sessionToken }) => {
     const session = await sessionWithAccount(ctx.db, sessionToken);
-    const unexpired = await ctx.db
-      .query("sessions")
-      .withIndex("by_account_and_expiry", (q) => q.eq("accountId", session.accountId).gt("expiresAt", Date.now()))
-      .take(512);
-    const ready = unexpired.filter((entry) => !isRevoked(entry) && Option.contains(Option.fromUndefinedOr(entry.passkeyProviderEnabled), true));
+    const ready = (await liveSessionsOfAccount(ctx.db, session.accountId)).filter((entry) =>
+      Option.contains(Option.fromUndefinedOr(entry.passkeyProviderEnabled), true),
+    );
     const entries = await Promise.all(
       ready.map(async (entry) => {
         const maybeDevice = await deviceOfSession(ctx.db, entry);
