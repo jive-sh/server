@@ -291,15 +291,30 @@ export type DataModel = {
     document: {
       accountId: Id<"accounts">;
       at: number;
+      attempt?: { id: string; made: string };
       kind: "post" | "comment";
       _id: Id<"feedbackActivity">;
       _creationTime: number;
     };
-    fieldPaths: "_creationTime" | "_id" | "accountId" | "at" | "kind";
+    fieldPaths:
+      | "_creationTime"
+      | "_id"
+      | "accountId"
+      | "at"
+      | "attempt"
+      | "attempt.id"
+      | "attempt.made"
+      | "kind";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
       by_account_and_kind: ["accountId", "kind", "at", "_creationTime"];
+      by_account_kind_and_attempt: [
+        "accountId",
+        "kind",
+        "attempt.id",
+        "_creationTime",
+      ];
       by_time: ["at", "_creationTime"];
     };
     searchIndexes: {};
@@ -1345,7 +1360,8 @@ export type DataModel = {
         | "linkPhone"
         | "removePasskey"
         | "enableSessionAdmin"
-        | "approveAsSessionAdmin";
+        | "approveAsSessionAdmin"
+        | "sentSignUp";
       registration?: { username: string; webAuthnUserId: string };
       removes?: Id<"passkeys">;
       requestId?: Id<"signInRequests">;

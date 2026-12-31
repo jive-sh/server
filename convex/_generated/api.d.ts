@@ -469,13 +469,19 @@ export declare const api: {
     createComment: FunctionReference<
       "mutation",
       "public",
-      { body: string; postId: Id<"feedbackPosts">; sessionToken: string },
+      {
+        attemptId?: string;
+        body: string;
+        postId: Id<"feedbackPosts">;
+        sessionToken: string;
+      },
       Id<"feedbackComments">
     >;
     createPost: FunctionReference<
       "action",
       "public",
       {
+        attemptId?: string;
         body: string;
         packageName?: string;
         section: "platform" | "workflows" | "connectors" | "abstractions";
@@ -2094,6 +2100,7 @@ export declare const internal: {
       "mutation",
       "internal",
       {
+        attemptId?: string;
         body: string;
         packageName?: string;
         section: "platform" | "workflows" | "connectors" | "abstractions";

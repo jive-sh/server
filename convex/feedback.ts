@@ -5,13 +5,13 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import {
-  addActivity,
   allowsPackage,
   feedbackPresentation,
   feedbackSession,
   feedbackText,
   feedbackWrite,
   FEEDBACK_WINDOW_MS,
+  insertOnce,
   moderatesFeedback,
   pageOptions,
   requireAuthor,
@@ -28,7 +28,9 @@ const session = { sessionToken: v.string() };
 const post = { ...session, postId: v.id("feedbackPosts") };
 const comment = { ...session, commentId: v.id("feedbackComments") };
 const postText = { title: v.string(), body: v.string() };
-const newPost = { ...session, ...postText, section: feedbackSection, packageName: v.optional(v.string()) };
+/** An id the client makes up for one post or comment and sends again with every repeat of it, whose answer is then the first one's. */
+const attempt = { attemptId: v.optional(v.string()) };
+const newPost = { ...session, ...postText, ...attempt, section: feedbackSection, packageName: v.optional(v.string()) };
 const postChange = { ...post, ...postText, packageName: v.optional(v.union(v.string(), v.null())) };
 
 const decodePackageField = Schema.decodeUnknownSync(Schema.Struct({ packageName: Schema.OptionFromOptionalKey(Schema.OptionFromNullOr(Schema.String)) }));
@@ -131,12 +133,17 @@ export const createPost = action({
 export const insertPost = internalMutation({
   args: newPost,
   returns: v.id("feedbackPosts"),
-  handler: async (ctx, { sessionToken, ...fields }) => {
+  handler: async (ctx, { sessionToken, ...sent }) => {
     const accountId = await feedbackWrite(ctx.db, sessionToken);
+    const fields = Struct.omit(sent, ["attemptId"]);
     checkPostText(fields.title, fields.body);
     allowsPackage(fields.section, Option.fromUndefinedOr(fields.packageName));
-    await addActivity(ctx.db, accountId, "post");
-    return await ctx.db.insert("feedbackPosts", { ...fields, authorId: accountId, createdAt: Date.now(), score: 0, visible: true });
+    return await insertOnce(ctx.db, {
+      accountId,
+      table: "feedbackPosts",
+      maybeAttemptId: Option.fromUndefinedOr(sent.attemptId),
+      insert: () => ctx.db.insert("feedbackPosts", { ...fields, authorId: accountId, createdAt: Date.now(), score: 0, visible: true }),
+    });
   },
 });
 
@@ -186,14 +193,18 @@ export const deletePost = mutation({
 });
 
 export const createComment = mutation({
-  args: { ...post, body: v.string() },
+  args: { ...post, ...attempt, body: v.string() },
   returns: v.id("feedbackComments"),
-  handler: async (ctx, { sessionToken, postId, body }) => {
+  handler: async (ctx, { sessionToken, postId, body, ...sent }) => {
     const accountId = await feedbackWrite(ctx.db, sessionToken);
     await visiblePost(ctx.db, postId);
     feedbackText(body, "Comment", commentLimit);
-    await addActivity(ctx.db, accountId, "comment");
-    return await ctx.db.insert("feedbackComments", { postId, body, authorId: accountId, createdAt: Date.now(), score: 0, visible: true });
+    return await insertOnce(ctx.db, {
+      accountId,
+      table: "feedbackComments",
+      maybeAttemptId: Option.fromUndefinedOr(sent.attemptId),
+      insert: () => ctx.db.insert("feedbackComments", { postId, body, authorId: accountId, createdAt: Date.now(), score: 0, visible: true }),
+    });
   },
 });
 
@@ -240,6 +251,7 @@ export const voteComment = mutation({
   },
 });
 
+/** Deletes activity older than the hourly limits count, and the attempt ids kept on it. */
 export const pruneActivity = internalMutation({
   args: {},
   returns: v.null(),

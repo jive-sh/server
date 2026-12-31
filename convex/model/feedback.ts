@@ -8,7 +8,7 @@ import { documentOf } from "./documents";
 import { isOwnerOf, organizationNamed } from "./organizationMembership";
 import { accountOf, extendLiveSession, liveSession, notSignedIn } from "./sessions";
 import { usernameOf } from "./usernames";
-import type { FeedbackSection } from "./feedbackValues";
+import { attemptIdLimit, type FeedbackSection } from "./feedbackValues";
 
 export const MISSING_FEEDBACK = "That discussion is unavailable.";
 export const ONLY_AUTHOR = "Only the author can edit this.";
@@ -69,7 +69,7 @@ export function feedbackText(value: string, field: string, limit: number): void 
 export const FEEDBACK_WINDOW_MS = 60 * 60 * 1000;
 export const FEEDBACK_LIMITS = { post: 5, comment: 30 } as const;
 
-export async function addActivity(db: DatabaseWriter, accountId: Id<"accounts">, kind: "post" | "comment"): Promise<void> {
+async function addActivity(db: DatabaseWriter, accountId: Id<"accounts">, kind: "post" | "comment"): Promise<Id<"feedbackActivity">> {
   const now = Date.now();
   const limit = FEEDBACK_LIMITS[kind];
   const recent = await db
@@ -82,7 +82,49 @@ export async function addActivity(db: DatabaseWriter, accountId: Id<"accounts">,
     )
     .take(limit);
   if (recent.length >= limit) throw new ConvexError("You have reached the hourly limit for new " + kind + "s.");
-  await db.insert("feedbackActivity", { accountId, kind, at: now });
+  return await db.insert("feedbackActivity", { accountId, kind, at: now });
+}
+
+const FEEDBACK_KINDS = { feedbackPosts: "post", feedbackComments: "comment" } as const;
+
+/**
+ * Inserts a post or a comment within its author's hourly limit, and once for an `attemptId`: a repeat gets the id of the one
+ * the first call made, and counts toward no limit. An attempt is looked up only among the author's own, and is forgotten with
+ * its activity (`feedback:pruneActivity`). A call that names none always inserts.
+ */
+export async function insertOnce<Table extends keyof typeof FEEDBACK_KINDS>(
+  db: DatabaseWriter,
+  input: {
+    readonly accountId: Id<"accounts">;
+    readonly table: Table;
+    readonly maybeAttemptId: Option.Option<string>;
+    readonly insert: () => Promise<Id<Table>>;
+  },
+): Promise<Id<Table>> {
+  const { accountId, table, maybeAttemptId, insert } = input;
+  const kind = FEEDBACK_KINDS[table];
+  if (Option.isNone(maybeAttemptId)) {
+    await addActivity(db, accountId, kind);
+    return await insert();
+  }
+  const id = maybeAttemptId.value;
+  feedbackText(id, "Attempt ID", attemptIdLimit);
+  const maybeFirst = Option.fromNullOr(
+    await db
+      .query("feedbackActivity")
+      .withIndex("by_account_kind_and_attempt", (q) => q.eq("accountId", accountId).eq("kind", kind).eq("attempt.id", id))
+      .unique(),
+  );
+  const maybeMade = pipe(
+    maybeFirst,
+    Option.flatMap((activity) => Option.fromUndefinedOr(activity.attempt)),
+    Option.flatMapNullishOr(({ made }) => db.normalizeId(table, made)),
+  );
+  if (Option.isSome(maybeMade)) return maybeMade.value;
+  const activityId = await addActivity(db, accountId, kind);
+  const made = await insert();
+  await db.patch(activityId, { attempt: { id, made } });
+  return made;
 }
 
 export function pageOptions(paginationOpts: PaginationOptions): PaginationOptions {

@@ -10,6 +10,7 @@ export const feedbackKind = v.union(v.literal("post"), v.literal("comment"));
 export const titleLimit = 160;
 export const postLimit = 8000;
 export const commentLimit = 4000;
+export const attemptIdLimit = 64;
 
 const presentation = {
   body: v.string(),

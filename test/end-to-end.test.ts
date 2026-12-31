@@ -18,7 +18,7 @@ import {
   stopDevServers,
 } from "./support/localBackend";
 import { challengeIn, createSoftwarePasskey } from "./support/softwareAuthenticator";
-import { firstOf, maybe, present, printedText, refusal } from "./support/calls";
+import { firstOf, firstPageOf, maybe, present, printedText, refusal } from "./support/calls";
 import { Option } from "effect";
 
 /** Only the expired session fixture needs a direct import into the local backend. */
@@ -90,6 +90,39 @@ test(
     expect(await refusal(client.mutation(api.keychain.renamePasskey, { sessionToken: ended, passkeyId, name: "Expired" }))).toContain("no live session");
     expect(await refusal(client.query(api.keychain.list, { sessionToken: ended }))).toContain("no live session");
     expect(await maybe(client.query(api.accounts.me, { sessionToken: ended }))).toEqual(Option.none());
+  },
+  TIMEOUT,
+);
+
+/** How many rows an inline query's `take` finds on the local backend. */
+const countOf = async (query: string) => Number(await convex(["run", "--inline-query", `return (await ctx.db.${query}.take(256)).length`]));
+
+test(
+  "a sign-up, a post and a comment each sent several times at the same moment are done once",
+  async () => {
+    const passkey = await createSoftwarePasskey("jive.sh");
+    const { options } = await client.action(api.auth.registrationOptions, {});
+    const signUp = { challenge: challengeIn(options), response: await passkey.register(options) };
+    const calls = [1, 2, 3];
+    const answers = await Promise.allSettled(calls.map(() => client.action(api.auth.register, signUp)));
+    const { sessionToken, username } = firstOf(answers.flatMap((answer) => (answer.status === "fulfilled" ? [answer.value] : [])));
+    expect(answers.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+    expect(await refusal(client.action(api.auth.register, signUp))).toContain("already sent");
+    expect(await countOf(`query("accounts").withIndex("by_username", (q) => q.eq("username", ${JSON.stringify(username)}))`)).toBe(1);
+    expect(await countOf(`query("passkeys").withIndex("by_credential_id", (q) => q.eq("credentialId", ${JSON.stringify(passkey.credentialId)}))`)).toBe(1);
+
+    const post = { sessionToken, section: "platform" as const, title: "Sent at once", body: "Some text", attemptId: crypto.randomUUID() };
+    const posts = await Promise.all(calls.map(() => client.action(api.feedback.createPost, post)));
+    expect(new Set(posts).size).toBe(1);
+    const postId = firstOf(posts);
+    const comment = { sessionToken, postId, body: "Some text", attemptId: crypto.randomUUID() };
+    // Without skipQueue the client sends mutations one after another.
+    const comments = await Promise.all(calls.map(() => client.mutation(api.feedback.createComment, comment, { skipQueue: true })));
+    expect(new Set(comments).size).toBe(1);
+    const shown = await client.query(api.feedback.listPosts, { sessionToken, section: "platform", paginationOpts: firstPageOf(50) });
+    expect(shown.page.filter(({ canEdit }) => canEdit).map((entry) => entry.postId)).toEqual([postId]);
+    const discussion = await client.query(api.feedback.listComments, { sessionToken, postId, paginationOpts: firstPageOf(50) });
+    expect(discussion.page.map(({ commentId }) => commentId)).toEqual([firstOf(comments)]);
   },
   TIMEOUT,
 );

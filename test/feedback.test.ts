@@ -3,7 +3,7 @@ import { convexTest } from "convex-test";
 import { api, internal } from "../convex/_generated/api";
 import type { Id } from "../convex/_generated/dataModel";
 import { FEEDBACK_LIMITS, FEEDBACK_WINDOW_MS, MISSING_FEEDBACK, ONLY_AUTHOR, ONLY_AUTHOR_OR_MODERATOR } from "../convex/model/feedback";
-import { commentLimit, postLimit, titleLimit } from "../convex/model/feedbackValues";
+import { attemptIdLimit, commentLimit, postLimit, titleLimit } from "../convex/model/feedbackValues";
 import { NOT_SIGNED_IN } from "../convex/model/sessions";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
@@ -194,6 +194,118 @@ test("posts and comments have independent hourly limits, unaffected by removing 
     setSystemTime(now + FEEDBACK_WINDOW_MS + 1000);
     await t.action(refs.createPost, { ...platform, sessionToken });
     await makeComment(sessionToken);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a post and a comment sent again with their attempt ID, also at the same moment, are made once and counted once", async () => {
+  const { t, author, read } = await fixture();
+  const { sessionToken } = author;
+  const post = () => t.action(refs.createPost, { ...platform, sessionToken, attemptId: "one" });
+  const postId = firstOf(await Promise.all([post(), post()]));
+  expect(await post()).toBe(postId);
+  expect((await read()).page.map((shown) => shown.postId)).toEqual([postId]);
+  // The same ID on a comment names another attempt than on a post.
+  const comment = () => t.mutation(refs.createComment, { postId, body: "A comment", sessionToken, attemptId: "one" });
+  const commentId = firstOf(await Promise.all([comment(), comment()]));
+  expect(await comment()).toBe(commentId);
+  const { page: comments } = await t.query(refs.listComments, { postId, sessionToken, paginationOpts: page });
+  expect(comments.map((shown) => shown.commentId)).toEqual([commentId]);
+  const counted = await t.run(({ db }) => db.query("feedbackActivity").withIndex("by_time").take(256));
+  expect(counted.map(({ kind }) => kind)).toEqual(["post", "comment"]);
+  // One removed meanwhile isn't posted again.
+  await t.mutation(refs.deletePost, { sessionToken, postId });
+  expect(await post()).toBe(postId);
+  expect((await read()).page).toEqual([]);
+});
+
+test("a call without an attempt ID, or with another one, posts each time", async () => {
+  const { t, author, read } = await fixture();
+  const { sessionToken } = author;
+  const attempts = [Option.none<string>(), Option.none<string>(), Option.some("one"), Option.some("two")].map(
+    Option.match({ onNone: () => ({}), onSome: (attemptId: string) => ({ attemptId }) }),
+  );
+  const posts: Id<"feedbackPosts">[] = [];
+  for (const attempt of attempts) posts.push(await t.action(refs.createPost, { ...platform, ...attempt, sessionToken }));
+  expect(new Set(posts).size).toBe(attempts.length);
+  const postId = firstOf(posts);
+  const comments: Id<"feedbackComments">[] = [];
+  for (const attempt of attempts) comments.push(await t.mutation(refs.createComment, { postId, body: "Some text", ...attempt, sessionToken }));
+  expect(new Set(comments).size).toBe(attempts.length);
+  expect((await read()).page).toHaveLength(attempts.length);
+});
+
+test("an attempt ID is its account's own, and tells nobody else of what it made", async () => {
+  const { t, author, reader } = await fixture();
+  const postBy = (sessionToken: string) => t.action(refs.createPost, { ...platform, sessionToken, attemptId: "one" });
+  const postId = await postBy(author.sessionToken);
+  const commentBy = (sessionToken: string) => t.mutation(refs.createComment, { postId, body: "Some text", sessionToken, attemptId: "one" });
+  const commentId = await commentBy(author.sessionToken);
+  const theirPost = await postBy(reader.sessionToken);
+  const theirComment = await commentBy(reader.sessionToken);
+  expect(theirPost).not.toBe(postId);
+  expect(theirComment).not.toBe(commentId);
+  expect(await present(t.run(({ db }) => db.get(theirPost)))).toMatchObject({ authorId: reader.accountId });
+  expect(await present(t.run(({ db }) => db.get(theirComment)))).toMatchObject({ authorId: reader.accountId });
+  await t.run(({ db }) => db.patch(author.sessionId, { revokedAt: Date.now() }));
+  for (const sessionToken of [author.sessionToken, "unknown"]) {
+    expect(await refusal(postBy(sessionToken))).toBe(NOT_SIGNED_IN);
+    expect(await refusal(commentBy(sessionToken))).toBe(NOT_SIGNED_IN);
+  }
+});
+
+test("at the hourly limit a repeat still gets its first answer, and a new attempt is refused", async () => {
+  const { t, author } = await fixture();
+  const { sessionToken } = author;
+  const post = (attemptId: string) => t.action(refs.createPost, { ...platform, sessionToken, attemptId });
+  const posts: Id<"feedbackPosts">[] = [];
+  for (let i = 0; i < FEEDBACK_LIMITS.post; i += 1) posts.push(await post(`attempt ${i}`));
+  expect(await post("attempt 0")).toBe(firstOf(posts));
+  expect(await refusal(post("new"))).toContain("hourly limit");
+  const postId = firstOf(posts);
+  const comment = (attemptId: string) => t.mutation(refs.createComment, { postId, body: "Some text", sessionToken, attemptId });
+  const comments: Id<"feedbackComments">[] = [];
+  for (let i = 0; i < FEEDBACK_LIMITS.comment; i += 1) comments.push(await comment(`attempt ${i}`));
+  expect(await comment("attempt 0")).toBe(firstOf(comments));
+  expect(await refusal(comment("new"))).toContain("hourly limit");
+});
+
+test("a repeat is checked as a first call is, and an attempt ID is refused blank or too long", async () => {
+  const { t, author } = await fixture();
+  const { sessionToken } = author;
+  const post = { ...platform, sessionToken, attemptId: "one" };
+  const postId = await t.action(refs.createPost, post);
+  const comment = { postId, body: "Some text", sessionToken, attemptId: "one" };
+  await t.mutation(refs.createComment, comment);
+  expect(await refusal(t.action(refs.createPost, { ...post, title: " " }))).toContain("Title");
+  expect(await refusal(t.mutation(internal.feedback.insertPost, { ...post, body: " " }))).toContain("Post");
+  expect(await refusal(t.action(refs.createPost, { ...post, packageName: "package" }))).toContain("Platform");
+  expect(await refusal(t.mutation(refs.createComment, { ...comment, body: " " }))).toContain("Comment");
+  for (const attemptId of [" ", "a".repeat(attemptIdLimit + 1)]) {
+    expect(await refusal(t.action(refs.createPost, { ...post, attemptId }))).toContain("Attempt ID");
+    expect(await refusal(t.mutation(refs.createComment, { ...comment, attemptId }))).toContain("Attempt ID");
+  }
+  await t.mutation(refs.deletePost, { sessionToken, postId });
+  expect(await refusal(t.mutation(refs.createComment, comment))).toBe(MISSING_FEEDBACK);
+});
+
+test("an attempt ID is remembered for an hour, and then deleted with its activity", async () => {
+  const now = Date.now();
+  setSystemTime(now);
+  try {
+    const { t, author } = await fixture();
+    const post = () => t.action(refs.createPost, { ...platform, sessionToken: author.sessionToken, attemptId: "one" });
+    const activity = () => t.run(({ db }) => db.query("feedbackActivity").withIndex("by_time").take(256));
+    const postId = await post();
+    expect(await activity()).toMatchObject([{ kind: "post", attempt: { id: "one", made: postId } }]);
+    setSystemTime(now + FEEDBACK_WINDOW_MS - 1000);
+    await t.mutation(internal.feedback.pruneActivity, {});
+    expect(await post()).toBe(postId);
+    setSystemTime(now + FEEDBACK_WINDOW_MS + 1000);
+    await t.mutation(internal.feedback.pruneActivity, {});
+    expect(await activity()).toEqual([]);
+    expect(await post()).not.toBe(postId);
   } finally {
     setSystemTime();
   }

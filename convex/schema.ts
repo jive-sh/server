@@ -133,8 +133,11 @@ export default defineSchema({
     accountId: v.id("accounts"),
     kind: feedbackKind,
     at: v.number(),
+    /** The `attemptId` its call named and the id of the post or comment it made, so a repeat makes no other. Absent when it named none. */
+    attempt: v.optional(v.object({ id: v.string(), made: v.string() })),
   })
     .index("by_account_and_kind", ["accountId", "kind", "at"])
+    .index("by_account_kind_and_attempt", ["accountId", "kind", "attempt.id"])
     .index("by_time", ["at"]),
 
   /** A permanent allocation fence. An uncertain external create is never retried by allocating again. */
@@ -203,10 +206,13 @@ export default defineSchema({
    * username its options were issued for, so the account created is the one the passkey was made for. The other
    * purposes but `signIn` each permit one change to an account's passkeys (`keychain.ts`) and carry the account and the
    * session they were issued to; an `addPasskey` one also carries the existing passkey that authorized it.
+   *
+   * A registration challenge that was spent leaves a `sentSignUp` row with its hash alone, which answers no ceremony: it
+   * tells a sign-up sent again from one that expired.
    */
   webAuthnChallenges: defineTable({
     challengeHash: v.string(),
-    purpose: challengePurpose,
+    purpose: v.union(challengePurpose, v.literal("sentSignUp")),
     registration: v.optional(v.object({ webAuthnUserId: v.string(), username: v.string() })),
     accountId: v.optional(v.id("accounts")),
     sessionId: v.optional(v.id("sessions")),

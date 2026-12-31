@@ -93,6 +93,16 @@ and tab style. Both preferences calls require the account's own live session. `@
 choices as `APPEARANCE_CHOICES`, `LOOK_NAMES`, and `TAB_STYLES`. Clients supply their display defaults for
 preferences the account has yet to choose.
 
+**A sign-up sent twice makes one account.** When the answer to `auth:register` is lost, send the same call again, with the
+same `challenge` and `response`. The challenge is the sign-up's id. If the first call never arrived, this one creates the
+account, within the challenge's five minutes. If it did, the repeat is refused, also when both arrive at the same moment:
+"This sign-up was already sent. Sign in with the passkey you just made. If that opens no account, create one again." A repeat
+never gets a session, since whoever captured the request could send it too. The refusal doesn't say whether an account was
+made, and only a caller who holds the challenge gets it. The server remembers a sent sign-up as its challenge's SHA-256
+alone, and a scheduled function deletes it after an hour. From then on, as with any unknown challenge, the answer is "This
+passkey prompt expired. Try again." `test/passkey-changes.test.ts` holds each of these, and `test/end-to-end.test.ts` sends
+sign-ups, posts and comments at the same moment to a real backend.
+
 The package index looks up unscoped public npm names every minute through the replication API's ordered
 `_all_docs` ranges. Each new name is stored with its kind and first-seen time. A later scan keeps each name it finds
 again, with its first-seen time, and removes each name npm no longer lists, such as an unpublished package; a scan that
@@ -400,6 +410,13 @@ discussion and votes stay visible.
 Workflows, Connectors, and Abstractions posts may include one verified public npm package name.
 Omit the package when editing to keep it, or send null to clear it. Each account can create five posts
 and 30 comments in a rolling hour.
+
+`feedback:createPost` and `feedback:createComment` take an optional `attemptId` of up to 64 characters, such as a UUID, that
+the client makes up for each new post or comment. A call sent again with the same id, also at the same moment, posts nothing
+and answers the id of the one the first call made, whatever text it carries, so changed text needs a new id. A repeat goes
+through the same checks as a first call, but counts toward no limit. An id belongs to the account that sent it: from another
+account it names a different attempt. The server remembers it for an hour, and an hourly job then deletes it. A call without
+an `attemptId` posts each time.
 
 `feedback:votePost` and `feedback:voteComment` accept 1, -1, or 0 to clear. The server updates the account’s
 vote and the total in one transaction. Authors can edit their own text. Authors and current jive-sh owners
@@ -805,7 +822,7 @@ A deploy is pushed over the connections organizations already have, so each conn
 earlier ones stored. `test/stored-connections.test.ts` reads, refuses and renews rows that 0.69.7 stored through every
 connector, with fakes' tokens. Convex refuses a push whose tables don't accept a stored row, and the running version stays.
 
-Challenges, sign-in requests and pipeline sessions are deleted by a scheduled function when they expire.
+Challenges, sent sign-ups, sign-in requests and pipeline sessions are deleted by a scheduled function when they expire.
 
 A credential (for npm: the token) is stored sealed, never in the clear: AES-256-GCM under `CONNECTION_KEY`, as
 `<nonce>.<ciphertext>` beside the key's version (`convex/model/sealing.ts`). `CONNECTION_KEY` is

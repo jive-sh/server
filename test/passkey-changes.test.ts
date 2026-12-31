@@ -8,8 +8,8 @@ import { UPDATE_FOR_SESSIONS } from "../convex/model/sessionAdmins";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
 import { challengeIn, createSoftwarePasskey } from "./support/softwareAuthenticator";
-import { Option } from "effect";
-import { maybe, type Row } from "./support/calls";
+import { Option, Struct } from "effect";
+import { fieldsOf, firstOf, maybe, type Row } from "./support/calls";
 
 /** A passkey prompt is good for one change, by the session, device and request it was issued for, once and in time. */
 
@@ -136,6 +136,90 @@ test("a prompt that ended is spent without an answer, and one nobody was asked f
   expect(
     await refusal(t.action(api.auth.addPasskey, { sessionToken, challenge, response: await passkeys.mine.register({ challenge, user: { id: "owner" } }) })),
   ).toBe(PROMPT_EXPIRED);
+});
+
+const SIGN_UP_SENT = "This sign-up was already sent. Sign in with the passkey you just made. If that opens no account, create one again.";
+const HOUR = 60 * 60 * 1000;
+
+/** A sign-up ready to send, as often as a test likes, and what the server holds of accounts and prompts. */
+async function setUpSignUp() {
+  const { t } = await setUp();
+  const passkey = await createSoftwarePasskey("jive.sh");
+  const { options } = await t.action(api.auth.registrationOptions, {});
+  const challenge = challengeIn(options);
+  const register = async (answering = passkey) => t.action(api.auth.register, { challenge, response: await answering.register(options) });
+  const opened = () =>
+    t.run(async ({ db }) => ({
+      accounts: (await db.query("accounts").withIndex("by_creation_time").take(256)).length,
+      passkeys: (await db.query("passkeys").withIndex("by_creation_time").take(256)).length,
+      sessions: (await db.query("sessions").withIndex("by_creation_time").take(256)).length,
+    }));
+  const prompts = () => t.run(({ db }) => db.query("webAuthnChallenges").withIndex("by_creation_time").take(256));
+  return { t, passkey, options, challenge, register, opened, prompts, before: await opened() };
+}
+
+test("a sign-up sent again, also at the same moment, makes one account, gets no session, and leaves its passkey to sign in with", async () => {
+  const { t, passkey, register, opened, before } = await setUpSignUp();
+  const outcomeOf = (call: Promise<unknown>) =>
+    call.then(
+      () => "opened",
+      (cause: unknown) => (cause instanceof ConvexError ? cause.data : cause),
+    );
+  const outcomes = await Promise.all([outcomeOf(register()), outcomeOf(register())]);
+  expect(new Set(outcomes)).toEqual(new Set(["opened", SIGN_UP_SENT]));
+  expect(await refusal(register())).toBe(SIGN_UP_SENT);
+  expect(await opened()).toEqual({ accounts: before.accounts + 1, passkeys: before.passkeys + 1, sessions: before.sessions + 1 });
+  const { options } = await t.action(api.auth.signInOptions, {});
+  expect(await t.action(api.auth.signIn, { challenge: challengeIn(options), response: await passkey.signIn(options) })).toHaveProperty("sessionToken");
+});
+
+test("a sign-up that couldn't be verified spends its prompt, and the right answer sent after it makes no account", async () => {
+  const { passkey, register, opened, before } = await setUpSignUp();
+  expect(await refusal(register(passkey.from("https://evil.example")))).toContain("could not be verified");
+  expect(await refusal(register())).toBe(SIGN_UP_SENT);
+  expect(await opened()).toEqual(before);
+});
+
+test("only a sign-up's own challenge says it was sent, and it answers no other ceremony", async () => {
+  const { t, passkey, options, challenge, register, opened } = await setUpSignUp();
+  await register();
+  const after = await opened();
+  const response = await passkey.register(options);
+  expect(await refusal(t.action(api.auth.register, { challenge: "unknown", response }))).toBe(PROMPT_EXPIRED);
+  expect(await refusal(t.action(api.auth.signIn, { challenge, response: await passkey.signIn({ challenge }) }))).toBe(PROMPT_EXPIRED);
+  expect(await refusal(register())).toBe(SIGN_UP_SENT);
+  expect(await opened()).toEqual(after);
+});
+
+test("a sent sign-up is kept as its challenge's hash alone, and deleted by its own scheduled function an hour later", async () => {
+  const { t, challenge, register, opened, prompts } = await setUpSignUp();
+  const sentAt = Date.now();
+  await register();
+  const kept = await prompts();
+  expect<unknown>(kept.map((row) => Struct.omit(row, ["_id", "_creationTime"]))).toEqual([
+    { challengeHash: await sha256Hex(challenge), purpose: "sentSignUp", expiresAt: expect.any(Number) },
+  ]);
+  const { _id: id, expiresAt } = firstOf(kept);
+  expect(expiresAt).toBeGreaterThanOrEqual(sentAt + HOUR);
+  expect(expiresAt).toBeLessThanOrEqual(Date.now() + HOUR);
+  const jobs = await t.run(({ db }) => db.system.query("_scheduled_functions").withIndex("by_creation_time").take(256));
+  const deletions = jobs.filter((job) => job.name.includes("deleteChallenge") && fieldsOf(firstOf(job.args))["id"] === id);
+  expect(deletions.map(({ scheduledTime }) => Math.round(scheduledTime))).toEqual([expiresAt]);
+  const after = await opened();
+  await t.mutation(internal.auth.deleteChallenge, { id });
+  expect(await prompts()).toEqual([]);
+  expect(await refusal(register())).toBe(PROMPT_EXPIRED);
+  expect(await opened()).toEqual(after);
+});
+
+test("a sign-up prompt answered too late makes no account, and is not remembered as sent", async () => {
+  const { t, register, opened, prompts, before } = await setUpSignUp();
+  const { _id: id } = firstOf(await prompts());
+  await t.run(({ db }) => db.patch(id, { expiresAt: 1 }));
+  expect(await refusal(register())).toBe(PROMPT_EXPIRED);
+  expect(await refusal(register())).toBe(PROMPT_EXPIRED);
+  expect(await prompts()).toEqual([]);
+  expect(await opened()).toEqual(before);
 });
 
 test("a passkey is added only to a live session, for a phone link only while its permission is open, and once", async () => {

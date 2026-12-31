@@ -1,7 +1,8 @@
+import type { WithoutSystemFields } from "convex/server";
 import { ConvexError, v, type Infer } from "convex/values";
 import { Option, Struct } from "effect";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, type DatabaseReader, type MutationCtx } from "./_generated/server";
 import { allowedOrigins } from "./model/androidApps";
 import { relyingParty, run } from "./model/ceremony";
@@ -33,9 +34,13 @@ import { authenticationOptions, claimedCredentialId, registrationOptions as crea
 
 /** How long a challenge can be answered: far longer than a ceremony takes, too short to be worth capturing. */
 const CHALLENGE_MS = 5 * 60 * 1000;
+/** How long a sign-up that was sent is remembered: far longer than a client waits for its answer before sending it again. */
+const SENT_SIGN_UP_MS = 60 * 60 * 1000;
 
 const sessionOpened = v.object({ sessionToken: v.string(), expiresAt: v.number(), username: v.string() });
 const promptExpired = () => new ConvexError("This passkey prompt expired. Try again.");
+const signUpAlreadySent = () =>
+  new ConvexError("This sign-up was already sent. Sign in with the passkey you just made. If that opens no account, create one again.");
 const notRegistered = () => new ConvexError("That passkey is not registered with Jive.");
 const sessionEnded = () => new ConvexError("Sign in again: this session has expired or was signed out.");
 const addingTakesAPasskey = () =>
@@ -86,7 +91,11 @@ const sealedOrgMasterOption = (input: {
     keyVersion,
   }));
 
-/** Creates the account and its passkey from the browser's registration response, and opens its first session. */
+/**
+ * Creates the account and its passkey from the browser's registration response, and opens its first session. The challenge
+ * is the sign-up's id. The same call sent again is refused, never answered with a session: whoever captured the request
+ * could send it too, and only the passkey proves the person.
+ */
 export const register = action({
   args: { challenge: v.string(), response: v.any(), ...approvedRequest.fields },
   returns: sessionOpened,
@@ -314,13 +323,17 @@ const issuedFor = {
   requestId: v.optional(v.id("signInRequests")),
 };
 
+/** Keeps a challenge until its `expiresAt`, when a scheduled function deletes it. */
+async function keepChallenge(ctx: MutationCtx, challenge: WithoutSystemFields<Doc<"webAuthnChallenges">>): Promise<void> {
+  const id = await ctx.db.insert("webAuthnChallenges", challenge);
+  await ctx.scheduler.runAt(challenge.expiresAt, internal.auth.deleteChallenge, { id });
+}
+
 export const storeChallenge = internalMutation({
   args: { challengeHash: v.string(), purpose: challengePurpose, ...issuedFor },
   returns: v.null(),
   handler: async (ctx, args) => {
-    const expiresAt = Date.now() + CHALLENGE_MS;
-    const id = await ctx.db.insert("webAuthnChallenges", { ...args, expiresAt });
-    await ctx.scheduler.runAt(expiresAt, internal.auth.deleteChallenge, { id });
+    await keepChallenge(ctx, { ...args, expiresAt: Date.now() + CHALLENGE_MS });
   },
 });
 
@@ -334,7 +347,8 @@ export const deleteChallenge = internalMutation({
 
 /**
  * Deletes the challenge whatever happens next, so a failed attempt burns it too, and returns it if it was
- * unexpired and issued for this purpose.
+ * unexpired and issued for this purpose. A sign-up's is remembered as sent in the same transaction, before its account
+ * exists, so of two sent at the same moment the second is refused as a repeat.
  */
 export const spendChallenge = internalMutation({
   args: { challengeHash: v.string(), purpose: challengePurpose },
@@ -348,8 +362,13 @@ export const spendChallenge = internalMutation({
     );
     if (Option.isNone(maybeChallenge)) return;
     const challenge = maybeChallenge.value;
+    if (challenge.purpose === "sentSignUp") {
+      if (purpose === "registration") throw signUpAlreadySent();
+      return;
+    }
     await ctx.db.delete(challenge._id);
     if (challenge.expiresAt <= Date.now() || challenge.purpose !== purpose) return;
+    if (purpose === "registration") await keepChallenge(ctx, { challengeHash, purpose: "sentSignUp", expiresAt: Date.now() + SENT_SIGN_UP_MS });
     return Struct.pick(challenge, Struct.keys(issuedFor));
   },
 });
