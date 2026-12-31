@@ -138,7 +138,7 @@ const selfConnection = {
   requested: [{ provider: "backend-host", resourceType: "server" }],
 };
 
-test("the bound job claims a managed deployment key with environment read access and no expiry", async () => {
+test("the bound job claims a managed deployment key with environment and usage read access and no expiry", async () => {
   const { claim } = await setUpSelfConnection();
   const keys = fakeConvex([PRODUCTION]);
   expect(await claim()).toEqual({
@@ -161,6 +161,7 @@ test("the bound job claims a managed deployment key with environment read access
         "deployment:functions:runInternalActions",
         "deployment:data:view",
         "deployment:env:view",
+        "deployment:usage:view",
       ],
       expiresAt: Option.none(),
     },
@@ -300,8 +301,10 @@ test("a new project counts only under the name asked for, and a key changes the 
   await expect(createProject(API, { team: 7, slug: "acme" })).rejects.toThrow(`Convex created project "acme" as "acme-2"`);
   for (const mayManageEnvironment of [false, true]) {
     await createDeployKey(API, { purpose: "deploy", deployment: PRODUCTION, name: "key", now: 1, mayManageEnvironment });
-    expect(lastOf(keys).expiresAt).toEqual(Option.some(3_600_001));
-    expect(lastOf(keys.map(({ allowedActions }) => allowedActions.includes("deployment:env:write")))).toBe(mayManageEnvironment);
+    const { expiresAt, allowedActions } = lastOf(keys);
+    expect(expiresAt).toEqual(Option.some(3_600_001));
+    expect(allowedActions.includes("deployment:env:write")).toBe(mayManageEnvironment);
+    expect(allowedActions).not.toContain("deployment:usage:view");
   }
 });
 

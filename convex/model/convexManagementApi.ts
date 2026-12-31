@@ -188,7 +188,7 @@ export async function createDeployKey(
   const purpose = `create deploy key "${input.name}" for ${input.deployment.name}`;
   const policy =
     input.purpose === "selfConnection"
-      ? { allowedActions: [...DEPLOY_KEY_ACTIONS, "deployment:env:view"] }
+      ? { allowedActions: [...DEPLOY_KEY_ACTIONS, "deployment:env:view", "deployment:usage:view"] }
       : {
           expiresAt: input.now + DEPLOY_KEY_LIFETIME_MS,
           allowedActions: input.mayManageEnvironment ? [...DEPLOY_KEY_ACTIONS, "deployment:env:view", "deployment:env:write"] : DEPLOY_KEY_ACTIONS,
