@@ -13,6 +13,7 @@ import { platformRole } from "./model/platformRole";
 import { accountBilling } from "./model/billing";
 import { billingTier, storedUsageLimitsSync } from "./model/billingTierValidators";
 import { organizationBootstrap } from "./model/organizationBootstrap";
+import { sessionSyncOutboxEvent } from "./model/sessionSyncValues";
 
 /** Roughly where an address is (`model/ipLocation.ts`'s `CoarseLocation`). */
 export const coarseLocation = v.object({
@@ -617,13 +618,7 @@ export default defineSchema({
   orgSessionSyncOutbox: defineTable({
     organizationId: v.id("organizations"),
     seq: v.number(),
-    event: v.union(
-      v.object({ kind: v.literal("upsert"), sessionId: v.id("sessions") }),
-      v.object({ kind: v.literal("revoke"), sessionId: v.id("sessions"), revokedAt: v.number() }),
-      v.object({ kind: v.literal("revokeAccount"), accountId: v.id("accounts"), revokedAt: v.number() }),
-      v.object({ kind: v.literal("heartbeat") }),
-      v.object({ kind: v.literal("snapshot") }),
-    ),
+    event: sessionSyncOutboxEvent,
     attempts: v.number(),
     nextAttemptAt: v.number(),
     createdAt: v.number(),

@@ -93,6 +93,51 @@ const liveSessionRangeOfAccount = (db: DatabaseReader, accountId: Id<"accounts">
       .gt("expiresAt", Date.now()),
   );
 
+/** A session's place in `liveSessionRangeOfAccount`: its expiry, then its creation time for sessions that expire together. */
+export interface LiveSessionPosition {
+  readonly expiresAt: number;
+  readonly creationTime: number;
+}
+
+/**
+ * Up to `limit` live sessions of the account in `liveSessionRangeOfAccount`'s order, from the first, or after the session
+ * at `maybeAfter`. A session never moves earlier in that order (a renewal only moves its expiry later), so a walk that
+ * goes on from the last session it read misses no session that is still live. Two index ranges at most.
+ */
+export async function liveSessionsOfAccountAfter(
+  db: DatabaseReader,
+  input: { readonly accountId: Id<"accounts">; readonly maybeAfter: Option.Option<LiveSessionPosition>; readonly limit: number },
+): Promise<ReadonlyArray<Doc<"sessions">>> {
+  const { accountId, maybeAfter, limit } = input;
+  if (Option.isNone(maybeAfter)) return await liveSessionRangeOfAccount(db, accountId).take(limit);
+  const { expiresAt, creationTime } = maybeAfter.value;
+  const now = Date.now();
+  const expiringTogether =
+    expiresAt > now
+      ? await db
+          .query("sessions")
+          .withIndex("by_account_revocation_and_expiry", (q) =>
+            q
+              .eq("accountId", accountId)
+              .eq(...encodeNotRevoked(["revokedAt", Option.none()]))
+              .eq("expiresAt", expiresAt)
+              .gt("_creationTime", creationTime),
+          )
+          .take(limit)
+      : [];
+  if (expiringTogether.length === limit) return expiringTogether;
+  const expiringLater = await db
+    .query("sessions")
+    .withIndex("by_account_revocation_and_expiry", (q) =>
+      q
+        .eq("accountId", accountId)
+        .eq(...encodeNotRevoked(["revokedAt", Option.none()]))
+        .gt("expiresAt", Math.max(expiresAt, now)),
+    )
+    .take(limit - expiringTogether.length);
+  return [...expiringTogether, ...expiringLater];
+}
+
 /** Every live session of the account, the first to expire first. */
 export const liveSessionsOfAccount = (db: DatabaseReader, accountId: Id<"accounts">): Promise<ReadonlyArray<Doc<"sessions">>> =>
   everyDocument(liveSessionRangeOfAccount(db, accountId), "live sessions on this account");

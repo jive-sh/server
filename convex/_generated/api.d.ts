@@ -3141,6 +3141,15 @@ export declare const internal: {
       },
       null
     >;
+    queueSnapshotRest: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        organizationId: Id<"organizations">;
+        outboxId: Id<"orgSessionSyncOutbox">;
+      },
+      "more" | "queued" | "gone"
+    >;
     readPendingOutbox: FunctionReference<
       "query",
       "internal",
@@ -3157,7 +3166,21 @@ export declare const internal: {
                 revokedAt: number;
               }
             | { kind: "heartbeat" }
-            | { kind: "snapshot" };
+            | {
+                contents?: {
+                  rest:
+                    | { accountId: Id<"accounts">; kind: "afterAccount" }
+                    | {
+                        accountId: Id<"accounts">;
+                        creationTime: number;
+                        expiresAt: number;
+                        kind: "afterSession";
+                      }
+                    | { kind: "queued" };
+                  sessionIds: Array<Id<"sessions">>;
+                };
+                kind: "snapshot";
+              };
           nextAttemptAt: number;
           outboxId: Id<"orgSessionSyncOutbox">;
           seq: number;
@@ -3187,15 +3210,22 @@ export declare const internal: {
     readSnapshotSessions: FunctionReference<
       "query",
       "internal",
-      { now: number; organizationId: Id<"organizations"> },
-      Array<{
-        accountId: Id<"accounts">;
-        deviceId?: Id<"linkedDevices">;
-        expiresAt: number;
-        orgMasterKeyVersion: number;
-        sealedOrgMaster: string;
-        sessionId: Id<"sessions">;
-      }>
+      {
+        organizationId: Id<"organizations">;
+        outboxId: Id<"orgSessionSyncOutbox">;
+      },
+      | {
+          sessions: Array<{
+            accountId: Id<"accounts">;
+            deviceId?: Id<"linkedDevices">;
+            expiresAt: number;
+            orgMasterKeyVersion: number;
+            sealedOrgMaster: string;
+            sessionId: Id<"sessions">;
+          }>;
+          status: "carries";
+        }
+      | { status: "gone" }
     >;
     recordConfiguration: FunctionReference<
       "mutation",

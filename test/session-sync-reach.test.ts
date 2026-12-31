@@ -1,16 +1,35 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { convexTest } from "convex-test";
-import { Array as Arr, Effect, Option } from "effect";
+import { Array as Arr, Effect, Option, Schema } from "effect";
 import { api, internal } from "../convex/_generated/api";
 import type { Doc, Id } from "../convex/_generated/dataModel";
 import { deriveOrgMaster, deriveOrgSessionToken } from "../convex/model/orgSessionToken";
 import { sealWithDeploymentKey } from "../convex/model/sealing";
 import { SESSION_ADMIN_REQUIRED } from "../convex/model/sessionAdmins";
 import { liveSession, NOT_SIGNED_IN } from "../convex/model/sessions";
-import { enqueueOutboxEvent, MOST_MESSAGES_WRITTEN, MOST_ORGANIZATIONS_TOLD } from "../convex/model/sessionSync";
+import {
+  enqueueOutboxEvent,
+  MOST_MEMBERS_A_WALK_STEP_READS,
+  MOST_MESSAGES_WRITTEN,
+  MOST_ORGANIZATIONS_TOLD,
+  MOST_SESSIONS_A_SNAPSHOT_CARRIES,
+} from "../convex/model/sessionSync";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
-import { answerRequests, encodeRole, fieldsOf, firstOf, maybe, nthOf, present, printedFields, refusal, rememberVariables, type Row } from "./support/calls";
+import {
+  answerRequests,
+  encodeRole,
+  fieldsOf,
+  firstOf,
+  lastOf,
+  maybe,
+  nthOf,
+  present,
+  printedFields,
+  refusal,
+  rememberVariables,
+  type Row,
+} from "./support/calls";
 
 /**
  * Every organization an account is in is told of each of its sessions that ends, or the call that ends it is refused and
@@ -425,6 +444,289 @@ describe("what ending a session keeps", () => {
       ]);
       for (const { rawBody } of toAlpha) for (const foreign of ["beta-org", other, ending.sessionId]) expect(rawBody).not.toContain(foreign);
       for (const { rawBody } of toBeta) for (const foreign of ["alpha-org", accountId, renewing.sessionId]) expect(rawBody).not.toContain(foreign);
+    },
+    TIMEOUT,
+  );
+});
+
+type TestConvex = Awaited<ReturnType<typeof setUp>>["t"];
+
+/** Records every push an organization's server accepts. While `isDown` says so, given how many it accepted, it answers 503 and records nothing. */
+function recordAcceptedPushes(isDown: (accepted: number) => boolean): ReadonlyArray<Push> {
+  const pushes: Array<Push> = [];
+  restores.push(
+    answerRequests(async (request) => {
+      const rawBody = await request.text();
+      if (isDown(pushes.length)) return new Response("down", { status: 503 });
+      pushes.push({ url: request.url, rawBody, parsed: printedFields(rawBody) });
+      return Response.json({ ok: true });
+    }),
+  );
+  return pushes;
+}
+
+/** A sealed organization master, as each session opened since 0.75.0 has, for sessions that share it. */
+async function sealedMaster() {
+  const sealed = await Effect.runPromise(sealWithDeploymentKey(await deriveOrgMaster(crypto.randomUUID())));
+  return { sealedOrgMaster: sealed.sealed, orgMasterKeyVersion: sealed.keyVersion };
+}
+
+/** As many new accounts, each with one live session with these fields. */
+const addUsers = <Field extends keyof Row<"sessions">>(t: TestConvex, count: number, fields: Pick<Row<"sessions">, Field>) =>
+  t.run(async ({ db }) => {
+    const users: Array<{ readonly accountId: Id<"accounts">; readonly sessionId: Id<"sessions"> }> = [];
+    for (const place of Arr.makeBy(count, (index) => index)) {
+      const accountId = await db.insert("accounts", { username: `user-${place}`, webAuthnUserId: `user-${place}`, createdAt: 1 });
+      const sessionId = await db.insert("sessions", { accountId, origin: "browser", createdAt: 1, tokenHash: `token-${place}`, expiresAt: LATER, ...fields });
+      users.push({ accountId, sessionId });
+    }
+    return users;
+  });
+
+/** A new organization with these members, whose server is at `<name>.convex.cloud`, with session sync set up and nothing sent to it yet. */
+async function organizationWith(
+  t: TestConvex,
+  input: { readonly name: string; readonly members: ReadonlyArray<Id<"accounts">> },
+): Promise<Id<"organizations">> {
+  const organizationId = await t.run(async ({ db }) => {
+    const id = await db.insert("organizations", {
+      name: input.name,
+      membershipsInitialized: true,
+      convexServer: { hosting: "managed", team: 1, url: `https://${input.name}.convex.cloud` },
+    });
+    for (const accountId of input.members) await db.insert("organizationMemberships", { organizationId: id, accountId, role: "member" });
+    return id;
+  });
+  await t.action(internal.sessionSync.configureOrganization, { organizationId, deferInitialSync: true });
+  return organizationId;
+}
+
+/** Queues a snapshot for the organization, as its first deploy does, and answers its place in the outbox. Nothing delivers it yet. */
+async function queueSnapshot(t: TestConvex, organizationId: Id<"organizations">): Promise<Id<"orgSessionSyncOutbox">> {
+  await t.run(({ db }) => enqueueOutboxEvent({ db, maybeScheduler: Option.none() }, organizationId, { kind: "snapshot" }));
+  const snapshot = await present(
+    t.run(({ db }) =>
+      db
+        .query("orgSessionSyncOutbox")
+        .withIndex("by_organization_and_seq", (q) => q.eq("organizationId", organizationId))
+        .first(),
+    ),
+  );
+  return snapshot._id;
+}
+
+/** Delivers the organization's outbox, everything in it due now, until it is empty or the organization's server refuses a push. */
+async function deliver(t: TestConvex, organizationId: Id<"organizations">): Promise<void> {
+  await t.run(async ({ db }) => {
+    const queued = await db
+      .query("orgSessionSyncOutbox")
+      .withIndex("by_organization_and_seq", (q) => q.eq("organizationId", organizationId))
+      .take(4 * MOST_SESSIONS_A_SNAPSHOT_CARRIES);
+    for (const row of queued) await db.patch(row._id, { nextAttemptAt: 0 });
+  });
+  await t.action(internal.sessionSync.drainOrganization, { organizationId });
+  await t.finishAllScheduledFunctions(() => {});
+}
+
+const SyncedSession = Schema.Struct({ sessionId: Schema.String, accountId: Schema.String });
+
+/** A push as the organization's server reads it, with the fields these tests look at. */
+const decodeDelivered = Schema.decodeUnknownSync(
+  Schema.Struct({
+    seq: Schema.Number,
+    event: Schema.Union([
+      Schema.Struct({ kind: Schema.Literal("upsert"), session: SyncedSession }),
+      Schema.Struct({ kind: Schema.Literal("revoke"), sessionId: Schema.String }),
+      Schema.Struct({ kind: Schema.Literal("revokeAccount"), accountId: Schema.String }),
+      Schema.Struct({ kind: Schema.Literal("heartbeat") }),
+      Schema.Struct({ kind: Schema.Literal("snapshot"), sessions: Schema.Array(SyncedSession) }),
+    ]),
+  }),
+);
+
+const eventsOf = (pushes: ReadonlyArray<Push>) => pushes.map(({ parsed }) => decodeDelivered(parsed).event);
+
+/**
+ * The sessions an organization holds once it applied these pushes in the order they came, as `_applyEvent` of
+ * jive-abstract-organization (0.91.0) does: a push whose `seq` isn't past the last one applied is ignored, a snapshot drops
+ * every session it doesn't carry, and a revoked session is never added again.
+ */
+function heldBy(pushes: ReadonlyArray<Push>): ReadonlyArray<string> {
+  const held = new Map<string, string>();
+  const revoked = new Set<string>();
+  const add = ({ sessionId, accountId }: typeof SyncedSession.Type) => {
+    if (!revoked.has(sessionId)) held.set(sessionId, accountId);
+  };
+  const revoke = (sessionId: string) => {
+    held.delete(sessionId);
+    revoked.add(sessionId);
+  };
+  let lastSeq = 0;
+  for (const { parsed } of pushes) {
+    const { seq, event } = decodeDelivered(parsed);
+    if (seq <= lastSeq) continue;
+    lastSeq = seq;
+    if (event.kind === "upsert") {
+      add(event.session);
+    } else if (event.kind === "revoke") {
+      revoke(event.sessionId);
+    } else if (event.kind === "revokeAccount") {
+      for (const [sessionId, accountId] of held) if (accountId === event.accountId) revoke(sessionId);
+    } else if (event.kind === "snapshot") {
+      held.clear();
+      for (const session of event.sessions) add(session);
+    }
+  }
+  return [...held.keys()].sort();
+}
+
+/** Every session these pushes sent as live, in a snapshot or an `upsert`. */
+const sentAsLive = (pushes: ReadonlyArray<Push>): ReadonlySet<string> =>
+  new Set(
+    eventsOf(pushes).flatMap((event) =>
+      event.kind === "snapshot" ? event.sessions.map(({ sessionId }) => sessionId) : event.kind === "upsert" ? [event.session.sessionId] : [],
+    ),
+  );
+
+const idsOf = (sessions: ReadonlyArray<{ readonly sessionId: Id<"sessions"> }>): Array<string> => sessions.map(({ sessionId }) => sessionId).sort();
+
+describe("a snapshot", () => {
+  test(
+    "brings a user's live session past sixty that ended, and none of those",
+    async () => {
+      const pushes = recordPushes();
+      const { t, accountId, addSessions } = await setUp();
+      const sealed = await sealedMaster();
+      // The ended sessions expire first, so a read that stops at fifty finds only them.
+      const ended = [...(await addSessions(accountId, 60, { ...sealed, revokedAt: 1 })), ...(await addSessions(accountId, 5, { ...sealed, expiresAt: 1 }))];
+      const live = await addSessions(accountId, 1, { ...sealed, expiresAt: LATER + 10_000 });
+      const organizationId = await organizationWith(t, { name: "acme-org", members: [accountId] });
+      await queueSnapshot(t, organizationId);
+      await deliver(t, organizationId);
+      expect(heldBy(pushes)).toEqual(idsOf(live));
+      expect([...sentAsLive(pushes)].filter((sessionId) => idsOf(ended).includes(sessionId))).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "brings every user of an organization with 250",
+    async () => {
+      const pushes = recordPushes();
+      const { t } = await setUp();
+      const users = await addUsers(t, 250, await sealedMaster());
+      const organizationId = await organizationWith(t, { name: "acme-org", members: users.map(({ accountId }) => accountId) });
+      await queueSnapshot(t, organizationId);
+      await deliver(t, organizationId);
+      expect(heldBy(pushes)).toEqual(idsOf(users));
+    },
+    TIMEOUT,
+  );
+
+  test(
+    `carries ${MOST_SESSIONS_A_SNAPSHOT_CARRIES} sessions, and a user's live sessions past them follow it as upserts, each once`,
+    async () => {
+      const pushes = recordPushes();
+      const { t, accountId, addSessions } = await setUp();
+      const live = await addSessions(accountId, MOST_SESSIONS_A_SNAPSHOT_CARRIES + 5, await sealedMaster());
+      const organizationId = await organizationWith(t, { name: "acme-org", members: [accountId] });
+      await queueSnapshot(t, organizationId);
+      await deliver(t, organizationId);
+      const told = eventsOf(pushes);
+      expect(told.map(({ kind }) => kind)).toEqual(["snapshot", ...Arr.makeBy(5, (): "upsert" => "upsert")]);
+      expect(told.flatMap((event) => (event.kind === "snapshot" ? [event.sessions.length] : []))).toEqual([MOST_SESSIONS_A_SNAPSHOT_CARRIES]);
+      expect(told.flatMap((event) => (event.kind === "upsert" ? [event.session.sessionId] : [])).sort()).toEqual(
+        idsOf(live.slice(MOST_SESSIONS_A_SNAPSHOT_CARRIES)),
+      );
+      expect(heldBy(pushes)).toEqual(idsOf(live));
+    },
+    TIMEOUT,
+  );
+
+  test(
+    `brings the live sessions of members past the ${MOST_MEMBERS_A_WALK_STEP_READS} one step reads`,
+    async () => {
+      const pushes = recordPushes();
+      const { t, addSessions } = await setUp();
+      const sealed = await sealedMaster();
+      const members = await t.run(async ({ db }) => {
+        const added: Array<Id<"accounts">> = [];
+        for (const place of Arr.makeBy(MOST_MEMBERS_A_WALK_STEP_READS + 50, (index) => index)) {
+          added.push(await db.insert("accounts", { username: `member-${place}`, webAuthnUserId: `member-${place}`, createdAt: 1 }));
+        }
+        return added;
+      });
+      // A step reads members in the order of their account ids. These have a live session: the first, and the last five.
+      const byId = [...members].sort();
+      const live: Array<Added> = [];
+      for (const member of [firstOf(byId), ...byId.slice(-5)]) live.push(...(await addSessions(member, 1, sealed)));
+      const organizationId = await organizationWith(t, { name: "acme-org", members });
+      await queueSnapshot(t, organizationId);
+      await deliver(t, organizationId);
+      expect(eventsOf(pushes).map(({ kind }) => kind)).toEqual(["snapshot", ...Arr.makeBy(5, (): "upsert" => "upsert")]);
+      expect(heldBy(pushes)).toEqual(idsOf(live));
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a session that ends between the snapshot and the rest is never sent as live, and ends there too",
+    async () => {
+      const outage = { fromAccepted: Number.POSITIVE_INFINITY };
+      const pushes = recordAcceptedPushes((accepted) => accepted >= outage.fromAccepted);
+      const { t, accountId, addSessions } = await setUp();
+      const sessions = await addSessions(accountId, MOST_SESSIONS_A_SNAPSHOT_CARRIES + 2, await sealedMaster());
+      const [carried, firstPast, secondPast] = [firstOf(sessions), nthOf(sessions, MOST_SESSIONS_A_SNAPSHOT_CARRIES), lastOf(sessions)];
+      const organizationId = await organizationWith(t, { name: "acme-org", members: [accountId] });
+      const outboxId = await queueSnapshot(t, organizationId);
+      // A delivery fixed what the snapshot carries, and stopped there.
+      expect(await t.mutation(internal.sessionSync.queueSnapshotRest, { organizationId, outboxId })).toBe("more");
+      await t.mutation(api.sessions.signOut, { sessionToken: carried.token });
+      await t.mutation(api.sessions.signOut, { sessionToken: firstPast.token });
+      // The next queues the rest and delivers the snapshot, and the organization's server is down for what follows it.
+      outage.fromAccepted = 1;
+      await deliver(t, organizationId);
+      expect(eventsOf(pushes).map(({ kind }) => kind)).toEqual(["snapshot"]);
+      await t.mutation(api.sessions.signOut, { sessionToken: secondPast.token });
+      outage.fromAccepted = Number.POSITIVE_INFINITY;
+      await deliver(t, organizationId);
+
+      const ended = idsOf([carried, firstPast, secondPast]);
+      expect([...sentAsLive(pushes)].filter((sessionId) => ended.includes(sessionId))).toEqual([]);
+      expect(heldBy(pushes)).toEqual(idsOf(sessions).filter((sessionId) => !ended.includes(sessionId)));
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a delivery that fails part-way sends the same snapshot again, and queues its rest once",
+    async () => {
+      const outage = { down: true };
+      const pushes = recordAcceptedPushes(() => outage.down);
+      const { t, accountId, addSessions, waiting } = await setUp();
+      const sessions = await addSessions(accountId, MOST_SESSIONS_A_SNAPSHOT_CARRIES + 3, await sealedMaster());
+      const [carried, past] = [sessions.slice(0, MOST_SESSIONS_A_SNAPSHOT_CARRIES), sessions.slice(MOST_SESSIONS_A_SNAPSHOT_CARRIES)];
+      const organizationId = await organizationWith(t, { name: "acme-org", members: [accountId] });
+      const outboxId = await queueSnapshot(t, organizationId);
+      // A delivery fixed what the snapshot carries, and stopped there.
+      expect(await t.mutation(internal.sessionSync.queueSnapshotRest, { organizationId, outboxId })).toBe("more");
+      // The next queues the rest, and the organization's server refuses the snapshot.
+      expect(await t.action(internal.sessionSync.drainOrganization, { organizationId })).toEqual({ delivered: 0, failed: true });
+      const queued: Array<Message> = [
+        { kind: "snapshot", contents: { sessionIds: carried.map(({ sessionId }) => sessionId), rest: { kind: "queued" } } },
+        ...past.map(({ sessionId }): Message => ({ kind: "upsert", sessionId })),
+      ];
+      expect(toldTo(await waiting(), organizationId)).toEqual(queued);
+      expect(await t.mutation(internal.sessionSync.queueSnapshotRest, { organizationId, outboxId })).toBe("queued");
+      expect(toldTo(await waiting(), organizationId)).toEqual(queued);
+
+      outage.down = false;
+      await deliver(t, organizationId);
+      const snapshots = eventsOf(pushes).flatMap((event) => (event.kind === "snapshot" ? [event.sessions.map(({ sessionId }) => sessionId).sort()] : []));
+      expect(snapshots.length).toBeGreaterThan(0);
+      for (const snapshot of snapshots) expect(snapshot).toEqual(idsOf(carried));
+      expect(heldBy(pushes)).toEqual(idsOf(sessions));
+      expect(toldTo(await waiting(), organizationId)).toEqual([]);
     },
     TIMEOUT,
   );

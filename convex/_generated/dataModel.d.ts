@@ -793,7 +793,21 @@ export type DataModel = {
             revokedAt: number;
           }
         | { kind: "heartbeat" }
-        | { kind: "snapshot" };
+        | {
+            contents?: {
+              rest:
+                | { accountId: Id<"accounts">; kind: "afterAccount" }
+                | {
+                    accountId: Id<"accounts">;
+                    creationTime: number;
+                    expiresAt: number;
+                    kind: "afterSession";
+                  }
+                | { kind: "queued" };
+              sessionIds: Array<Id<"sessions">>;
+            };
+            kind: "snapshot";
+          };
       nextAttemptAt: number;
       organizationId: Id<"organizations">;
       seq: number;
@@ -807,6 +821,13 @@ export type DataModel = {
       | "createdAt"
       | "event"
       | "event.accountId"
+      | "event.contents"
+      | "event.contents.rest"
+      | "event.contents.rest.accountId"
+      | "event.contents.rest.creationTime"
+      | "event.contents.rest.expiresAt"
+      | "event.contents.rest.kind"
+      | "event.contents.sessionIds"
       | "event.kind"
       | "event.revokedAt"
       | "event.sessionId"

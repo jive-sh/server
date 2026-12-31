@@ -1,8 +1,8 @@
 import { v, type Infer } from "convex/values";
-import { Array as Arr, Effect, Option, Result } from "effect";
+import { Array as Arr, Effect, Option, Result, pipe } from "effect";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { internalAction, internalMutation, internalQuery } from "./_generated/server";
+import { internalAction, internalMutation, internalQuery, type ActionCtx } from "./_generated/server";
 import { optionalField } from "./model/optionalField";
 import {
   orgSessionTokenHashFromMaster,
@@ -14,8 +14,9 @@ import {
 } from "./model/orgSessionToken";
 import { membershipIn } from "./model/organizationMembership";
 import { openWithDeploymentKey, sealWithDeploymentKey } from "./model/sealing";
-import { isLive, isRevoked } from "./model/sessions";
-import { enqueueOutboxEvent, syncCtxOf } from "./model/sessionSync";
+import { isLive } from "./model/sessions";
+import { enqueueOutboxEvent, queueSnapshotStep, syncCtxOf } from "./model/sessionSync";
+import { sessionSyncOutboxEvent } from "./model/sessionSyncValues";
 import { mintSecret } from "./model/tokens";
 
 /**
@@ -32,23 +33,13 @@ const PUSH_TIMEOUT_MS = 1_500;
 const OUTBOX_BATCH_SIZE = 25;
 const HEARTBEAT_INTERVAL_MS = 2 * 60 * 1000;
 const MAX_BACKOFF_MS = 60_000;
-const MAX_SNAPSHOT_MEMBERS = 200;
-const MAX_SNAPSHOT_SESSIONS_PER_MEMBER = 50;
-
-export const sessionSyncOutboxEventValidator = v.union(
-  v.object({ kind: v.literal("upsert"), sessionId: v.id("sessions") }),
-  v.object({ kind: v.literal("revoke"), sessionId: v.id("sessions"), revokedAt: v.number() }),
-  v.object({ kind: v.literal("revokeAccount"), accountId: v.id("accounts"), revokedAt: v.number() }),
-  v.object({ kind: v.literal("heartbeat") }),
-  v.object({ kind: v.literal("snapshot") }),
-);
 
 const pendingEntryValidator = v.object({
   outboxId: v.id("orgSessionSyncOutbox"),
   seq: v.number(),
   attempts: v.number(),
   nextAttemptAt: v.number(),
-  event: sessionSyncOutboxEventValidator,
+  event: sessionSyncOutboxEvent,
 });
 
 interface SyncedSessionWire {
@@ -264,40 +255,77 @@ const snapshotSessionRow = v.object({
   orgMasterKeyVersion: v.number(),
 });
 
+type SnapshotSessionRow = Infer<typeof snapshotSessionRow>;
+
+const snapshotTarget = { organizationId: v.id("organizations"), outboxId: v.id("orgSessionSyncOutbox") };
+
+/** One step of preparing a snapshot to be sent (`queueSnapshotStep`). */
+export const queueSnapshotRest = internalMutation({
+  args: snapshotTarget,
+  returns: v.union(v.literal("more"), v.literal("queued"), v.literal("gone")),
+  handler: async (ctx, target) => await queueSnapshotStep(syncCtxOf(ctx), target),
+});
+
+/**
+ * The sessions a prepared snapshot carries, read again as it is sent: each one still live, sendable, and of a member of
+ * the organization. Up to `MOST_SESSIONS_A_SNAPSHOT_CARRIES` sessions and as many members, an index range each. `gone`
+ * when the snapshot was sent meanwhile.
+ */
 export const readSnapshotSessions = internalQuery({
-  args: { organizationId: v.id("organizations"), now: v.number() },
-  returns: v.array(snapshotSessionRow),
-  handler: async (ctx, { organizationId, now }) => {
-    const memberships = await ctx.db
-      .query("organizationMemberships")
-      .withIndex("by_organization_and_account", (q) => q.eq("organizationId", organizationId))
-      .take(MAX_SNAPSHOT_MEMBERS);
-    const live: Array<Infer<typeof snapshotSessionRow>> = [];
-    for (const membership of memberships) {
-      const sessions = await ctx.db
-        .query("sessions")
-        .withIndex("by_account_and_expiry", (q) => q.eq("accountId", membership.accountId).gt("expiresAt", now))
-        .take(MAX_SNAPSHOT_SESSIONS_PER_MEMBER);
-      for (const session of sessions) {
-        if (isRevoked(session)) continue;
-        const maybeSealed = Option.all({
-          sealedOrgMaster: Option.fromUndefinedOr(session.sealedOrgMaster),
-          orgMasterKeyVersion: Option.fromUndefinedOr(session.orgMasterKeyVersion),
-        });
-        if (Option.isNone(maybeSealed)) continue;
-        live.push({
-          sessionId: session._id,
-          accountId: session.accountId,
-          ...optionalField("deviceId", Option.fromUndefinedOr(session.deviceId)),
-          expiresAt: session.expiresAt,
-          sealedOrgMaster: maybeSealed.value.sealedOrgMaster,
-          orgMasterKeyVersion: maybeSealed.value.orgMasterKeyVersion,
-        });
-      }
+  args: snapshotTarget,
+  returns: v.union(v.object({ status: v.literal("carries"), sessions: v.array(snapshotSessionRow) }), v.object({ status: v.literal("gone") })),
+  handler: async (ctx, { organizationId, outboxId }) => {
+    const maybeContents = pipe(
+      Option.fromNullOr(await ctx.db.get(outboxId)),
+      Option.filter((row) => row.organizationId === organizationId),
+      Option.flatMap(({ event }) => (event.kind === "snapshot" ? Option.fromUndefinedOr(event.contents) : Option.none())),
+    );
+    if (Option.isNone(maybeContents)) return { status: "gone" as const };
+    const memberships = new Map<Id<"accounts">, boolean>();
+    const isMember = async (accountId: Id<"accounts">): Promise<boolean> => {
+      const maybeKnown = Option.fromUndefinedOr(memberships.get(accountId));
+      if (Option.isSome(maybeKnown)) return maybeKnown.value;
+      const member = Option.isSome(await membershipIn(ctx.db, organizationId, accountId));
+      memberships.set(accountId, member);
+      return member;
+    };
+    const sessions: Array<SnapshotSessionRow> = [];
+    for (const sessionId of maybeContents.value.sessionIds) {
+      const maybeSession = Option.filter(Option.fromNullOr(await ctx.db.get(sessionId)), isLive);
+      if (Option.isNone(maybeSession)) continue;
+      const session = maybeSession.value;
+      const maybeSealed = Option.all({
+        sealedOrgMaster: Option.fromUndefinedOr(session.sealedOrgMaster),
+        orgMasterKeyVersion: Option.fromUndefinedOr(session.orgMasterKeyVersion),
+      });
+      if (Option.isNone(maybeSealed) || !(await isMember(session.accountId))) continue;
+      sessions.push({
+        sessionId: session._id,
+        accountId: session.accountId,
+        ...optionalField("deviceId", Option.fromUndefinedOr(session.deviceId)),
+        expiresAt: session.expiresAt,
+        sealedOrgMaster: maybeSealed.value.sealedOrgMaster,
+        orgMasterKeyVersion: maybeSealed.value.orgMasterKeyVersion,
+      });
     }
-    return live;
+    return { status: "carries" as const, sessions };
   },
 });
+
+/**
+ * Prepares the snapshot at `outboxId` to be sent, a transaction a step, so a delivery that stops part-way leaves the rest
+ * to the next one, then reads the sessions it carries. None when it was sent meanwhile.
+ */
+async function sessionsOfSnapshot(
+  ctx: ActionCtx,
+  target: { readonly organizationId: Id<"organizations">; readonly outboxId: Id<"orgSessionSyncOutbox"> },
+): Promise<Option.Option<ReadonlyArray<SnapshotSessionRow>>> {
+  let queuing = await ctx.runMutation(internal.sessionSync.queueSnapshotRest, target);
+  while (queuing === "more") queuing = await ctx.runMutation(internal.sessionSync.queueSnapshotRest, target);
+  if (queuing === "gone") return Option.none();
+  const read = await ctx.runQuery(internal.sessionSync.readSnapshotSessions, target);
+  return read.status === "carries" ? Option.some(read.sessions) : Option.none();
+}
 
 export const markOutboxDelivered = internalMutation({
   args: {
@@ -416,6 +444,7 @@ export const drainOrganization = internalAction({
     }
     const syncSecret = openedSecret.success;
     let delivered = 0;
+    let drainsAgain = batch.entries.length === OUTBOX_BATCH_SIZE;
 
     for (const entry of batch.entries) {
       let maybeWireEvent: Option.Option<PushEventWire> = Option.none();
@@ -462,9 +491,12 @@ export const drainOrganization = internalAction({
       } else if (entry.event.kind === "heartbeat") {
         maybeWireEvent = Option.some({ kind: "heartbeat" });
       } else if (entry.event.kind === "snapshot") {
-        const rows = await ctx.runQuery(internal.sessionSync.readSnapshotSessions, { organizationId, now: Date.now() });
+        const maybeRows = await sessionsOfSnapshot(ctx, { organizationId, outboxId: entry.outboxId });
+        if (Option.isNone(maybeRows)) continue;
+        // The rest of its sessions were queued behind it, after the batch this drain read.
+        drainsAgain = true;
         const sessions: Array<SyncedSessionWire> = [];
-        for (const row of rows) {
+        for (const row of maybeRows.value) {
           const maybeWire = await deriveWireSession({
             organizationName: batch.organizationName,
             sessionId: row.sessionId,
@@ -505,7 +537,7 @@ export const drainOrganization = internalAction({
       delivered += 1;
     }
 
-    if (batch.entries.length === OUTBOX_BATCH_SIZE) {
+    if (drainsAgain) {
       await ctx.scheduler.runAfter(0, internal.sessionSync.drainOrganization, { organizationId });
     }
     return { delivered, failed: false };

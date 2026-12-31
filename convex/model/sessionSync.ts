@@ -1,10 +1,11 @@
 import type { Scheduler } from "convex/server";
 import { ConvexError } from "convex/values";
-import { Option } from "effect";
+import { Array as Arr, Option } from "effect";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
-import { hasLiveSession, liveSessionsOfAccount } from "./sessions";
+import { hasLiveSession, liveSessionsOfAccount, liveSessionsOfAccountAfter, type LiveSessionPosition } from "./sessions";
+import type { SnapshotWalkPosition } from "./sessionSyncValues";
 
 /**
  * Transactional outbox helpers for pushing session lifecycle events from `@jive-sh/server` to organizations.
@@ -32,6 +33,18 @@ export const MOST_ORGANIZATIONS_TOLD = 512;
  * may write, which leaves the other half to the sessions it ends and the rest of the call.
  */
 export const MOST_MESSAGES_WRITTEN = 8000;
+
+/**
+ * The most sessions one snapshot carries, and the most one step of queuing the rest behind it reads. The organization
+ * applies a snapshot in one transaction that reads two index ranges and writes one document a session (`_applyEvent` in
+ * jive-abstract-organization) before it answers, and a push waits 1.5 seconds for its answer (`PUSH_TIMEOUT_MS`), so a
+ * snapshot is kept small: 250 sessions take 500 of the 4,096 index ranges Convex allows and about 60 KB of the 2 MiB a
+ * push may hold.
+ */
+export const MOST_SESSIONS_A_SNAPSHOT_CARRIES = 250;
+
+/** The most members one step of a snapshot's walk reads, an index range each, a quarter of the 4,096 one transaction may read. */
+export const MOST_MEMBERS_A_WALK_STEP_READS = 1000;
 
 export type SessionSyncOutboxEvent =
   | { readonly kind: "upsert"; readonly sessionId: Id<"sessions"> }
@@ -208,4 +221,109 @@ export async function enqueueMemberRemoved(
     accountId: input.accountId,
     revokedAt: input.revokedAt,
   });
+}
+
+/** Whether an organization can be sent the session: only one whose organization master is sealed. */
+const isSendable = (session: Pick<Doc<"sessions">, "sealedOrgMaster" | "orgMasterKeyVersion">): boolean =>
+  Option.isSome(Option.fromUndefinedOr(session.sealedOrgMaster)) && Option.isSome(Option.fromUndefinedOr(session.orgMasterKeyVersion));
+
+interface WalkStep {
+  /** The live sessions read, sendable or not, in the walk's order. */
+  readonly sessions: ReadonlyArray<Doc<"sessions">>;
+  /** Where the next step goes on from; none when this one read the last. */
+  readonly maybeNext: Option.Option<SnapshotWalkPosition>;
+}
+
+const afterSessionOf = (session: Doc<"sessions">): SnapshotWalkPosition => ({
+  kind: "afterSession",
+  accountId: session.accountId,
+  expiresAt: session.expiresAt,
+  creationTime: session._creationTime,
+});
+
+/** Where in this member's live sessions a step goes on from: after a session of it, or none for its first. */
+const resumesWithin = (maybeFrom: Option.Option<SnapshotWalkPosition>, accountId: Id<"accounts">): Option.Option<LiveSessionPosition> =>
+  Option.flatMap(maybeFrom, (from) =>
+    from.kind === "afterSession" && from.accountId === accountId ? Option.some({ expiresAt: from.expiresAt, creationTime: from.creationTime }) : Option.none(),
+  );
+
+/**
+ * One step of a walk over the live sessions of an organization's members, by member and then by
+ * `liveSessionsOfAccountAfter`'s order, from the first or from `maybeFrom`: at most `MOST_SESSIONS_A_SNAPSHOT_CARRIES`
+ * sessions of at most `MOST_MEMBERS_A_WALK_STEP_READS` members, so it fits one transaction. Steps that go on from each
+ * other read every session live throughout and every member throughout. A member who joins meanwhile is sent their live
+ * sessions by `enqueueMemberAdded`, and a session that opens meanwhile by `enqueueAccountSessionUpsert`.
+ */
+async function walkLiveSessions(db: DatabaseReader, organizationId: Id<"organizations">, maybeFrom: Option.Option<SnapshotWalkPosition>): Promise<WalkStep> {
+  const members = await db
+    .query("organizationMemberships")
+    .withIndex("by_organization_and_account", (q) => {
+      const ofOrganization = q.eq("organizationId", organizationId);
+      return Option.match(maybeFrom, {
+        onNone: () => ofOrganization,
+        onSome: (from) => (from.kind === "afterAccount" ? ofOrganization.gt("accountId", from.accountId) : ofOrganization.gte("accountId", from.accountId)),
+      });
+    })
+    .take(MOST_MEMBERS_A_WALK_STEP_READS + 1);
+  const visited = members.slice(0, MOST_MEMBERS_A_WALK_STEP_READS);
+  const sessions: Array<Doc<"sessions">> = [];
+  for (const { accountId } of visited) {
+    const room = MOST_SESSIONS_A_SNAPSHOT_CARRIES - sessions.length;
+    const read = await liveSessionsOfAccountAfter(db, { accountId, maybeAfter: resumesWithin(maybeFrom, accountId), limit: room + 1 });
+    const fitting = read.slice(0, room);
+    sessions.push(...fitting);
+    if (read.length > room && Arr.isReadonlyArrayNonEmpty(fitting)) return { sessions, maybeNext: Option.some(afterSessionOf(Arr.lastNonEmpty(fitting))) };
+    if (sessions.length === MOST_SESSIONS_A_SNAPSHOT_CARRIES) return { sessions, maybeNext: Option.some({ kind: "afterAccount", accountId }) };
+  }
+  const maybeLastVisited = Arr.last(visited);
+  return {
+    sessions,
+    maybeNext:
+      members.length > visited.length
+        ? Option.map(maybeLastVisited, ({ accountId }): SnapshotWalkPosition => ({ kind: "afterAccount", accountId }))
+        : Option.none(),
+  };
+}
+
+/** How far preparing a snapshot has got: more to queue, all queued, or the snapshot is no longer waiting to be sent. */
+export type SnapshotQueuing = "more" | "queued" | "gone";
+
+/**
+ * One step, one transaction, of preparing the snapshot at `outboxId` to be sent. The first fixes the sessions it carries:
+ * the first `MOST_SESSIONS_A_SNAPSHOT_CARRIES` live sessions of the organization's members. Each later step queues the next
+ * as many as `upsert`s behind everything already in the outbox, so the organization, which drops every session a snapshot
+ * leaves out, has them again once they are delivered right after it. A message about a session that changes meanwhile is
+ * queued after the snapshot too, and an `upsert` reads its session again when it is sent, so one that ended goes as a
+ * `revoke`. Once every session is queued the step answers `queued` and queues nothing more, so a snapshot retried after a
+ * failure sends the same sessions and its rest is in the outbox once. `gone` when the snapshot was sent meanwhile, or the
+ * organization's session sync was removed.
+ */
+export async function queueSnapshotStep(
+  ctx: SessionSyncMutationCtx,
+  input: { readonly organizationId: Id<"organizations">; readonly outboxId: Id<"orgSessionSyncOutbox"> },
+): Promise<SnapshotQueuing> {
+  const maybeRow = Option.filter(Option.fromNullOr(await ctx.db.get(input.outboxId)), ({ organizationId }) => organizationId === input.organizationId);
+  const maybeState = await syncStateOf(ctx.db, input.organizationId);
+  if (Option.isNone(maybeRow) || Option.isNone(maybeState)) return "gone";
+  const { event } = maybeRow.value;
+  if (event.kind !== "snapshot") return "gone";
+  const maybeContents = Option.fromUndefinedOr(event.contents);
+  const maybeFrom = Option.flatMap(maybeContents, ({ rest }) => (rest.kind === "queued" ? Option.none() : Option.some(rest)));
+  if (Option.isSome(maybeContents) && Option.isNone(maybeFrom)) return "queued";
+  const step = await walkLiveSessions(ctx.db, input.organizationId, maybeFrom);
+  const sendable = step.sessions.filter(isSendable);
+  const rest = Option.getOrElse(step.maybeNext, () => ({ kind: "queued" as const }));
+  const sessionIds = Option.match(maybeContents, {
+    onNone: () => sendable.map(({ _id }) => _id),
+    onSome: (contents) => contents.sessionIds,
+  });
+  if (Option.isSome(maybeContents) && sendable.length > 0) {
+    await appendToOutbox(
+      ctx,
+      maybeState.value,
+      sendable.map(({ _id }): SessionSyncOutboxEvent => ({ kind: "upsert", sessionId: _id })),
+    );
+  }
+  await ctx.db.patch(maybeRow.value._id, { event: { kind: "snapshot", contents: { sessionIds, rest } } });
+  return Option.isSome(step.maybeNext) ? "more" : "queued";
 }

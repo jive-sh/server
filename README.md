@@ -657,6 +657,24 @@ organization's server accepts each push. An organization without session sync se
 - **A user added to an organization** brings every live session they have. A user with more than 8,000 is refused, and
   isn't added.
 - **A user removed from an organization** is withdrawn from it with one `revokeAccount`, and from no other.
+- **An organization whose session sync starts** is sent a snapshot: every live session of every member, and no revoked or
+  expired one. That happens on its first deploy, on a later deploy while it has never confirmed a push
+  (`organizationHandoff:markDeployed`), and when `sessionSync:configureOrganization` runs without `deferInitialSync`.
+  The organization drops every session a snapshot leaves out, so none is left out, however many members and sessions
+  there are. A snapshot carries the first 250 (`MOST_SESSIONS_A_SNAPSHOT_CARRIES`), by member and then by expiry. Every
+  other live session follows it as an `upsert`, queued behind it in the same outbox before it is sent. Applying it costs the
+  organization's server two of the 4,096 index ranges and one write a session in a single transaction, and about 250
+  bytes a session of the 2 MiB a push may hold. A push waits 1.5 seconds for its answer, so a snapshot is kept small. Queuing the rest takes one transaction for each 250 sessions or 1,000
+  members (`MOST_MEMBERS_A_WALK_STEP_READS`), whichever comes first, so no organization outgrows Convex's limits. The
+  number of steps and of pushes grows instead: one push for each session past the first 250. Until those arrive, the
+  sessions they carry are refused there. The sessions a snapshot carries are fixed the first time its delivery reaches it,
+  so a retry sends the same ones and queues nothing again. A delivery that stops part-way leaves the rest of the queuing to
+  the next. Each try reads those sessions again and sends only the ones that are still live and whose user is still a
+  member. A session that ends after that is told as a `revoke` queued behind the snapshot, and an `upsert` of one that
+  ended goes as a `revoke`, so it ends there too. The reads are made once a snapshot: each member and live session. Each
+  try at sending it reads the sessions it carries again, and the membership of each user. Until 0.80.1 a snapshot read the
+  first 50 unexpired sessions of each of the first 200 members, revoked ones included. It left out every other session,
+  on every try.
 
 ## Handing a connector's credential to a pipeline
 
@@ -822,7 +840,11 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   sessions and no revoked or expired one; the largest sign-out one transaction holds is told whole, and one more session,
   or an account in more than 512 organizations, is refused and ends nothing. It also holds who may sign out what, that
   an ended session is refused here at once, that an expired or revoked session is never sent as live, that a removed
-  user is withdrawn from that organization only, and that no organization is told of another's users.
+  user is withdrawn from that organization only, and that no organization is told of another's users. A snapshot brings
+  a user's live session past sixty that ended, every user of an organization with 250, and the live sessions past the
+  first 250 sessions and past the first 1,000 members, each once. A session that ends between the snapshot and the rest
+  is never sent as live. A delivery that fails part-way sends the same snapshot again and queues its rest once. The tests
+  apply what was sent as the organization's server does, and check that it ends with every live session.
 - `test/membership-isolation.test.ts`: exported queries/actions in Convex's in-memory test runtime deny unauthenticated and nonmember reads, isolate A
   from B including nested repositories and npm access, preserve owner membership,
   enforce revocation across repeated migrations, and withhold usage after revocation during its external read.
