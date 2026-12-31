@@ -676,6 +676,48 @@ organization's server accepts each push. An organization without session sync se
   first 50 unexpired sessions of each of the first 200 members, revoked ones included. It left out every other session,
   on every try.
 
+### How a push reaches the organization
+
+A delivery (`sessionSync:drainOrganization`) pushes up to 25 waiting messages of one organization in order. It ends with
+one transaction (`sessionSync:finishDelivery`) that starts the next delivery when a message still waits, so delivery goes
+on until the outbox is empty or a push fails. A message queued while a delivery runs is delivered by the next one,
+without waiting. A failed push is retried after a backoff that doubles from 2 seconds up to a minute, and the retry goes
+on from there. The organization's sync state records whether a delivery is under way (`delivery`). A message queued
+while one is under way starts nothing, and one queued while none is starts a delivery.
+
+Two jobs pick up a delivery that was lost, and keep idle organizations hearing from Jive:
+
+- **Every minute**, `sessionSync:resumeStalledDeliveries` restarts each delivery that has gone a minute without
+  starting, delivering a message or being retried (`DELIVERY_IS_LOST_AFTER_MS`): one whose action failed, or whose
+  retry never ran. A lost delivery is running again within two minutes. The job reads only those organizations, through
+  an index. An organization that can't be reached but keeps retrying is never read: it keeps its own backoff, is pushed
+  to no more often, and holds no other organization back, however many there are.
+- **Every two minutes**, `sessionSync:enqueueHeartbeats` queues a heartbeat for each idle organization whose last
+  confirmed push is more than two minutes old, since an organization's server refuses every session after five minutes
+  without a push. It skips an organization with messages waiting, and one that has never confirmed a push.
+
+Both jobs also read the organizations whose sync state is from before 0.81.0 and records no delivery. They treat each
+one as the rest: the heartbeat job as idle, the other by delivering whatever waits. Each records the delivery, so no
+deploy step is needed and no organization is read this way twice.
+
+Each job reads up to 250 organizations of each kind a transaction (`MOST_ORGANIZATIONS_A_JOB_READS`). A run that reads
+250 of either kind starts another for the rest, so it reaches every one. When nothing waits and no organization is due a
+heartbeat, a run reads two index ranges and no document, as it also does when every organization that can't be reached
+keeps retrying. Two deliveries to one organization can still overlap: a delivery that spends more than a minute between
+messages, such as one queuing the rest of a snapshot for tens of thousands of members, can be joined by a second. The
+organization ignores a `seq` it has already applied.
+
+An organization with messages waiting and no server to send them to (no `convexServer` and no `syncUrlOverride`) has its
+delivery started again every one or two minutes while that lasts. Each start stops after reading the organization and
+its sync state, and never reaches the transaction that ends a delivery. For 100 such organizations, each round costs one
+transaction of the job: 102 index ranges, 200 documents and 100 writes. It also costs 100 delivery starts, each reading two
+documents. Holding them back longer would also hold back the snapshot their first deploy queues, so they aren't held back.
+
+Until 0.81.0, a message queued while a delivery ran waited for one of the jobs, which read the 50 messages due longest
+and the 100 organizations out of touch longest. Organizations that couldn't be reached filled both. Another
+organization's sign-out could then wait until its next delivery, and idle organizations past the first 100 went without
+heartbeats.
+
 ## Handing a connector's credential to a pipeline
 
 Alex (2026-11-29): "I think we need to work towards a jive api which venda the right connector tokens to the asking
@@ -844,7 +886,12 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   a user's live session past sixty that ended, every user of an organization with 250, and the live sessions past the
   first 250 sessions and past the first 1,000 members, each once. A session that ends between the snapshot and the rest
   is never sent as live. A delivery that fails part-way sends the same snapshot again and queues its rest once. The tests
-  apply what was sent as the organization's server does, and check that it ends with every live session.
+  apply what was sent as the organization's server does, and check that it ends with every live session. A message
+  queued while a delivery runs is delivered right after it. A lost delivery is restarted within two minutes, while an
+  organization that can't be reached has sixty messages waiting, and past the first 250 organizations, all of them out of
+  reach. An organization that can't be reached keeps its backoff, and the jobs push to it no more often. Heartbeats reach
+  every idle organization past the first 250, and none with a delivery due. With no deploy step, an idle organization
+  from before 0.81.0 gets its heartbeat on the first run, and one with a lost message waiting gets it delivered.
 - `test/membership-isolation.test.ts`: exported queries/actions in Convex's in-memory test runtime deny unauthenticated and nonmember reads, isolate A
   from B including nested repositories and npm access, preserve owner membership,
   enforce revocation across repeated migrations, and withhold usage after revocation during its external read.

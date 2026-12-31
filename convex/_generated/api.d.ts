@@ -3112,7 +3112,6 @@ export declare const internal: {
       },
       { syncSecret: string }
     >;
-    drainDueRetries: FunctionReference<"mutation", "internal", {}, number>;
     drainOrganization: FunctionReference<
       "action",
       "internal",
@@ -3120,6 +3119,12 @@ export declare const internal: {
       { delivered: number; failed: boolean }
     >;
     enqueueHeartbeats: FunctionReference<"mutation", "internal", {}, number>;
+    finishDelivery: FunctionReference<
+      "mutation",
+      "internal",
+      { organizationId: Id<"organizations"> },
+      null
+    >;
     markOutboxDelivered: FunctionReference<
       "mutation",
       "internal",
@@ -3238,6 +3243,12 @@ export declare const internal: {
         syncUrlOverride?: string;
       },
       null
+    >;
+    resumeStalledDeliveries: FunctionReference<
+      "mutation",
+      "internal",
+      {},
+      number
     >;
   };
   signInRequests: {

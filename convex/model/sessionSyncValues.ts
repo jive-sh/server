@@ -19,6 +19,15 @@ const snapshotContents = v.object({
   rest: v.union(afterAccount, afterSession, v.object({ kind: v.literal("queued") })),
 });
 
+/**
+ * Whether a delivery of an organization's outbox is under way (`orgSessionSyncState.delivery`): `idle` when nothing waits in
+ * it, so the next message starts one; `due` when something waits, `at` the time a delivery last started or delivered a
+ * message, or the time its retry is scheduled for after a push failed. A delivery whose `at` is a minute past is taken as
+ * lost, and `sessionSync:resumeStalledDeliveries` starts another.
+ */
+export const sessionSyncDelivery = v.union(v.object({ kind: v.literal("idle") }), v.object({ kind: v.literal("due"), at: v.number() }));
+export type SessionSyncDelivery = Infer<typeof sessionSyncDelivery>;
+
 /** A message in an organization's session sync outbox (`orgSessionSyncOutbox`). A snapshot has no `contents` until its delivery reaches it. */
 export const sessionSyncOutboxEvent = v.union(
   v.object({ kind: v.literal("upsert"), sessionId: v.id("sessions") }),

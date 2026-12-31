@@ -13,7 +13,7 @@ import { platformRole } from "./model/platformRole";
 import { accountBilling } from "./model/billing";
 import { billingTier, storedUsageLimitsSync } from "./model/billingTierValidators";
 import { organizationBootstrap } from "./model/organizationBootstrap";
-import { sessionSyncOutboxEvent } from "./model/sessionSyncValues";
+import { sessionSyncDelivery, sessionSyncOutboxEvent } from "./model/sessionSyncValues";
 
 /** Roughly where an address is (`model/ipLocation.ts`'s `CoarseLocation`). */
 export const coarseLocation = v.object({
@@ -610,9 +610,16 @@ export default defineSchema({
     sealedSyncSecret: v.string(),
     syncSecretKeyVersion: v.number(),
     syncUrlOverride: v.optional(v.string()),
+    /**
+     * Whether a delivery of the outbox is under way (`sessionSyncDelivery`): heartbeats go to the idle organizations, and
+     * a delivery due a minute ago is restarted. Absent only on a row from before 0.81.0 that neither job has read yet; each
+     * records it (`NO_DELIVERY_RECORDED_BELOW`).
+     */
+    delivery: v.optional(sessionSyncDelivery),
   })
     .index("by_organization", ["organizationId"])
-    .index("by_last_confirmed_sync_at", ["lastConfirmedSyncAt"]),
+    .index("by_delivery_and_last_confirmed_sync_at", ["delivery.kind", "lastConfirmedSyncAt"])
+    .index("by_delivery_and_due_at", ["delivery.kind", "delivery.at"]),
 
   /** Transactional per-organization outbox for reliable ordered session sync delivery. */
   orgSessionSyncOutbox: defineTable({
@@ -622,7 +629,5 @@ export default defineSchema({
     attempts: v.number(),
     nextAttemptAt: v.number(),
     createdAt: v.number(),
-  })
-    .index("by_organization_and_seq", ["organizationId", "seq"])
-    .index("by_next_attempt", ["nextAttemptAt"]),
+  }).index("by_organization_and_seq", ["organizationId", "seq"]),
 });

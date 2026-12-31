@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { Array as Arr, Effect, Option, Schema } from "effect";
 import { api, internal } from "../convex/_generated/api";
@@ -8,12 +8,16 @@ import { sealWithDeploymentKey } from "../convex/model/sealing";
 import { SESSION_ADMIN_REQUIRED } from "../convex/model/sessionAdmins";
 import { liveSession, NOT_SIGNED_IN } from "../convex/model/sessions";
 import {
+  DELIVERY_IS_LOST_AFTER_MS,
   enqueueOutboxEvent,
   MOST_MEMBERS_A_WALK_STEP_READS,
   MOST_MESSAGES_WRITTEN,
+  MOST_ORGANIZATIONS_A_JOB_READS,
   MOST_ORGANIZATIONS_TOLD,
   MOST_SESSIONS_A_SNAPSHOT_CARRIES,
+  type SessionSyncOutboxEvent,
 } from "../convex/model/sessionSync";
+import type { SessionSyncDelivery } from "../convex/model/sessionSyncValues";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
 import {
@@ -727,6 +731,342 @@ describe("a snapshot", () => {
       for (const snapshot of snapshots) expect(snapshot).toEqual(idsOf(carried));
       expect(heldBy(pushes)).toEqual(idsOf(sessions));
       expect(toldTo(await waiting(), organizationId)).toEqual([]);
+    },
+    TIMEOUT,
+  );
+});
+
+/** Holds this process's clock at the present, and answers how to read it and move it on. */
+function holdClock() {
+  const held = { now: Date.now() };
+  setSystemTime(held.now);
+  restores.push(() => setSystemTime());
+  return {
+    now: () => held.now,
+    advance: (milliseconds: number) => {
+      held.now += milliseconds;
+      setSystemTime(held.now);
+    },
+  };
+}
+
+interface AnsweredPush extends Push {
+  readonly accepted: boolean;
+}
+
+/** Records every push to an organization's server. The servers `isDown` names answer 503. */
+function recordAnsweredPushes(isDown: (url: string) => boolean): ReadonlyArray<AnsweredPush> {
+  const pushes: Array<AnsweredPush> = [];
+  restores.push(
+    answerRequests(async (request) => {
+      const rawBody = await request.text();
+      const accepted = !isDown(request.url);
+      pushes.push({ url: request.url, rawBody, parsed: printedFields(rawBody), accepted });
+      return accepted ? Response.json({ ok: true }) : new Response("down", { status: 503 });
+    }),
+  );
+  return pushes;
+}
+
+/** The pushes to the server of the organization with this name, at `<name>.convex.cloud`. */
+const pushesTo = <Pushed extends Push>(pushes: ReadonlyArray<Pushed>, name: string): ReadonlyArray<Pushed> =>
+  pushes.filter(({ url }) => url === `https://${name}.convex.site/jive/session-sync`);
+
+/** Queues messages for the organization as a delivery that was lost leaves them: nothing is under way to deliver them. */
+const queueLost = (t: TestConvex, organizationId: Id<"organizations">, events: ReadonlyArray<SessionSyncOutboxEvent>) =>
+  t.run(async ({ db }) => {
+    for (const event of events) await enqueueOutboxEvent({ db, maybeScheduler: Option.none() }, organizationId, event);
+  });
+
+/** The first message waiting for the organization. Fails the test when none is. */
+const headOf = (t: TestConvex, organizationId: Id<"organizations">) =>
+  present(
+    t.run(({ db }) =>
+      db
+        .query("orgSessionSyncOutbox")
+        .withIndex("by_organization_and_seq", (q) => q.eq("organizationId", organizationId))
+        .first(),
+    ),
+  );
+
+/** Makes everything waiting for the organization due now, whichever clock a delivery reads. */
+const makeDue = (t: TestConvex, organizationId: Id<"organizations">) =>
+  t.run(async ({ db }) => {
+    const queued = await db
+      .query("orgSessionSyncOutbox")
+      .withIndex("by_organization_and_seq", (q) => q.eq("organizationId", organizationId))
+      .take(100);
+    for (const row of queued) await db.patch(row._id, { nextAttemptAt: 0 });
+  });
+
+/**
+ * Organizations with these names, whose servers are at `<name>.convex.cloud`, with session sync set up as before 0.81.0:
+ * no delivery recorded. Each last confirmed a push at `lastConfirmedSyncAt`.
+ */
+async function organizationsFromBefore081(
+  t: TestConvex,
+  input: { readonly names: ReadonlyArray<string>; readonly lastConfirmedSyncAt: number },
+): Promise<ReadonlyArray<Id<"organizations">>> {
+  const sealed = await Effect.runPromise(sealWithDeploymentKey(crypto.randomUUID()));
+  return await t.run(async ({ db }) => {
+    const added: Array<Id<"organizations">> = [];
+    for (const name of input.names) {
+      const organizationId = await db.insert("organizations", {
+        name,
+        membershipsInitialized: true,
+        convexServer: { hosting: "managed", team: 1, url: `https://${name}.convex.cloud` },
+      });
+      await db.insert("orgSessionSyncState", {
+        organizationId,
+        nextSeq: 1,
+        lastConfirmedSeq: 1,
+        lastConfirmedSyncAt: input.lastConfirmedSyncAt,
+        sealedSyncSecret: sealed.sealed,
+        syncSecretKeyVersion: sealed.keyVersion,
+      });
+      added.push(organizationId);
+    }
+    return added;
+  });
+}
+
+describe("a delivery", () => {
+  test(
+    "goes on with a message queued while it runs, which reaches the organization right after",
+    async () => {
+      const pushes: Array<Push> = [];
+      const gate = { holdsNextPush: false };
+      const pushStarted = Promise.withResolvers<void>();
+      const pushMayEnd = Promise.withResolvers<void>();
+      restores.push(
+        answerRequests(async (request) => {
+          const rawBody = await request.text();
+          pushes.push({ url: request.url, rawBody, parsed: printedFields(rawBody) });
+          if (gate.holdsNextPush) {
+            gate.holdsNextPush = false;
+            pushStarted.resolve();
+            await pushMayEnd.promise;
+          }
+          return Response.json({ ok: true });
+        }),
+      );
+      const { t, accountId, joinReachable, addSealedSession, waiting } = await setUp();
+      await addSealedSession(accountId, {});
+      const ending = await addSealedSession(accountId, {});
+      const organizationId = await joinReachable({ accountId, name: "acme-org" });
+      await queueLost(t, organizationId, [{ kind: "heartbeat" }]);
+      await makeDue(t, organizationId);
+
+      gate.holdsNextPush = true;
+      const delivering = t.action(internal.sessionSync.drainOrganization, { organizationId });
+      await pushStarted.promise;
+      // A sign-out while the heartbeat is pushed queues a `revoke` behind it, and starts no delivery of its own.
+      await t.mutation(api.sessions.signOut, { sessionToken: ending.token });
+      pushMayEnd.resolve();
+      expect(await delivering).toEqual({ delivered: 1, failed: false });
+      await t.finishAllScheduledFunctions(() => {});
+
+      expect(eventsOf(pushes.slice(1))).toEqual([{ kind: "heartbeat" }, { kind: "revoke", sessionId: ending.sessionId }]);
+      expect(toldTo(await waiting(), organizationId)).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "that was lost is started again within two minutes, while an organization out of reach has sixty messages waiting",
+    async () => {
+      const clock = holdClock();
+      const pushes = recordAnsweredPushes((url) => url.startsWith("https://down-org."));
+      const { t, accountId, addSessions } = await setUp();
+      const down = await organizationWith(t, { name: "down-org", members: [] });
+      const acme = await organizationWith(t, { name: "acme-org", members: [accountId] });
+      // Sixty messages wait for the organization out of reach. Its first push fails, so it backs off.
+      await queueLost(
+        t,
+        down,
+        Arr.makeBy(60, (): SessionSyncOutboxEvent => ({ kind: "heartbeat" })),
+      );
+      await makeDue(t, down);
+      expect(await t.action(internal.sessionSync.drainOrganization, { organizationId: down })).toEqual({ delivered: 0, failed: true });
+      // A sign-out for the other one, whose delivery is lost.
+      const ending = firstOf(await addSessions(accountId, 1, {}));
+      await queueLost(t, acme, [{ kind: "revoke", sessionId: ending.sessionId, revokedAt: clock.now() }]);
+
+      clock.advance(2 * 60_000);
+      await t.mutation(internal.sessionSync.resumeStalledDeliveries, {});
+      await t.finishAllScheduledFunctions(() => {});
+      expect(eventsOf(pushesTo(pushes, "acme-org"))).toEqual([{ kind: "revoke", sessionId: ending.sessionId }]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    `that was lost is started again past the ${MOST_ORGANIZATIONS_A_JOB_READS} organizations one run reads, all of them out of reach`,
+    async () => {
+      const clock = holdClock();
+      const pushes = recordAnsweredPushes((url) => url.startsWith("https://down-"));
+      const { t, accountId, addSessions } = await setUp();
+      const outOfReach = await organizationsFromBefore081(t, {
+        names: Arr.makeBy(MOST_ORGANIZATIONS_A_JOB_READS + 10, (place) => `down-${place}`),
+        lastConfirmedSyncAt: clock.now(),
+      });
+      await t.run(async ({ db }) => {
+        for (const organizationId of outOfReach) await enqueueOutboxEvent({ db, maybeScheduler: Option.none() }, organizationId, { kind: "heartbeat" });
+      });
+      const acme = await organizationWith(t, { name: "acme-org", members: [accountId] });
+      const ending = firstOf(await addSessions(accountId, 1, {}));
+      await queueLost(t, acme, [{ kind: "revoke", sessionId: ending.sessionId, revokedAt: clock.now() }]);
+
+      clock.advance(2 * 60_000);
+      await t.mutation(internal.sessionSync.resumeStalledDeliveries, {});
+      await t.finishAllScheduledFunctions(() => {});
+      expect(eventsOf(pushesTo(pushes, "acme-org"))).toEqual([{ kind: "revoke", sessionId: ending.sessionId }]);
+      // Each organization out of reach was tried again, and backs off now, so the next run reads none of them.
+      expect(new Set(pushes.filter(({ accepted }) => !accepted).map(({ url }) => url)).size).toBe(outOfReach.length);
+      expect(await t.mutation(internal.sessionSync.resumeStalledDeliveries, {})).toBe(0);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "to an organization out of reach keeps its backoff, and the jobs push to it no more often",
+    async () => {
+      const clock = holdClock();
+      const pushes = recordAnsweredPushes((url) => url.startsWith("https://down-org."));
+      const { t } = await setUp();
+      const down = await organizationWith(t, { name: "down-org", members: [] });
+      await queueLost(t, down, [{ kind: "heartbeat" }]);
+      await t.run(async ({ db }) => {
+        // It last confirmed a push long ago, and failed five times, so its next retry waits the longest backoff, a minute.
+        const state = await present(
+          db
+            .query("orgSessionSyncState")
+            .withIndex("by_organization", (q) => q.eq("organizationId", down))
+            .unique(),
+        );
+        await db.patch(state._id, { lastConfirmedSeq: 1, lastConfirmedSyncAt: clock.now() - 10 * 60_000 });
+        const head = await present(
+          db
+            .query("orgSessionSyncOutbox")
+            .withIndex("by_organization_and_seq", (q) => q.eq("organizationId", down))
+            .first(),
+        );
+        await db.patch(head._id, { attempts: 5, nextAttemptAt: 0 });
+      });
+      expect(await t.action(internal.sessionSync.drainOrganization, { organizationId: down })).toEqual({ delivered: 0, failed: true });
+      const runJobs = async () => ({
+        restarted: await t.mutation(internal.sessionSync.resumeStalledDeliveries, {}),
+        heartbeats: await t.mutation(internal.sessionSync.enqueueHeartbeats, {}),
+      });
+      expect(await runJobs()).toEqual({ restarted: 0, heartbeats: 0 });
+
+      // Its retry is due a minute after the push failed, and until a minute past that it is left to run.
+      clock.advance(60_000 + DELIVERY_IS_LOST_AFTER_MS - 1_000);
+      expect(await runJobs()).toEqual({ restarted: 0, heartbeats: 0 });
+      await t.finishInProgressScheduledFunctions();
+      expect(pushesTo(pushes, "down-org")).toHaveLength(1);
+
+      // Then it is taken as lost: one more push, after which the backoff is still a minute.
+      clock.advance(2_000);
+      expect(await runJobs()).toEqual({ restarted: 1, heartbeats: 0 });
+      await t.finishAllScheduledFunctions(() => {});
+      expect(pushesTo(pushes, "down-org")).toHaveLength(2);
+      const head = await headOf(t, down);
+      expect(head.attempts).toBe(7);
+      expect(head.nextAttemptAt).toBeGreaterThanOrEqual(clock.now() + 60_000);
+    },
+    TIMEOUT,
+  );
+});
+
+describe("heartbeats", () => {
+  test(
+    `reach every idle organization, past the ${MOST_ORGANIZATIONS_A_JOB_READS} one run reads, and none with a delivery due`,
+    async () => {
+      const { t, waiting } = await setUp();
+      const lastConfirmedSyncAt = Date.now() - 3 * 60_000;
+      const added = await t.run(async ({ db }) => {
+        const add = async (name: string, delivery: SessionSyncDelivery) => {
+          const organizationId = await db.insert("organizations", { name, membershipsInitialized: true });
+          await db.insert("orgSessionSyncState", {
+            organizationId,
+            nextSeq: 1,
+            lastConfirmedSeq: 1,
+            lastConfirmedSyncAt,
+            sealedSyncSecret: "sealed",
+            syncSecretKeyVersion: 1,
+            delivery,
+          });
+          return organizationId;
+        };
+        const idle: Array<Id<"organizations">> = [];
+        for (const place of Arr.makeBy(MOST_ORGANIZATIONS_A_JOB_READS + 10, (index) => index)) idle.push(await add(`idle-${place}`, { kind: "idle" }));
+        const due: Array<Id<"organizations">> = [];
+        for (const place of Arr.makeBy(5, (index) => index)) due.push(await add(`due-${place}`, { kind: "due", at: Date.now() }));
+        return { idle, due };
+      });
+
+      expect(await t.mutation(internal.sessionSync.enqueueHeartbeats, {})).toBe(MOST_ORGANIZATIONS_A_JOB_READS);
+      await t.finishAllScheduledFunctions(() => {});
+      const told = await waiting();
+      expect(added.idle.map((organizationId) => toldTo(told, organizationId))).toEqual(added.idle.map(() => [{ kind: "heartbeat" }]));
+      expect(added.due.flatMap((organizationId) => toldTo(told, organizationId))).toEqual([]);
+    },
+    TIMEOUT,
+  );
+});
+
+describe("an organization from before 0.81.0, with no deploy step run", () => {
+  test(
+    "gets its heartbeat on the first run when idle, and records its delivery, so it is read as old no more",
+    async () => {
+      const pushes = recordPushes();
+      const { t } = await setUp();
+      const stale = firstOf(await organizationsFromBefore081(t, { names: ["stale-org"], lastConfirmedSyncAt: Date.now() - 3 * 60_000 }));
+      const fresh = firstOf(await organizationsFromBefore081(t, { names: ["fresh-org"], lastConfirmedSyncAt: Date.now() }));
+      expect(await t.mutation(internal.sessionSync.enqueueHeartbeats, {})).toBe(1);
+      await t.finishAllScheduledFunctions(() => {});
+      expect(eventsOf(pushesTo(pushes, "stale-org"))).toEqual([{ kind: "heartbeat" }]);
+      expect(pushesTo(pushes, "fresh-org")).toEqual([]);
+      const deliveries = await t.run(async ({ db }) =>
+        Promise.all(
+          [stale, fresh].map(async (organizationId) => {
+            const state = await present(
+              db
+                .query("orgSessionSyncState")
+                .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
+                .unique(),
+            );
+            return Option.fromUndefinedOr(state.delivery);
+          }),
+        ),
+      );
+      expect(deliveries).toEqual([Option.some({ kind: "idle" }), Option.some({ kind: "idle" })]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "with a lost message waiting has it delivered by the first run of the lost-delivery job",
+    async () => {
+      const pushes = recordPushes();
+      const { t, accountId, addSessions } = await setUp();
+      const acme = firstOf(await organizationsFromBefore081(t, { names: ["acme-org"], lastConfirmedSyncAt: Date.now() }));
+      const ending = firstOf(await addSessions(accountId, 1, {}));
+      await t.run(({ db }) =>
+        db.insert("orgSessionSyncOutbox", {
+          organizationId: acme,
+          seq: 1,
+          event: { kind: "revoke", sessionId: ending.sessionId, revokedAt: 1 },
+          attempts: 0,
+          nextAttemptAt: 0,
+          createdAt: 0,
+        }),
+      );
+      expect(await t.mutation(internal.sessionSync.resumeStalledDeliveries, {})).toBe(1);
+      await t.finishAllScheduledFunctions(() => {});
+      expect(eventsOf(pushesTo(pushes, "acme-org"))).toEqual([{ kind: "revoke", sessionId: ending.sessionId }]);
+      expect(await t.mutation(internal.sessionSync.resumeStalledDeliveries, {})).toBe(0);
     },
     TIMEOUT,
   );

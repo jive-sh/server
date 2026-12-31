@@ -837,7 +837,6 @@ export type DataModel = {
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
-      by_next_attempt: ["nextAttemptAt", "_creationTime"];
       by_organization_and_seq: ["organizationId", "seq", "_creationTime"];
     };
     searchIndexes: {};
@@ -845,6 +844,7 @@ export type DataModel = {
   };
   orgSessionSyncState: {
     document: {
+      delivery?: { kind: "idle" } | { at: number; kind: "due" };
       lastConfirmedSeq: number;
       lastConfirmedSyncAt?: number;
       nextSeq: number;
@@ -858,6 +858,9 @@ export type DataModel = {
     fieldPaths:
       | "_creationTime"
       | "_id"
+      | "delivery"
+      | "delivery.at"
+      | "delivery.kind"
       | "lastConfirmedSeq"
       | "lastConfirmedSyncAt"
       | "nextSeq"
@@ -868,7 +871,12 @@ export type DataModel = {
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];
-      by_last_confirmed_sync_at: ["lastConfirmedSyncAt", "_creationTime"];
+      by_delivery_and_due_at: ["delivery.kind", "delivery.at", "_creationTime"];
+      by_delivery_and_last_confirmed_sync_at: [
+        "delivery.kind",
+        "lastConfirmedSyncAt",
+        "_creationTime",
+      ];
       by_organization: ["organizationId", "_creationTime"];
     };
     searchIndexes: {};

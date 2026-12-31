@@ -5,7 +5,7 @@ import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
 import { hasLiveSession, liveSessionsOfAccount, liveSessionsOfAccountAfter, type LiveSessionPosition } from "./sessions";
-import type { SnapshotWalkPosition } from "./sessionSyncValues";
+import type { SessionSyncDelivery, SnapshotWalkPosition } from "./sessionSyncValues";
 
 /**
  * Transactional outbox helpers for pushing session lifecycle events from `@jive-sh/server` to organizations.
@@ -22,11 +22,36 @@ export const COARSE_RENEWAL_SYNC_MS = 6 * 60 * 60 * 1000;
 
 /**
  * The most organizations one transaction tells of a session. Telling one takes up to three of the 4,096 index ranges a
- * Convex transaction may read (its sync state, the head of its outbox, and the update of its state) and schedules at most
- * one of the 1,000 functions a mutation may. A call that tells them twice, renewing the caller's session and ending
- * another, uses at most 3,072 of the reads, which leaves a quarter of them to the rest of the call.
+ * Convex transaction may read (its sync state, the head of its outbox for a state from before 0.81.0 that records no
+ * delivery, and the update of its state) and schedules at most one of the 1,000 functions a mutation may. A call that
+ * tells them twice, renewing the caller's session and ending another, uses at most 3,072 of the reads, which leaves a
+ * quarter of them to the rest of the call.
  */
 export const MOST_ORGANIZATIONS_TOLD = 512;
+
+/**
+ * How long a delivery may go without starting, delivering a message or being retried before it is taken as lost and
+ * another is started (`sessionSync:resumeStalledDeliveries`). A delivery under way delivers a message every few seconds,
+ * since a push waits at most 1.5 seconds for its answer, and a retry runs at the time recorded for it. Only queuing the
+ * rest of a snapshot of an organization with tens of thousands of members can take longer, and then a second delivery
+ * may join the first; the organization ignores a `seq` it has applied.
+ */
+export const DELIVERY_IS_LOST_AFTER_MS = 60_000;
+
+/**
+ * The most organizations one run of a session sync job reads of each kind it reads (`sessionSync:enqueueHeartbeats`,
+ * `sessionSync:resumeStalledDeliveries`): those it is for, and those from before 0.81.0 that record no delivery. A run
+ * that reads as many of either starts another for the rest. Each organization takes up to three of the 4,096 index ranges
+ * a transaction may read and schedules at most one of the 1,000 functions a mutation may, so a run of 500 stays within both.
+ */
+export const MOST_ORGANIZATIONS_A_JOB_READS = 250;
+
+/**
+ * The bound below which an index whose first field is `delivery.kind` holds exactly the sync states that record no
+ * delivery, those from before 0.81.0: `q.lt("delivery.kind", NO_DELIVERY_RECORDED_BELOW)`. Convex orders a missing
+ * field before every string (`compareValues` in `convex/values`), and `due` sorts before `idle`, the only other kind.
+ */
+export const NO_DELIVERY_RECORDED_BELOW = "due" satisfies SessionSyncDelivery["kind"];
 
 /**
  * The most messages one transaction adds to organizations' outboxes: half of the 16,000 documents a Convex transaction
@@ -73,7 +98,7 @@ export function needsCoarseRenewalSync(session: Pick<Doc<"sessions">, "lastSynce
 }
 
 /** The organization's session sync state; none when its session sync isn't configured. */
-const syncStateOf = async (db: DatabaseReader, organizationId: Id<"organizations">): Promise<Option.Option<SyncState>> =>
+export const syncStateOf = async (db: DatabaseReader, organizationId: Id<"organizations">): Promise<Option.Option<SyncState>> =>
   Option.fromNullOr(
     await db
       .query("orgSessionSyncState")
@@ -81,29 +106,101 @@ const syncStateOf = async (db: DatabaseReader, organizationId: Id<"organizations
       .unique(),
   );
 
-/**
- * Appends the events to the organization's outbox in their order, and schedules an immediate drain when nothing was
- * waiting there. `state` must be the organization's state as this transaction last wrote it.
- */
-async function appendToOutbox(ctx: SessionSyncMutationCtx, state: SyncState, events: ReadonlyArray<SessionSyncOutboxEvent>): Promise<void> {
-  const { organizationId, nextSeq } = state;
-  const now = Date.now();
-  const maybeWaiting = Option.fromNullOr(
-    await ctx.db
+/** The first message waiting in the organization's outbox; none when it is empty. */
+const outboxHeadOf = async (db: DatabaseReader, organizationId: Id<"organizations">): Promise<Option.Option<Doc<"orgSessionSyncOutbox">>> =>
+  Option.fromNullOr(
+    await db
       .query("orgSessionSyncOutbox")
       .withIndex("by_organization_and_seq", (q) => q.eq("organizationId", organizationId))
       .first(),
   );
-  await ctx.db.patch(state._id, { nextSeq: nextSeq + events.length });
+
+/** Whether a message is due to be pushed: one never tried is, and one whose push failed once its backoff ends. */
+export const isDue = (message: Pick<Doc<"orgSessionSyncOutbox">, "attempts" | "nextAttemptAt">, now: number): boolean =>
+  message.attempts === 0 || message.nextAttemptAt <= now;
+
+/** What a transaction does about an organization's delivery: start one now, or record this one. */
+type DeliveryStep = { readonly kind: "start" } | { readonly kind: "record"; readonly delivery: SessionSyncDelivery };
+
+const START: DeliveryStep = { kind: "start" };
+
+/**
+ * The step that follows from what waits at the head of the outbox: nothing to deliver when it is empty; a delivery when
+ * its first message is due; when that message is backing off, the retry `sessionSync:markOutboxFailed` scheduled for it.
+ */
+const stepForHead = (maybeHead: Option.Option<Doc<"orgSessionSyncOutbox">>, now: number): DeliveryStep =>
+  Option.match(maybeHead, {
+    onNone: () => ({ kind: "record", delivery: { kind: "idle" } }),
+    onSome: (head) => (isDue(head, now) ? START : { kind: "record", delivery: { kind: "due", at: head.nextAttemptAt } }),
+  });
+
+/** Starts the delivery the step asks for, and answers the delivery to record in the organization's state. */
+async function deliveryAfter(ctx: SessionSyncMutationCtx, organizationId: Id<"organizations">, step: DeliveryStep, now: number): Promise<SessionSyncDelivery> {
+  if (step.kind === "record") return step.delivery;
+  if (Option.isSome(ctx.maybeScheduler)) await ctx.maybeScheduler.value.runAfter(0, internal.sessionSync.drainOrganization, { organizationId });
+  return { kind: "due", at: now };
+}
+
+/**
+ * Appends the events to the organization's outbox in their order, and starts a delivery when none is under way: a
+ * delivery under way delivers them, or one it starts as it ends (`sessionSync:finishDelivery`). `state` must be the
+ * organization's state as this transaction last wrote it.
+ */
+async function appendToOutbox(ctx: SessionSyncMutationCtx, state: SyncState, events: ReadonlyArray<SessionSyncOutboxEvent>): Promise<void> {
+  const { organizationId, nextSeq } = state;
+  const now = Date.now();
   for (const [offset, event] of events.entries()) {
     await ctx.db.insert("orgSessionSyncOutbox", { organizationId, seq: nextSeq + offset, event, attempts: 0, nextAttemptAt: now, createdAt: now });
   }
-  if (Option.isSome(ctx.maybeScheduler) && Option.isNone(maybeWaiting)) {
-    await ctx.maybeScheduler.value.runAfter(0, internal.sessionSync.drainOrganization, { organizationId });
-  }
+  const step = await stepForAppended(ctx.db, state, now);
+  await ctx.db.patch(state._id, { nextSeq: nextSeq + events.length, delivery: await deliveryAfter(ctx, organizationId, step, now) });
 }
 
-/** Enqueues one ordered event for `organizationId` when that organization has session sync configured, and schedules immediate drain. */
+/** The step once messages are appended to the outbox: a delivery starts unless one is under way. */
+async function stepForAppended(db: DatabaseReader, state: SyncState, now: number): Promise<DeliveryStep> {
+  const maybeDelivery = Option.fromUndefinedOr(state.delivery);
+  // A state from before 0.81.0 records no delivery: the head of its outbox, which the new messages are when it was empty, tells.
+  if (Option.isNone(maybeDelivery)) return stepForHead(await outboxHeadOf(db, state.organizationId), now);
+  return maybeDelivery.value.kind === "idle" ? START : { kind: "record", delivery: maybeDelivery.value };
+}
+
+/** `settleDelivery` once the head of the outbox is read. */
+async function settleDeliveryFor(
+  ctx: SessionSyncMutationCtx,
+  state: SyncState,
+  maybeHead: Option.Option<Doc<"orgSessionSyncOutbox">>,
+  now: number,
+): Promise<void> {
+  await ctx.db.patch(state._id, { delivery: await deliveryAfter(ctx, state.organizationId, stepForHead(maybeHead, now), now) });
+}
+
+/**
+ * Records in the organization's state who delivers what waits in its outbox, as this transaction reads it, and starts a
+ * delivery when its first message is due: `idle` when nothing waits, so the next message starts one; a delivery starting
+ * now; or the retry already scheduled for a first message that is backing off. A delivery ends with it
+ * (`sessionSync:finishDelivery`), so a message queued while it ran, which started nothing, is delivered next; a lost one
+ * is restarted with it (`sessionSync:resumeStalledDeliveries`).
+ */
+export async function settleDelivery(ctx: SessionSyncMutationCtx, state: SyncState, now: number): Promise<void> {
+  await settleDeliveryFor(ctx, state, await outboxHeadOf(ctx.db, state.organizationId), now);
+}
+
+/**
+ * Queues a heartbeat for an organization whose state records that nothing waits in its outbox, which starts a delivery,
+ * and answers true. When something waits there all the same, written without the state, it settles the delivery instead
+ * and queues nothing.
+ */
+export async function enqueueHeartbeat(ctx: SessionSyncMutationCtx, state: SyncState, now: number): Promise<boolean> {
+  const maybeHead = await outboxHeadOf(ctx.db, state.organizationId);
+  if (Option.isSome(maybeHead)) {
+    await settleDeliveryFor(ctx, state, maybeHead, now);
+    return false;
+  }
+  await appendToOutbox(ctx, state, [{ kind: "heartbeat" }]);
+  return true;
+}
+
+/** Enqueues one ordered event for `organizationId` when that organization has session sync configured, and starts a delivery when none is under way. */
 export async function enqueueOutboxEvent(ctx: SessionSyncMutationCtx, organizationId: Id<"organizations">, event: SessionSyncOutboxEvent): Promise<boolean> {
   const maybeState = await syncStateOf(ctx.db, organizationId);
   if (Option.isSome(maybeState)) await appendToOutbox(ctx, maybeState.value, [event]);

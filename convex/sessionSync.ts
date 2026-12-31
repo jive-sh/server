@@ -15,7 +15,18 @@ import {
 import { membershipIn } from "./model/organizationMembership";
 import { openWithDeploymentKey, sealWithDeploymentKey } from "./model/sealing";
 import { isLive } from "./model/sessions";
-import { enqueueOutboxEvent, queueSnapshotStep, syncCtxOf } from "./model/sessionSync";
+import {
+  DELIVERY_IS_LOST_AFTER_MS,
+  enqueueHeartbeat,
+  enqueueOutboxEvent,
+  isDue,
+  MOST_ORGANIZATIONS_A_JOB_READS,
+  NO_DELIVERY_RECORDED_BELOW,
+  queueSnapshotStep,
+  settleDelivery,
+  syncCtxOf,
+  syncStateOf,
+} from "./model/sessionSync";
 import { sessionSyncOutboxEvent } from "./model/sessionSyncValues";
 import { mintSecret } from "./model/tokens";
 
@@ -126,6 +137,7 @@ export const recordConfiguration = internalMutation({
         sealedSyncSecret,
         syncSecretKeyVersion,
         ...optionalField("syncUrlOverride", maybeOverride),
+        delivery: { kind: "idle" },
       });
     } else {
       await ctx.db.patch(maybeExisting.value._id, {
@@ -177,7 +189,7 @@ export const readPendingOutbox = internalQuery({
     // Preserve strict head-of-line seq ordering: if the earliest entry is backing off, hold later entries behind it.
     const ready: typeof rows = [];
     for (const row of rows) {
-      if (row.nextAttemptAt > now) break;
+      if (!isDue(row, now)) break;
       ready.push(row);
     }
     return {
@@ -339,12 +351,7 @@ export const markOutboxDelivered = internalMutation({
     if (Option.isSome(Option.fromNullOr(await ctx.db.get(outboxId)))) {
       await ctx.db.delete(outboxId);
     }
-    const maybeState = Option.fromNullOr(
-      await ctx.db
-        .query("orgSessionSyncState")
-        .withIndex("by_organization", (q) => q.eq("organizationId", organizationId))
-        .unique(),
-    );
+    const maybeState = await syncStateOf(ctx.db, organizationId);
     if (Option.isSome(maybeState)) {
       const state = maybeState.value;
       await ctx.db.patch(state._id, {
@@ -353,8 +360,36 @@ export const markOutboxDelivered = internalMutation({
           Option.getOrElse(Option.fromUndefinedOr(state.lastConfirmedSyncAt), () => 0),
           deliveredAt,
         ),
+        // The delivery under way goes on, so it isn't taken as lost. One that another delivery already ended stays ended.
+        ...optionalField(
+          "delivery",
+          pipe(
+            Option.fromUndefinedOr(state.delivery),
+            Option.filter(({ kind }) => kind === "due"),
+            Option.map(() => ({ kind: "due" as const, at: Date.now() })),
+          ),
+        ),
       });
     }
+  },
+});
+
+/**
+ * Ends a delivery that pushed every message it read, or found none due: in one transaction, it starts the next delivery
+ * when a message waits that is due (one queued while this one ran, which started nothing), records the retry when the
+ * first message is backing off, and records the organization idle when nothing waits, so the next message starts a
+ * delivery itself (`settleDelivery`). A message queued before this transaction is read by it; one queued after it finds
+ * either a delivery started or the organization idle. When another delivery already recorded the organization idle,
+ * this one leaves it.
+ */
+export const finishDelivery = internalMutation({
+  args: { organizationId: v.id("organizations") },
+  returns: v.null(),
+  handler: async (ctx, { organizationId }) => {
+    const maybeState = await syncStateOf(ctx.db, organizationId);
+    if (Option.isNone(maybeState)) return;
+    if (Option.exists(Option.fromUndefinedOr(maybeState.value.delivery), ({ kind }) => kind === "idle")) return;
+    await settleDelivery(syncCtxOf(ctx), maybeState.value, Date.now());
   },
 });
 
@@ -372,6 +407,9 @@ export const markOutboxFailed = internalMutation({
     const nextAttemptAt = now + backoffMs(attempts);
     await ctx.db.patch(outboxId, { attempts, nextAttemptAt });
     await ctx.scheduler.runAt(nextAttemptAt, internal.sessionSync.drainOrganization, { organizationId });
+    // The retry is the delivery now: until a minute past its time it is not taken as lost.
+    const maybeState = await syncStateOf(ctx.db, organizationId);
+    if (Option.isSome(maybeState)) await ctx.db.patch(maybeState.value._id, { delivery: { kind: "due", at: nextAttemptAt } });
   },
 });
 
@@ -420,7 +458,11 @@ async function sendSignedPush(input: {
   }
 }
 
-/** Drains pending outbox events for one organization in strict monotonic `seq` order. */
+/**
+ * Delivers one organization's outbox in strict monotonic `seq` order, up to `OUTBOX_BATCH_SIZE` messages, and ends with
+ * `finishDelivery`, which starts the next delivery while a message waits. So delivery goes on until the outbox is empty
+ * or a push fails; then the retry `markOutboxFailed` schedules goes on from there.
+ */
 export const drainOrganization = internalAction({
   args: { organizationId: v.id("organizations") },
   returns: v.object({ delivered: v.number(), failed: v.boolean() }),
@@ -433,6 +475,7 @@ export const drainOrganization = internalAction({
     const batch = maybeBatch.value;
     const maybeFirst = Arr.head(batch.entries);
     if (Option.isNone(maybeFirst)) {
+      await ctx.runMutation(internal.sessionSync.finishDelivery, { organizationId });
       return { delivered: 0, failed: false };
     }
     const openedSecret = await Effect.runPromise(
@@ -444,7 +487,6 @@ export const drainOrganization = internalAction({
     }
     const syncSecret = openedSecret.success;
     let delivered = 0;
-    let drainsAgain = batch.entries.length === OUTBOX_BATCH_SIZE;
 
     for (const entry of batch.entries) {
       let maybeWireEvent: Option.Option<PushEventWire> = Option.none();
@@ -493,8 +535,6 @@ export const drainOrganization = internalAction({
       } else if (entry.event.kind === "snapshot") {
         const maybeRows = await sessionsOfSnapshot(ctx, { organizationId, outboxId: entry.outboxId });
         if (Option.isNone(maybeRows)) continue;
-        // The rest of its sessions were queued behind it, after the batch this drain read.
-        drainsAgain = true;
         const sessions: Array<SyncedSessionWire> = [];
         for (const row of maybeRows.value) {
           const maybeWire = await deriveWireSession({
@@ -537,14 +577,21 @@ export const drainOrganization = internalAction({
       delivered += 1;
     }
 
-    if (drainsAgain) {
-      await ctx.scheduler.runAfter(0, internal.sessionSync.drainOrganization, { organizationId });
-    }
+    // What was queued after the batch was read, the rest of a snapshot included, is delivered next.
+    await ctx.runMutation(internal.sessionSync.finishDelivery, { organizationId });
     return { delivered, failed: false };
   },
 });
 
-/** Enqueues periodic heartbeats for configured organizations whose last confirmed sync is older than 2 minutes. */
+/**
+ * Queues a heartbeat for each idle organization whose last confirmed push is older than 2 minutes, so its server, which
+ * refuses every session after 5 minutes without a push, keeps accepting them. An organization with messages waiting is
+ * pushed those instead and isn't read, however long it has been out of reach; nor is one that never confirmed a push,
+ * such as one whose first deploy is still to come. A state from before 0.81.0, which records no delivery, is read too and
+ * treated as idle; a stale one gets its heartbeat, and each is recorded, so none is read again. A run that reads
+ * `MOST_ORGANIZATIONS_A_JOB_READS` of either kind starts another for the rest, which no longer finds the ones it handled.
+ * Answers how many this run queued.
+ */
 export const enqueueHeartbeats = internalMutation({
   args: {},
   returns: v.number(),
@@ -552,47 +599,57 @@ export const enqueueHeartbeats = internalMutation({
     const now = Date.now();
     const staleBefore = now - HEARTBEAT_INTERVAL_MS;
     // Lower bound 0 skips organizations with unset `lastConfirmedSyncAt` (e.g. deferred initial sync awaiting first deploy).
-    const states = await ctx.db
+    const idle = await ctx.db
       .query("orgSessionSyncState")
-      .withIndex("by_last_confirmed_sync_at", (q) => q.gte("lastConfirmedSyncAt", 0).lt("lastConfirmedSyncAt", staleBefore))
-      .take(100);
+      .withIndex("by_delivery_and_last_confirmed_sync_at", (q) =>
+        q.eq("delivery.kind", "idle").gte("lastConfirmedSyncAt", 0).lt("lastConfirmedSyncAt", staleBefore),
+      )
+      .take(MOST_ORGANIZATIONS_A_JOB_READS);
+    const unrecorded = await ctx.db
+      .query("orgSessionSyncState")
+      .withIndex("by_delivery_and_last_confirmed_sync_at", (q) => q.lt("delivery.kind", NO_DELIVERY_RECORDED_BELOW))
+      .take(MOST_ORGANIZATIONS_A_JOB_READS);
     let queued = 0;
-    for (const state of states) {
-      const maybePending = Option.fromNullOr(
-        await ctx.db
-          .query("orgSessionSyncOutbox")
-          .withIndex("by_organization_and_seq", (q) => q.eq("organizationId", state.organizationId))
-          .first(),
-      );
-      if (Option.isSome(maybePending)) {
-        // Only schedule an immediate drain when the head-of-line entry's backoff has elapsed.
-        if (maybePending.value.nextAttemptAt <= now) {
-          await ctx.scheduler.runAfter(0, internal.sessionSync.drainOrganization, { organizationId: state.organizationId });
-        }
-        continue;
+    for (const state of idle) if (await enqueueHeartbeat(syncCtxOf(ctx), state, now)) queued += 1;
+    for (const state of unrecorded) {
+      if (Option.exists(Option.fromUndefinedOr(state.lastConfirmedSyncAt), (at) => at < staleBefore)) {
+        if (await enqueueHeartbeat(syncCtxOf(ctx), state, now)) queued += 1;
+      } else {
+        await settleDelivery(syncCtxOf(ctx), state, now);
       }
-      if (await enqueueOutboxEvent(syncCtxOf(ctx), state.organizationId, { kind: "heartbeat" })) queued += 1;
+    }
+    if (idle.length === MOST_ORGANIZATIONS_A_JOB_READS || unrecorded.length === MOST_ORGANIZATIONS_A_JOB_READS) {
+      await ctx.scheduler.runAfter(0, internal.sessionSync.enqueueHeartbeats, {});
     }
     return queued;
   },
 });
 
-/** Schedules drains for outbox items whose retry backoff has elapsed. */
-export const drainDueRetries = internalMutation({
+/**
+ * Starts a delivery for each organization whose delivery has gone `DELIVERY_IS_LOST_AFTER_MS` without starting, delivering
+ * a message or being retried, taking it as lost: one whose action failed, or whose retry never ran. An organization out
+ * of reach whose retries go on isn't read, so it keeps its backoff and no number of them holds another back. A state from
+ * before 0.81.0, which records no delivery, is settled the same way, so a message waiting there is delivered, and each is
+ * recorded, so none is read again. A run that reads `MOST_ORGANIZATIONS_A_JOB_READS` of either kind starts another for
+ * the rest, which no longer finds the ones it handled. Answers how many this run read.
+ */
+export const resumeStalledDeliveries = internalMutation({
   args: {},
   returns: v.number(),
   handler: async (ctx) => {
     const now = Date.now();
-    const due = await ctx.db
-      .query("orgSessionSyncOutbox")
-      .withIndex("by_next_attempt", (q) => q.lte("nextAttemptAt", now))
-      .take(50);
-    const seen = new Set<Id<"organizations">>();
-    for (const row of due) {
-      if (seen.has(row.organizationId)) continue;
-      seen.add(row.organizationId);
-      await ctx.scheduler.runAfter(0, internal.sessionSync.drainOrganization, { organizationId: row.organizationId });
+    const stalled = await ctx.db
+      .query("orgSessionSyncState")
+      .withIndex("by_delivery_and_due_at", (q) => q.eq("delivery.kind", "due").lte("delivery.at", now - DELIVERY_IS_LOST_AFTER_MS))
+      .take(MOST_ORGANIZATIONS_A_JOB_READS);
+    const unrecorded = await ctx.db
+      .query("orgSessionSyncState")
+      .withIndex("by_delivery_and_due_at", (q) => q.lt("delivery.kind", NO_DELIVERY_RECORDED_BELOW))
+      .take(MOST_ORGANIZATIONS_A_JOB_READS);
+    for (const state of [...stalled, ...unrecorded]) await settleDelivery(syncCtxOf(ctx), state, now);
+    if (stalled.length === MOST_ORGANIZATIONS_A_JOB_READS || unrecorded.length === MOST_ORGANIZATIONS_A_JOB_READS) {
+      await ctx.scheduler.runAfter(0, internal.sessionSync.resumeStalledDeliveries, {});
     }
-    return seen.size;
+    return stalled.length + unrecorded.length;
   },
 });

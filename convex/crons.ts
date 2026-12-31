@@ -19,6 +19,6 @@ crons.interval("refresh organization billing", { minutes: 5 }, internal.organiza
 crons.monthly("roll over organization billing", { day: 1, hourUTC: 0, minuteUTC: 0 }, internal.organizationSnapshots.refresh, {});
 
 crons.interval("heartbeat organization session sync", { minutes: 2 }, internal.sessionSync.enqueueHeartbeats, {});
-crons.interval("retry pending organization session sync", { minutes: 1 }, internal.sessionSync.drainDueRetries, {});
+crons.interval("restart lost organization session sync deliveries", { minutes: 1 }, internal.sessionSync.resumeStalledDeliveries, {});
 
 export default crons;
