@@ -91,6 +91,13 @@ const UpsertEventSchema = Schema.Struct({
   }),
 });
 
+const SnapshotEventSchema = Schema.Struct({
+  event: Schema.Struct({
+    kind: Schema.Literal("snapshot"),
+    sessions: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
+  }),
+});
+
 const eventKindOf = (push: RecordedPush): string => Schema.decodeUnknownSync(EventKindSchema)(push.parsed).event.kind;
 
 function deployIdentityFor(
@@ -1130,5 +1137,270 @@ describe("passkey sync to organizations", () => {
         .take(10),
     );
     expect(remaining).toEqual([]);
+  });
+});
+
+describe("deviceName propagation on sessionSync upsert and snapshot", () => {
+  test("includes optional deviceName (preferring nickname over osName) on snapshot and upsert, and omits it when absent or unavailable", async () => {
+    const t = convexTest(schema, modules);
+    const pushes: Array<RecordedPush> = [];
+
+    restores.push(
+      answerRequests(async (request) => {
+        const rawBody = await request.text();
+        pushes.push({
+          url: request.url,
+          timestamp: Number(Option.getOrElse(Option.fromNullOr(request.headers.get(SESSION_SYNC_TIMESTAMP_HEADER)), () => "0")),
+          signature: Option.getOrElse(Option.fromNullOr(request.headers.get(SESSION_SYNC_SIGNATURE_HEADER)), () => ""),
+          rawBody,
+          parsed: printedFields(rawBody),
+        });
+        return Response.json({ ok: true });
+      }),
+    );
+
+    const nicknamedToken = "jive_device_name_nicknamed";
+    const osNamedToken = "jive_device_name_os_named";
+    const unnamedToken = "jive_device_name_unnamed";
+    const deletedDeviceToken = "jive_device_name_deleted_device";
+    const noDeviceToken = "jive_device_name_none";
+    const memberToken = "jive_device_name_member";
+    const now = Date.now();
+    const sealToken = async (token: string) => Effect.runPromise(sealWithDeploymentKey(await deriveOrgMaster(token)));
+    const nicknamedMaster = await sealToken(nicknamedToken);
+    const osNamedMaster = await sealToken(osNamedToken);
+    const unnamedMaster = await sealToken(unnamedToken);
+    const deletedDeviceMaster = await sealToken(deletedDeviceToken);
+    const noDeviceMaster = await sealToken(noDeviceToken);
+    const memberMaster = await sealToken(memberToken);
+
+    const setup = await t.run(async ({ db }) => {
+      const ownerId = await db.insert("accounts", { username: "owner", webAuthnUserId: "owner", createdAt: now });
+      const memberId = await db.insert("accounts", { username: "member", webAuthnUserId: "member", createdAt: now });
+
+      const nicknamedDeviceId = await db.insert("linkedDevices", {
+        accountId: ownerId,
+        kind: "computer",
+        nickname: "Work Laptop",
+        osName: "Alex's MacBook Pro",
+        trusted: true,
+        firstSeenAt: now,
+      });
+      const osNamedDeviceId = await db.insert("linkedDevices", {
+        accountId: ownerId,
+        kind: "phone",
+        osName: "Pixel 10 Pro",
+        trusted: false,
+        firstSeenAt: now,
+      });
+      const unnamedDeviceId = await db.insert("linkedDevices", {
+        accountId: ownerId,
+        kind: "browser",
+        trusted: false,
+        firstSeenAt: now,
+      });
+      const deletedDeviceId = await db.insert("linkedDevices", {
+        accountId: ownerId,
+        kind: "phone",
+        osName: "Old Phone",
+        trusted: false,
+        firstSeenAt: now,
+      });
+      await db.delete(deletedDeviceId);
+      const memberDeviceId = await db.insert("linkedDevices", {
+        accountId: memberId,
+        kind: "computer",
+        osName: "Member Workstation",
+        trusted: true,
+        firstSeenAt: now,
+      });
+
+      const nicknamedSessionId = await db.insert("sessions", {
+        accountId: ownerId,
+        tokenHash: await sha256Hex(nicknamedToken),
+        origin: "signInRequest",
+        deviceId: nicknamedDeviceId,
+        createdAt: now,
+        expiresAt: now + SESSION_MS,
+        sealedOrgMaster: nicknamedMaster.sealed,
+        orgMasterKeyVersion: nicknamedMaster.keyVersion,
+        lastSyncedExpiresAt: now + SESSION_MS,
+      });
+      const osNamedSessionId = await db.insert("sessions", {
+        accountId: ownerId,
+        tokenHash: await sha256Hex(osNamedToken),
+        origin: "browser",
+        deviceId: osNamedDeviceId,
+        createdAt: now,
+        expiresAt: now + SESSION_MS,
+        sealedOrgMaster: osNamedMaster.sealed,
+        orgMasterKeyVersion: osNamedMaster.keyVersion,
+        lastSyncedExpiresAt: now + SESSION_MS,
+      });
+      const unnamedSessionId = await db.insert("sessions", {
+        accountId: ownerId,
+        tokenHash: await sha256Hex(unnamedToken),
+        origin: "browser",
+        deviceId: unnamedDeviceId,
+        createdAt: now,
+        expiresAt: now + SESSION_MS,
+        sealedOrgMaster: unnamedMaster.sealed,
+        orgMasterKeyVersion: unnamedMaster.keyVersion,
+        lastSyncedExpiresAt: now + SESSION_MS,
+      });
+      const deletedDeviceSessionId = await db.insert("sessions", {
+        accountId: ownerId,
+        tokenHash: await sha256Hex(deletedDeviceToken),
+        origin: "browser",
+        deviceId: deletedDeviceId,
+        createdAt: now,
+        expiresAt: now + SESSION_MS,
+        sealedOrgMaster: deletedDeviceMaster.sealed,
+        orgMasterKeyVersion: deletedDeviceMaster.keyVersion,
+        lastSyncedExpiresAt: now + SESSION_MS,
+      });
+      const noDeviceSessionId = await db.insert("sessions", {
+        accountId: ownerId,
+        tokenHash: await sha256Hex(noDeviceToken),
+        origin: "browser",
+        createdAt: now,
+        expiresAt: now + SESSION_MS,
+        sealedOrgMaster: noDeviceMaster.sealed,
+        orgMasterKeyVersion: noDeviceMaster.keyVersion,
+        lastSyncedExpiresAt: now + SESSION_MS,
+      });
+      const memberSessionId = await db.insert("sessions", {
+        accountId: memberId,
+        tokenHash: await sha256Hex(memberToken),
+        origin: "signInRequest",
+        deviceId: memberDeviceId,
+        createdAt: now,
+        expiresAt: now + SESSION_MS,
+        sealedOrgMaster: memberMaster.sealed,
+        orgMasterKeyVersion: memberMaster.keyVersion,
+        lastSyncedExpiresAt: now + SESSION_MS,
+      });
+
+      const orgId = await db.insert("organizations", {
+        name: "device-names-org",
+        membershipsInitialized: true,
+        convexServer: { hosting: "managed", team: 1, url: "https://device-names-org.convex.cloud" },
+      });
+      await db.insert("organizationMemberships", { organizationId: orgId, accountId: ownerId, role: "owner" });
+      return {
+        ownerId,
+        memberId,
+        nicknamedDeviceId,
+        osNamedDeviceId,
+        unnamedDeviceId,
+        deletedDeviceId,
+        memberDeviceId,
+        nicknamedSessionId,
+        osNamedSessionId,
+        unnamedSessionId,
+        deletedDeviceSessionId,
+        noDeviceSessionId,
+        memberSessionId,
+        orgId,
+      };
+    });
+
+    // 1. Initial snapshot carries deviceName when present (preferring nickname over osName) and omits it when absent.
+    await t.action(internal.sessionSync.configureOrganization, { organizationId: setup.orgId });
+    await t.finishAllScheduledFunctions(() => {});
+
+    expect(pushes).toHaveLength(1);
+    const snapshot = Schema.decodeUnknownSync(SnapshotEventSchema)(firstOf(pushes).parsed);
+    const snapshotById = new Map(snapshot.event.sessions.map((session) => [String(session["sessionId"]), session]));
+    expect(snapshotById.size).toBe(5);
+
+    const snapNicknamed = Option.getOrThrow(Option.fromUndefinedOr(snapshotById.get(setup.nicknamedSessionId)));
+    expect(snapNicknamed).toMatchObject({ deviceId: setup.nicknamedDeviceId, deviceName: "Work Laptop" });
+    expect(Object.keys(snapNicknamed).sort()).toEqual(["accountId", "deviceId", "deviceName", "expiresAt", "orgTokenHash", "passkeys", "sessionId"]);
+
+    const snapOsNamed = Option.getOrThrow(Option.fromUndefinedOr(snapshotById.get(setup.osNamedSessionId)));
+    expect(snapOsNamed).toMatchObject({ deviceId: setup.osNamedDeviceId, deviceName: "Pixel 10 Pro" });
+    expect(Object.keys(snapOsNamed).sort()).toEqual(["accountId", "deviceId", "deviceName", "expiresAt", "orgTokenHash", "passkeys", "sessionId"]);
+
+    const snapUnnamed = Option.getOrThrow(Option.fromUndefinedOr(snapshotById.get(setup.unnamedSessionId)));
+    expect(snapUnnamed).toMatchObject({ deviceId: setup.unnamedDeviceId });
+    expect(Object.keys(snapUnnamed).sort()).toEqual(["accountId", "deviceId", "expiresAt", "orgTokenHash", "passkeys", "sessionId"]);
+
+    const snapDeletedDevice = Option.getOrThrow(Option.fromUndefinedOr(snapshotById.get(setup.deletedDeviceSessionId)));
+    expect(snapDeletedDevice).toMatchObject({ deviceId: setup.deletedDeviceId });
+    expect(Object.keys(snapDeletedDevice).sort()).toEqual(["accountId", "deviceId", "expiresAt", "orgTokenHash", "passkeys", "sessionId"]);
+
+    const snapNoDevice = Option.getOrThrow(Option.fromUndefinedOr(snapshotById.get(setup.noDeviceSessionId)));
+    expect(Object.keys(snapNoDevice).sort()).toEqual(["accountId", "expiresAt", "orgTokenHash", "passkeys", "sessionId"]);
+
+    // 2. Member add emits upsert carrying osName as deviceName.
+    await t.mutation(api.organizationMemberships.add, { sessionToken: nicknamedToken, name: "device-names-org", username: "member", role: "member" });
+    await t.finishAllScheduledFunctions(() => {});
+    expect(pushes).toHaveLength(2);
+    const memberUpsert = Schema.decodeUnknownSync(UpsertEventSchema)(lastOf(pushes).parsed);
+    expect(memberUpsert.event.session).toMatchObject({
+      sessionId: setup.memberSessionId,
+      accountId: setup.memberId,
+      deviceId: setup.memberDeviceId,
+      deviceName: "Member Workstation",
+    });
+    expect(Object.keys(memberUpsert.event.session).sort()).toEqual([
+      "accountId",
+      "deviceId",
+      "deviceName",
+      "expiresAt",
+      "orgTokenHash",
+      "passkeys",
+      "sessionId",
+    ]);
+
+    // 3. Coarse renewal upserts reflect updated nickname, fallback to osName when cleared, and omit deviceName on unnamed/missing devices.
+    await t.mutation(api.linkedDevices.rename, { sessionToken: nicknamedToken, deviceId: setup.nicknamedDeviceId, name: "Studio Mac" });
+    await t.run(({ db }) => db.patch(setup.nicknamedSessionId, { lastSyncedExpiresAt: Date.now() + SESSION_MS - COARSE_RENEWAL_SYNC_MS - 1_000 }));
+    await t.mutation(api.sessions.renew, { sessionToken: nicknamedToken });
+    await t.finishAllScheduledFunctions(() => {});
+    const renamedUpsert = Schema.decodeUnknownSync(UpsertEventSchema)(lastOf(pushes).parsed);
+    expect(renamedUpsert.event.session).toMatchObject({
+      sessionId: setup.nicknamedSessionId,
+      deviceId: setup.nicknamedDeviceId,
+      deviceName: "Studio Mac",
+    });
+
+    await t.mutation(api.linkedDevices.rename, { sessionToken: nicknamedToken, deviceId: setup.nicknamedDeviceId, name: "" });
+    await t.run(({ db }) => db.patch(setup.nicknamedSessionId, { lastSyncedExpiresAt: Date.now() + SESSION_MS - COARSE_RENEWAL_SYNC_MS - 1_000 }));
+    await t.mutation(api.sessions.renew, { sessionToken: nicknamedToken });
+    await t.finishAllScheduledFunctions(() => {});
+    const clearedUpsert = Schema.decodeUnknownSync(UpsertEventSchema)(lastOf(pushes).parsed);
+    expect(clearedUpsert.event.session).toMatchObject({
+      sessionId: setup.nicknamedSessionId,
+      deviceId: setup.nicknamedDeviceId,
+      deviceName: "Alex's MacBook Pro",
+    });
+
+    await t.run(({ db }) => db.patch(setup.unnamedSessionId, { lastSyncedExpiresAt: Date.now() + SESSION_MS - COARSE_RENEWAL_SYNC_MS - 1_000 }));
+    await t.mutation(api.sessions.renew, { sessionToken: unnamedToken });
+    await t.finishAllScheduledFunctions(() => {});
+    const unnamedUpsert = Schema.decodeUnknownSync(UpsertEventSchema)(lastOf(pushes).parsed);
+    expect(unnamedUpsert.event.session).toMatchObject({
+      sessionId: setup.unnamedSessionId,
+      deviceId: setup.unnamedDeviceId,
+    });
+    expect(Object.keys(unnamedUpsert.event.session).sort()).toEqual(["accountId", "deviceId", "expiresAt", "orgTokenHash", "passkeys", "sessionId"]);
+
+    await t.run(({ db }) => db.patch(setup.deletedDeviceSessionId, { lastSyncedExpiresAt: Date.now() + SESSION_MS - COARSE_RENEWAL_SYNC_MS - 1_000 }));
+    await t.mutation(api.sessions.renew, { sessionToken: deletedDeviceToken });
+    await t.finishAllScheduledFunctions(() => {});
+    const deletedUpsert = Schema.decodeUnknownSync(UpsertEventSchema)(lastOf(pushes).parsed);
+    expect(deletedUpsert.event.session).toMatchObject({
+      sessionId: setup.deletedDeviceSessionId,
+      deviceId: setup.deletedDeviceId,
+    });
+    expect(Object.keys(deletedUpsert.event.session).sort()).toEqual(["accountId", "deviceId", "expiresAt", "orgTokenHash", "passkeys", "sessionId"]);
+
+    await t.run(({ db }) => db.patch(setup.noDeviceSessionId, { lastSyncedExpiresAt: Date.now() + SESSION_MS - COARSE_RENEWAL_SYNC_MS - 1_000 }));
+    await t.mutation(api.sessions.renew, { sessionToken: noDeviceToken });
+    await t.finishAllScheduledFunctions(() => {});
+    const noDeviceUpsert = Schema.decodeUnknownSync(UpsertEventSchema)(lastOf(pushes).parsed);
+    expect(Object.keys(noDeviceUpsert.event.session).sort()).toEqual(["accountId", "expiresAt", "orgTokenHash", "passkeys", "sessionId"]);
   });
 });
