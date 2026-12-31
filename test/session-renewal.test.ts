@@ -47,6 +47,47 @@ test("a person who only reads and opens daily stays signed in", async () => {
   }
 });
 
+test("a renewal writes the session only once it moves the end at least 15 minutes, and revoking still ends it at once", async () => {
+  setSystemTime(T0);
+  try {
+    const { t, session } = await fixture();
+    const minute = 60 * 1000;
+    setSystemTime(T0 + 14 * minute);
+    const unmoved = await present(session());
+    // Moving the end 14 minutes writes nothing: the row, and every cached read of it, stays as it was.
+    expect((await present(t.mutation(api.sessions.renew, args))).sessionExpiresAt).toBe(T0 + SESSION_MS);
+    expect(await present(session())).toEqual(unmoved);
+    // 15 minutes moves it to a day after this use.
+    setSystemTime(T0 + 15 * minute);
+    expect((await present(t.mutation(api.sessions.renew, args))).sessionExpiresAt).toBe(T0 + 15 * minute + SESSION_MS);
+    expect((await present(session())).expiresAt).toBe(T0 + 15 * minute + SESSION_MS);
+    // A session used last 14 minutes after its last write ends a day after that write, never later.
+    setSystemTime(T0 + 29 * minute);
+    await t.mutation(api.sessions.renew, args);
+    setSystemTime(T0 + 15 * minute + SESSION_MS);
+    expect(await maybe(t.query(api.accounts.me, args))).toEqual(Option.none());
+    expect(await maybe(t.mutation(api.sessions.renew, args))).toEqual(Option.none());
+    expect((await present(session())).expiresAt).toBe(T0 + 15 * minute + SESSION_MS);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("signing out ends a session at once, even right after a renewal that wrote nothing", async () => {
+  setSystemTime(T0);
+  try {
+    const { t, session } = await fixture();
+    setSystemTime(T0 + 60 * 1000);
+    await t.mutation(api.sessions.renew, args);
+    await t.mutation(api.sessions.signOut, args);
+    expect(Option.isSome(Option.fromNullishOr((await present(session())).revokedAt))).toBe(true);
+    expect(await maybe(t.query(api.accounts.me, args))).toEqual(Option.none());
+    expect(await maybe(t.mutation(api.sessions.renew, args))).toEqual(Option.none());
+  } finally {
+    setSystemTime();
+  }
+});
+
 test("a day of background reads alone leaves a session expired", async () => {
   setSystemTime(T0);
   try {
