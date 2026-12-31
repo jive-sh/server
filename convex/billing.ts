@@ -201,7 +201,12 @@ export const organizationLimitsTarget = internalQuery({
   },
 });
 
-/** Records a Convex usage-limits sync outcome when the organization still has the same tier and managed deployment. */
+/**
+ * Records a Convex usage-limits sync outcome when the organization still has the same tier and managed deployment. A sync
+ * that confirms limits already recorded as synced for that tier and deployment writes nothing, so the hourly retry
+ * (`convex/crons.ts`) doesn't rewrite every organization, and rerun every query reading it, each hour; `syncedAt` stays
+ * when they were first applied.
+ */
 export const recordUsageLimitsSync = internalMutation({
   args: {
     organizationId: v.id("organizations"),
@@ -217,6 +222,11 @@ export const recordUsageLimitsSync = internalMutation({
     if (Option.isNone(maybeServer) || maybeServer.value.url !== sync.deploymentUrl) return;
     const currentTier = effectiveBillingTier({ name: org.name, maybeBillingTier: Option.fromUndefinedOr(org.billingTier) });
     if (currentTier !== tier) return;
+    const isRecordedAsSynced = Option.exists(
+      Option.fromUndefinedOr(org.usageLimitsSync),
+      (stored) => stored.status === "synced" && stored.tier === sync.tier && stored.deploymentUrl === sync.deploymentUrl,
+    );
+    if (sync.status === "synced" && Option.isSome(Option.fromUndefinedOr(org.billingTier)) && isRecordedAsSynced) return;
     await ctx.db.patch(org._id, {
       ...(Option.isNone(Option.fromUndefinedOr(org.billingTier)) ? { billingTier: tier } : {}),
       usageLimitsSync: sync,
@@ -328,7 +338,11 @@ export const managedOrganizationsPage = internalQuery({
   },
 });
 
-/** Idempotently syncs Convex usage limits for every managed organization in Jive's Convex team. */
+/**
+ * Idempotently syncs Convex usage limits for every managed organization in Jive's Convex team. Runs after every deploy
+ * (`afterDeploy:run`) and every hour (`convex/crons.ts`), which applies a limit Convex refused or lost without a deploy.
+ * An organization whose sync throws counts as failed and the rest are still synced.
+ */
 export const syncAllOrganizationLimits = internalAction({
   args: {},
   returns: v.object({ synced: v.number(), failed: v.number(), skipped: v.boolean() }),
@@ -345,9 +359,15 @@ export const syncAllOrganizationLimits = internalAction({
         ...encodeCursor({ cursor: maybeCursor }),
       });
       for (const organizationId of page.organizationIds) {
-        const result: Infer<typeof syncOrganizationLimitsResult> = await ctx.runAction(internal.billing.syncOrganizationLimits, { organizationId });
-        if (result.status === "synced") synced += 1;
-        else if (result.status === "failed") failed += 1;
+        const syncOne = (): Promise<Infer<typeof syncOrganizationLimitsResult>> => ctx.runAction(internal.billing.syncOrganizationLimits, { organizationId });
+        const outcome = await Effect.runPromise(Effect.result(Effect.tryPromise(syncOne)));
+        if (Result.isFailure(outcome)) {
+          await Effect.runPromise(Effect.logError(`Failed to sync usage limits for organization ${organizationId}: ${String(outcome.failure.cause)}`));
+          failed += 1;
+          continue;
+        }
+        if (outcome.success.status === "synced") synced += 1;
+        else if (outcome.success.status === "failed") failed += 1;
       }
       maybeCursor = Option.fromNullOr(page.cursor);
     } while (Option.isSome(maybeCursor));

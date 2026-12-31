@@ -77,8 +77,7 @@ function fakeConvexUsageLimitsApi(initial: Readonly<Record<string, Array<ConvexU
   const requests: Array<RecordedRequest> = [];
   const conditions = { unreachable: false, refusing: new Set<string>() };
   let nextId = 1;
-  const refusal = () =>
-    Response.json({ code: "UsageLimitBelowCurrentUsage", message: "The limit is below this month's current usage." }, { status: 400 });
+  const refusal = () => Response.json({ code: "UsageLimitBelowCurrentUsage", message: "The limit is below this month's current usage." }, { status: 400 });
 
   restoreFetch = answerRequests(async (request) => {
     if (conditions.unreachable) throw new TypeError("socket closed");
@@ -488,16 +487,17 @@ describe("billing:organization and tier sync actions", () => {
       const { t, orgA, orgJive } = await setUp();
       const fake = fakeConvexUsageLimitsApi();
       expect(await runHourly(t)).toEqual({ synced: 2, failed: 0, skipped: false });
-      const recorded = await t.run(async (ctx) => [await ctx.db.get(orgA), await ctx.db.get(orgJive)]);
+      const organizations = () => t.run(async (ctx) => [await present(ctx.db.get(orgA)), await present(ctx.db.get(orgJive))]);
+      const recorded = await organizations();
 
       fake.requests.length = 0;
       at("2027-01-02T11:05:00Z");
       expect(await runHourly(t)).toEqual({ synced: 2, failed: 0, skipped: false });
       expect(fake.requests.map(({ method, url }) => `${method} ${url}`).toSorted()).toEqual([
-        `GET ${DEPLOYMENT_A}/api/v1/list_usage_limits`,
         `GET ${DEPLOYMENT_JIVE}/api/v1/list_usage_limits`,
+        `GET ${DEPLOYMENT_A}/api/v1/list_usage_limits`,
       ]);
-      expect(await t.run(async (ctx) => [await ctx.db.get(orgA), await ctx.db.get(orgJive)])).toEqual(recorded);
+      expect(await organizations()).toEqual(recorded);
       expect(await storedSyncOf(t, orgJive)).toEqual(Option.some(expect.objectContaining({ status: "synced", syncedAt: startedAt })));
 
       // Someone deletes jive-sh's database shutoff in Convex; the stored status still says synced.

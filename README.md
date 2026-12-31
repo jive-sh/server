@@ -332,10 +332,16 @@ be too low. A self-hosted organization is not listed.
   | Scale | 50 GB (warn 40 GB) | 25,000,000 (warn 20,000,000) | 50 GB (warn 40 GB) | 250 GB-hours (warn 200 GB-hours) |
 
   Managed organizations receive their tier limits immediately on creation (`organizationCreations:managed`), when an
-  administrator changes the tier (`billing:setOrganizationTier`), and idempotently on deploy (`afterDeploy:run` ->
-  `billing:syncAllOrganizationLimits`). `billing:organization({ sessionToken, name })` returns the organization's
-  hosting, active tier, every tier's limits, Convex sync status, and (for owners) current-month usage against active
-  limits.
+  administrator changes the tier (`billing:setOrganizationTier`), idempotently on deploy (`afterDeploy:run` ->
+  `billing:syncAllOrganizationLimits`), and every hour at minute 5 UTC (`convex/crons.ts`, the same action). The hourly
+  run applies a limit Convex refused (`UsageLimitBelowCurrentUsage` while the month's usage is already above it; Convex
+  resets its count on the 1st at 00:00 UTC, so the month's first run is 00:05), one it couldn't be reached for, and one
+  deleted in Convex while the stored status says synced, without a deploy. A run where every limit is already set makes
+  one `list_usage_limits` call per organization and writes nothing, so the synced status keeps the time the limits were
+  first applied; an organization whose sync throws counts as failed and the rest are still synced.
+  `billing:organization({ sessionToken, name })` returns the organization's hosting, active tier, every tier's limits,
+  Convex sync status (a refused limit shows as failed with Convex's reason and the time of the latest hourly attempt),
+  and (for owners) current-month usage against active limits.
 
 `organizations:connectorGroups({ sessionToken, name })` returns the organization’s connector categories,
 the installed systems in each, and the accounts and recorded resources under each connection. Only members
@@ -826,7 +832,7 @@ The current deploy manifest runs `afterDeploy:run`, which audits the provisionin
 `provisioningAudit:afterDeploy`, idempotently backfills missing organization UUIDs through
 `organizations:backfillMissingUuids`, schedules Cloudflare DNS reconciliation (`organizations:reconcileAllOrgDns`) when
 Cloudflare credentials are configured, and syncs managed organization usage limits through
-`billing:syncAllOrganizationLimits`.
+`billing:syncAllOrganizationLimits`, which `convex/crons.ts` also runs every hour.
 
 Until `codeRepositories.provision` and a CLI call that creates a connection exist, a deployment admin registers
 repositories and connections by hand.
