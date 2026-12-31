@@ -113,3 +113,25 @@ test("each minute adds new names from every convention, keeps the first-seen tim
     setSystemTime();
   }
 });
+
+test("a minute in which npm lists the same names as the last complete walk leaves the stored names unread and unchanged", async () => {
+  const names = ["jive-agentic-workflow-alpha", "jive-connector-dns-x"];
+  const npm = fakeNpm(names);
+  try {
+    const { t, refresh, entries } = await fixture();
+    expect(await refresh()).toBe(2);
+    // A row only the indexer's reconciliation would remove: still there after a minute in which npm's names are unchanged,
+    // which shows that minute neither reread nor rewrote the stored names.
+    const stray = "jive-connector-never-listed";
+    await t.run(({ db }) => db.insert("publicPackageNames", { name: stray, kind: "connector", firstSeenAt: 1 }));
+    expect(await refresh()).toBe(0);
+    expect((await entries()).map(({ name }) => name)).toEqual([...names, stray].sort());
+
+    // A changed answer runs the whole reconciliation again: it adds the new name and removes what npm doesn't list.
+    names.push("jive-abstract-next");
+    expect(await refresh()).toBe(1);
+    expect((await entries()).map(({ name }) => name)).toEqual(["jive-abstract-next", "jive-agentic-workflow-alpha", "jive-connector-dns-x"]);
+  } finally {
+    npm.restore();
+  }
+});
