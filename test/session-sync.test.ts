@@ -1047,17 +1047,8 @@ describe("passkey sync to organizations", () => {
       credentialId: "cred-3",
       publicKey: "cose-3",
     });
-    await t.finishInProgressScheduledFunctions();
+    await t.finishAllScheduledFunctions(() => {});
 
-    const pendingAfter503 = await t.run(async ({ db }) =>
-      db
-        .query("orgSessionSyncOutbox")
-        .withIndex("by_organization_and_seq", (q) => q.eq("organizationId", setup.orgId))
-        .take(10),
-    );
-    if (pendingAfter503.length > 0 && firstOf(pendingAfter503).attempts === 0) {
-      expect(await t.action(internal.sessionSync.drainOrganization, { organizationId: setup.orgId })).toEqual({ delivered: 0, failed: true });
-    }
     const stillQueued = await t.run(async ({ db }) =>
       db
         .query("orgSessionSyncOutbox")
@@ -1065,6 +1056,7 @@ describe("passkey sync to organizations", () => {
         .take(10),
     );
     expect(stillQueued).toHaveLength(1);
+    expect(firstOf(stillQueued).attempts).toBe(1);
     expect(firstOf(stillQueued).event).toEqual({ kind: "syncPasskeys", accountId: setup.accountId });
 
     // Once the org recovers (200), retry delivers `syncPasskeys` cleanly.
@@ -1073,6 +1065,7 @@ describe("passkey sync to organizations", () => {
       for (const row of stillQueued) await db.patch(row._id, { nextAttemptAt: 0 });
     });
     expect(await t.action(internal.sessionSync.drainOrganization, { organizationId: setup.orgId })).toEqual({ delivered: 1, failed: false });
+    await t.finishAllScheduledFunctions(() => {});
     expect(lastOf(pushes).parsed).toMatchObject({
       event: {
         kind: "syncPasskeys",
