@@ -4,8 +4,7 @@ import { Option, Struct } from "effect";
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalMutation, internalQuery, type DatabaseReader, type MutationCtx } from "./_generated/server";
-import { allowedOrigins } from "./model/androidApps";
-import { relyingParty, run } from "./model/ceremony";
+import { currentWebsite, run, verifiedNewPasskey, verifyPasskeyAnswer } from "./model/ceremony";
 import { typedNickname } from "./model/machines";
 import { usernameFor } from "./model/naming";
 import { isUsernameTaken, usernameOf } from "./model/usernames";
@@ -20,7 +19,8 @@ import { approveSignInRequest } from "./model/signInRequests";
 import { UPDATE_FOR_SESSIONS } from "./model/sessionAdmins";
 import { challengePurpose } from "./schema";
 import { SESSION_TOKEN_PREFIX, mintSecret, sha256Hex } from "./model/tokens";
-import { authenticationOptions, claimedCredentialId, registrationOptions as creationOptions, verifyAuthentication, verifyRegistration } from "./model/webAuthn";
+import { authenticationOptions, claimedCredentialId, registrationOptions as creationOptions } from "./model/webAuthn";
+import { promptedRelyingPartyId } from "./model/websiteDomain";
 
 /**
  * Passkey registration and sign-in for people, relying party `jive.sh`. Each ceremony is two calls: options,
@@ -58,7 +58,7 @@ export const registrationOptions = action({
   args: {},
   returns: v.object({ options: v.any() }),
   handler: async (ctx) => {
-    const party = await relyingParty();
+    const maybeRelyingPartyId = promptedRelyingPartyId(await currentWebsite());
     // The user handle is drawn before the account exists, because the authenticator stores it and the handle is
     // derived from it. A derived handle can collide, so a fresh one is drawn while it is taken.
     let webAuthnUserId = crypto.randomUUID();
@@ -73,7 +73,7 @@ export const registrationOptions = action({
       purpose: "registration",
       registration: { webAuthnUserId, username },
     });
-    return { options: await run(creationOptions({ relyingParty: party, challenge, webAuthnUserId, username, excludeCredentialIds: [] })) };
+    return { options: await run(creationOptions({ maybeRelyingPartyId, challenge, webAuthnUserId, username, excludeCredentialIds: [] })) };
   },
 });
 
@@ -100,7 +100,7 @@ export const register = action({
   args: { challenge: v.string(), response: v.any(), ...approvedRequest.fields },
   returns: sessionOpened,
   handler: async (ctx, { challenge, response, ...request }) => {
-    const party = await relyingParty();
+    const website = await currentWebsite();
     const maybeSpent = Option.fromNullOr(
       await ctx.runMutation(internal.auth.spendChallenge, { challengeHash: await sha256Hex(challenge), purpose: "registration" }),
     );
@@ -108,8 +108,7 @@ export const register = action({
       Option.flatMapNullishOr(maybeSpent, (spent) => spent.registration),
       promptExpired,
     );
-    const expectedOrigins = await run(allowedOrigins({ relyingParty: party, response }));
-    const passkey = await run(verifyRegistration({ relyingParty: party, expectedOrigins, challenge, response }));
+    const passkey = await verifiedNewPasskey({ website, challenge, response });
     const sessionToken = mintSecret(SESSION_TOKEN_PREFIX);
     const maybeSealedOrgMaster = await sealOrgMasterForSession(sessionToken);
     const { expiresAt } = await ctx.runMutation(internal.auth.createAccount, {
@@ -130,10 +129,10 @@ export const signInOptions = action({
   args: {},
   returns: v.object({ options: v.any() }),
   handler: async (ctx) => {
-    const party = await relyingParty();
+    const maybeRelyingPartyId = promptedRelyingPartyId(await currentWebsite());
     const challenge = mintSecret("");
     await ctx.runMutation(internal.auth.storeChallenge, { challengeHash: await sha256Hex(challenge), purpose: "signIn" });
-    return { options: await run(authenticationOptions({ relyingParty: party, challenge, allowCredentialIds: [] })) };
+    return { options: await run(authenticationOptions({ maybeRelyingPartyId, challenge, allowCredentialIds: [] })) };
   },
 });
 
@@ -142,7 +141,7 @@ export const signIn = action({
   args: { challenge: v.string(), response: v.any(), ...approvedRequest.fields },
   returns: sessionOpened,
   handler: async (ctx, { challenge, response, ...request }) => {
-    const party = await relyingParty();
+    const website = await currentWebsite();
     Option.getOrThrowWith(
       Option.fromNullOr(await ctx.runMutation(internal.auth.spendChallenge, { challengeHash: await sha256Hex(challenge), purpose: "signIn" })),
       promptExpired,
@@ -150,8 +149,7 @@ export const signIn = action({
     // The same answer as a bad signature: whether a passkey is registered is not for an anonymous caller to learn.
     const credentialId = Option.getOrThrowWith(claimedCredentialId(response), notRegistered);
     const passkey = Option.getOrThrowWith(Option.fromNullOr(await ctx.runQuery(internal.auth.passkeyByCredentialId, { credentialId })), notRegistered);
-    const expectedOrigins = await run(allowedOrigins({ relyingParty: party, response }));
-    await run(verifyAuthentication({ relyingParty: party, expectedOrigins, challenge, response, passkey }));
+    await verifyPasskeyAnswer({ website, challenge, response, passkey });
     const sessionToken = mintSecret(SESSION_TOKEN_PREFIX);
     const maybeSealedOrgMaster = await sealOrgMasterForSession(sessionToken);
     const opened = await ctx.runMutation(internal.auth.openSession, {
@@ -178,7 +176,7 @@ export const addPasskeyOptions = action({
   args: { sessionToken: v.string() },
   returns: v.object({ options: v.any() }),
   handler: async (ctx, { sessionToken }) => {
-    const party = await relyingParty();
+    const maybeRelyingPartyId = promptedRelyingPartyId(await currentWebsite());
     const account = Option.getOrThrowWith(Option.fromNullOr(await ctx.runMutation(internal.auth.accountOfSession, { sessionToken })), sessionEnded);
     const { authorizedBy } = Option.getOrThrowWith(
       Option.fromNullOr(await ctx.runQuery(internal.keychain.phoneLinkAuthorization, { sessionToken })),
@@ -196,7 +194,7 @@ export const addPasskeyOptions = action({
     return {
       options: await run(
         creationOptions({
-          relyingParty: party,
+          maybeRelyingPartyId,
           challenge,
           webAuthnUserId: account.webAuthnUserId,
           username: account.username,
@@ -215,7 +213,7 @@ export const addPasskey = action({
   args: { sessionToken: v.string(), challenge: v.string(), response: v.any(), name: v.optional(v.string()) },
   returns: v.null(),
   handler: async (ctx, { sessionToken, challenge, response, ...named }) => {
-    const party = await relyingParty();
+    const website = await currentWebsite();
     const account = Option.getOrThrowWith(Option.fromNullOr(await ctx.runMutation(internal.auth.accountOfSession, { sessionToken })), sessionEnded);
     const spent = Option.getOrThrowWith(
       Option.fromNullOr(await ctx.runMutation(internal.auth.spendChallenge, { challengeHash: await sha256Hex(challenge), purpose: "addPasskey" })),
@@ -228,8 +226,7 @@ export const addPasskey = action({
       !Option.contains(Option.fromUndefinedOr(spent.sessionId), account.sessionId)
     )
       throw sessionEnded();
-    const expectedOrigins = await run(allowedOrigins({ relyingParty: party, response }));
-    const passkey = await run(verifyRegistration({ relyingParty: party, expectedOrigins, challenge, response }));
+    const passkey = await verifiedNewPasskey({ website, challenge, response });
     const phoneLink = Option.contains(Option.fromUndefinedOr(spent.phoneLink), true);
     await ctx.runMutation(internal.auth.attachPasskey, { sessionToken, authorizedBy, phoneLink, ...named, ...passkey });
   },
@@ -286,6 +283,7 @@ export const attachPasskey = internalMutation({
     phoneLink: v.boolean(),
     credentialId: v.string(),
     publicKey: v.string(),
+    relyingPartyId: v.optional(v.string()),
     name: v.optional(v.string()),
   },
   returns: v.null(),
@@ -300,7 +298,14 @@ export const attachPasskey = internalMutation({
     }
     if (await isRegistered(ctx.db, credentialId)) throw new ConvexError("That passkey is already registered.");
     const maybeName = Option.flatMap(Option.fromUndefinedOr(named.name), typedNickname);
-    await ctx.db.insert("passkeys", { accountId, credentialId, publicKey, createdAt: Date.now(), ...optionalField("name", maybeName) });
+    await ctx.db.insert("passkeys", {
+      accountId,
+      credentialId,
+      publicKey,
+      createdAt: Date.now(),
+      ...Struct.pick(named, ["relyingPartyId"]),
+      ...optionalField("name", maybeName),
+    });
     await enqueueAccountPasskeysSync(syncCtxOf(ctx), { accountId });
   },
 });
@@ -375,7 +380,16 @@ export const spendChallenge = internalMutation({
 
 export const passkeyByCredentialId = internalQuery({
   args: { credentialId: v.string() },
-  returns: v.union(v.null(), v.object({ passkeyId: v.id("passkeys"), accountId: v.id("accounts"), credentialId: v.string(), publicKey: v.string() })),
+  returns: v.union(
+    v.null(),
+    v.object({
+      passkeyId: v.id("passkeys"),
+      accountId: v.id("accounts"),
+      credentialId: v.string(),
+      publicKey: v.string(),
+      relyingPartyId: v.optional(v.string()),
+    }),
+  ),
   handler: async (ctx, { credentialId }) =>
     Option.match(
       Option.fromNullOr(
@@ -386,7 +400,7 @@ export const passkeyByCredentialId = internalQuery({
       ),
       {
         onNone: () => {},
-        onSome: (passkey) => ({ passkeyId: passkey._id, accountId: passkey.accountId, credentialId: passkey.credentialId, publicKey: passkey.publicKey }),
+        onSome: (passkey) => ({ passkeyId: passkey._id, ...Struct.pick(passkey, ["accountId", "credentialId", "publicKey", "relyingPartyId"]) }),
       },
     ),
 });
@@ -452,6 +466,7 @@ export const createAccount = internalMutation({
     username: v.string(),
     credentialId: v.string(),
     publicKey: v.string(),
+    relyingPartyId: v.optional(v.string()),
     tokenHash: v.string(),
     ...sealedOrgMasterFields,
     ...approvedRequest.fields,
@@ -464,7 +479,7 @@ export const createAccount = internalMutation({
     if (await isRegistered(ctx.db, credentialId)) throw new ConvexError("That passkey is already registered. Sign in instead.");
     const now = Date.now();
     const accountId = await ctx.db.insert("accounts", { username, webAuthnUserId, createdAt: now });
-    const passkeyId = await ctx.db.insert("passkeys", { accountId, credentialId, publicKey, createdAt: now });
+    const passkeyId = await ctx.db.insert("passkeys", { accountId, credentialId, publicKey, createdAt: now, ...Struct.pick(request, ["relyingPartyId"]) });
     const { expiresAt } = await insertSession(ctx, {
       accountId,
       passkeyId,

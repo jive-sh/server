@@ -2,7 +2,7 @@
   "$schema": "./package.schema.json",
   "name": "@jive-sh/server",
   "description": "Jive's central server: the Convex backend that holds accounts, passkeys and sessions, organizations, code repositories, connections and packages; people sign in with jive.sh passkeys, programs through sign-in requests, and pipelines provision packages with their GitHub Actions ID token.",
-  "version": "0.91.0",
+  "version": "0.92.0",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -38,7 +38,7 @@
     "@types/friendly-words": "^1.2.2",
     "@types/validate-npm-package-name": "^4.0.2",
     "convex-test": "^0.0.75",
-    "jive-abstract-backend-convex": "0.16.1"
+    "jive-abstract-backend-convex": "0.20.2"
   },
   "overrides": {
     "effect": "4.1.7",
@@ -59,6 +59,16 @@
             "WORKER_REPORT_URL": { "value": "https://adventurous-viper-740.convex.site/connectors/compute/digitalocean/worker-report" }
           },
           "customDomains": []
+        },
+        "Preview": {
+          "environmentVariables": {
+            "WEBSITE_DOMAIN": { "value": "jive-sh--*.expo.app" },
+            "CONNECTION_KEY": { "generateOnce": { "type": "randomBytes", "bytes": 32, "prefix": "1:" } },
+            "GITHUB_ACTIONS_JWKS": { "value": "https://token.actions.githubusercontent.com/.well-known/jwks" },
+            "DISABLE_CONVEX_PACKAGE_INDEXER": { "value": "true" }
+          },
+          "customDomains": [],
+          "credential": "CONVEX_TEAM_ACCESS_TOKEN"
         }
       },
       "afterDeploy": { "function": "afterDeploy:run" },

@@ -1,5 +1,5 @@
 import { generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse } from "@simplewebauthn/server";
-import { Data, Effect, Option, Schema, SchemaIssue, pipe } from "effect";
+import { Data, Effect, Option, Schema, SchemaIssue, Struct, pipe } from "effect";
 import { optionalField } from "./optionalField";
 import { fromBase64Url, toBase64Url } from "./tokens";
 
@@ -7,7 +7,7 @@ import { fromBase64Url, toBase64Url } from "./tokens";
  * Passkey ceremonies through `@simplewebauthn/server` (Web Crypto only), run in actions. The relying party is
  * the website's registrable domain, `jive.sh` in production, so the passkeys skill-sync registered on
  * `*.jive.sh` pages work here too. The accepted origins are the website's own and the Android apps its asset links
- * grant its passkeys to (`androidApps.ts`).
+ * grant its passkeys to (`androidApps.ts`). A pull request's server has a website for each preview (`websiteDomain.ts`).
  *
  * Every passkey is discoverable (`residentKey: "required"`), so signing in needs no username, and user
  * verification is required, so a sign-in proves a person, not only a device.
@@ -73,6 +73,21 @@ const decodeResponse = <A>(
 ): Effect.Effect<A, CeremonyFailed> =>
   Effect.mapError(Schema.decodeUnknownEffect(schema)(input.response), ({ issue }) => failed(input.ceremony, formatIssue(issue)));
 
+const WithClientData = Schema.Struct({ response: Schema.Struct({ clientDataJSON: Schema.String }) });
+const ClientData = Schema.fromJsonString(Schema.Struct({ origin: Schema.String }));
+
+/** The origin the authenticator signed over, in the response's `clientDataJSON`, before anything is verified; none when it can't be read. */
+export const signedOriginOf = (response: unknown): Option.Option<string> =>
+  pipe(
+    Schema.decodeUnknownOption(WithClientData)(response),
+    Option.flatMap(({ response: { clientDataJSON } }) => Option.liftThrowable(atob)(clientDataJSON.replaceAll("-", "+").replaceAll("_", "/"))),
+    Option.flatMap(Schema.decodeUnknownOption(ClientData)),
+    Option.map(({ origin }) => origin),
+  );
+
+/** What the library is told where a prompt names no relying party, since it takes a name; the prompt then leaves it out. */
+const UNNAMED = "unnamed.invalid";
+
 /** Options as JSON: the library sets fields it leaves empty (`extensions`), which Convex's return validation refuses. */
 const asJson = (options: object): unknown => Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))(JSON.stringify(options));
 
@@ -81,7 +96,8 @@ const asJson = (options: object): unknown => Schema.decodeUnknownSync(Schema.fro
  * base64url-encode its UTF-8, and the browser would sign a challenge other than the one stored.
  */
 export function registrationOptions(input: {
-  readonly relyingParty: RelyingParty;
+  /** None leaves it out, and the browser takes the hostname of the page it is on. */
+  readonly maybeRelyingPartyId: Option.Option<string>;
   readonly challenge: string;
   readonly webAuthnUserId: string;
   readonly username: string;
@@ -91,7 +107,7 @@ export function registrationOptions(input: {
   return Effect.map(
     Effect.promise(() =>
       generateRegistrationOptions({
-        rpID: input.relyingParty.id,
+        rpID: Option.getOrElse(input.maybeRelyingPartyId, () => UNNAMED),
         rpName: "Jive",
         userName: input.username,
         userID: new TextEncoder().encode(input.webAuthnUserId),
@@ -101,7 +117,7 @@ export function registrationOptions(input: {
         excludeCredentials: input.excludeCredentialIds.map((id) => ({ id })),
       }),
     ),
-    asJson,
+    (options) => asJson(Option.isSome(input.maybeRelyingPartyId) ? options : { ...options, rp: Struct.omit(options.rp, ["id"]) }),
   );
 }
 
@@ -136,20 +152,21 @@ export function verifyRegistration(input: {
  * `jive.sh`; authorizing a change to an account lists that account's.
  */
 export function authenticationOptions(input: {
-  readonly relyingParty: RelyingParty;
+  /** None leaves it out, and the browser takes the hostname of the page it is on. */
+  readonly maybeRelyingPartyId: Option.Option<string>;
   readonly challenge: string;
   readonly allowCredentialIds: ReadonlyArray<string>;
 }): Effect.Effect<unknown> {
   return Effect.map(
     Effect.promise(() =>
       generateAuthenticationOptions({
-        rpID: input.relyingParty.id,
+        rpID: Option.getOrElse(input.maybeRelyingPartyId, () => UNNAMED),
         challenge: fromBase64Url(input.challenge),
         allowCredentials: input.allowCredentialIds.map((id) => ({ id })),
         userVerification: "required",
       }),
     ),
-    asJson,
+    (options) => asJson(Option.isSome(input.maybeRelyingPartyId) ? options : Struct.omit(options, ["rpId"])),
   );
 }
 
