@@ -4,6 +4,7 @@ import { components, internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { action, internalAction, internalMutation, internalQuery, mutation, query, type ActionCtx, type DatabaseReader } from "./_generated/server";
 import { snapshotOf } from "./organizationSnapshots";
+import { storageOf } from "./organizationStorage";
 import {
   CONVEX_DEPLOYMENT_IMPLEMENTATION,
   convexServer,
@@ -19,7 +20,7 @@ import { deployTargetOf } from "./model/deployTarget";
 import { documentOf, everyDocument } from "./model/documents";
 import { memberOf } from "./model/memberOrganization";
 import { optionalField } from "./model/optionalField";
-import { billingOf, measuredBilling } from "./model/organizationBilling";
+import { billingOf, measuredBilling, withStorage } from "./model/organizationBilling";
 import {
   organizationConnector,
   organizationConnectorGroups,
@@ -1028,11 +1029,15 @@ export const billingSnapshot = query({
     if (Option.isSome(maybeAnswer)) return maybeAnswer.value;
     if (Option.isNone(readableServer(maybeServer))) return UNAVAILABLE_USAGE;
     const maybeRead = Option.flatMapNullishOr(await snapshotOf(ctx.db, organization._id), (snapshot) => snapshot.billing);
+    const maybeStorage = await storageOf(ctx.db, { organizationId: organization._id, maybeServer });
     return Option.match(
       Option.filter(maybeRead, ({ target }) => isTargetOf(maybeServer, target)),
       {
         onNone: () => {},
-        onSome: ({ month, value }) => (month === utcMonth(Date.now()) ? { hosting: "managed" as const, usage: value } : UNAVAILABLE_USAGE),
+        onSome: ({ month, value }) =>
+          month !== utcMonth(Date.now())
+            ? UNAVAILABLE_USAGE
+            : { hosting: "managed" as const, usage: value.status === "unavailable" ? value : withStorage(value, { maybeStorage, now: Date.now() }) },
       },
     );
   },

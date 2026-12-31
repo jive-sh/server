@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import type { FunctionArgs } from "convex/server";
 import { internal, api } from "../convex/_generated/api";
@@ -321,7 +321,10 @@ describe("central workflow-count polling is removed", () => {
   test("organizationSnapshots:refresh only queries deployment usage and never queries installedWorkflows", async () => {
     const { t } = await fixture();
     const requests = serve(() => Response.json(USAGE));
-    await t.action(internal.organizationSnapshots.refresh, {});
+    // Past the first five minutes of the hour, so the hourly storage read (test/storage-figures.test.ts) isn't started.
+    const now = new Date();
+    setSystemTime(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), now.getUTCHours(), 30));
+    await t.action(internal.organizationSnapshots.refresh, {}).finally(() => setSystemTime());
     expect(requests.length).toBeGreaterThan(0);
     for (const request of requests) {
       expect(request.url).toEndWith("/api/v1/get_current_usage");

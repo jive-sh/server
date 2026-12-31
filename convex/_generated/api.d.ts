@@ -222,6 +222,7 @@ export declare const api: {
                 lines: Array<{
                   included?: number;
                   label: string;
+                  measuredOn?: number;
                   projectedCost?: number;
                   projectedValue?: number;
                   unit: string;
@@ -996,6 +997,7 @@ export declare const api: {
                 lines: Array<{
                   included?: number;
                   label: string;
+                  measuredOn?: number;
                   projectedCost?: number;
                   projectedValue?: number;
                   unit: string;
@@ -1025,6 +1027,7 @@ export declare const api: {
                 lines: Array<{
                   included?: number;
                   label: string;
+                  measuredOn?: number;
                   projectedCost?: number;
                   projectedValue?: number;
                   unit: string;
@@ -2827,6 +2830,7 @@ export declare const internal: {
                 lines: Array<{
                   included?: number;
                   label: string;
+                  measuredOn?: number;
                   projectedCost?: number;
                   projectedValue?: number;
                   unit: string;
@@ -2850,10 +2854,51 @@ export declare const internal: {
       {
         cursor: string | null;
         targets: Array<{
+          name: string;
           organizationId: Id<"organizations">;
           target: { team: number; url: string };
         }>;
       }
+    >;
+  };
+  organizationStorage: {
+    record: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        organizationId: Id<"organizations">;
+        storage: {
+          database?: { bytes: number; measuredOn: number };
+          file?: { bytes: number; measuredOn: number };
+          search?: { bytes: number; measuredOn: number };
+        };
+        target: { team: number; url: string };
+      },
+      null
+    >;
+    recordAccess: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        checkedAt: number;
+        outcome:
+          | { status: "accepted" }
+          | { httpStatus: number; status: "refused" }
+          | { reason: string; status: "failed" };
+      },
+      null
+    >;
+    refresh: FunctionReference<
+      "action",
+      "internal",
+      {
+        targets: Array<{
+          name: string;
+          organizationId: Id<"organizations">;
+          target: { team: number; url: string };
+        }>;
+      },
+      null
     >;
   };
   packageIndex: {

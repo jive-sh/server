@@ -323,12 +323,28 @@ be too low. A self-hosted organization is not listed.
 - `organizations:billing` answers the hosting and, to an owner, a managed server's usage this month by label, with its
   projected cost (`convex/model/organizationBilling.ts`): use so far carried to the month's end at the prices in
   `convex/model/convexPrices.ts`, which names their source and the day they were read. Included amounts are the team's,
-  so organizations that together exceed one cost more than their projections add up to. Convex reports no storage figure,
-  so storage is listed without one and is in no cost.
+  so organizations that together exceed one cost more than their projections add up to. Convex's documented usage API
+  reports no storage figure, so this live read lists database, file and search storage without one.
 - `organizations:billingSnapshot` is a query for subscriptions answering the same billing shape, with `null` while the
   first read of the current deployment is outstanding. Jive samples managed billing every five minutes and at the UTC
   month boundary (`convex/organizationSnapshots.ts`). Central server workflow-count polling was removed; each
   organization's installed workflows are read directly from that organization's own Convex server.
+- **Storage figures** (`convex/organizationStorage.ts`, `convex/model/convexStorageUsage.ts`). `billing:organization`
+  and `organizations:billingSnapshot` fill the database, file and search storage lines with what Convex last measured
+  of the organization's project: `value` and `projectedValue` in GB (1024³ bytes, as Convex's dashboard shows them),
+  their cost past the plan's included amount, which joins `projectedCost` when that total is known, and `measuredOn`,
+  the UTC day Convex measured it on, as that day's first instant. A line with no figure, or one measured more than three
+  days ago, keeps no `value` and is unknown. The figures come from the undocumented usage endpoint Convex's dashboard
+  uses (`GET https://api.convex.dev/api/dashboard/teams/<team>/usage/query`), asked with Jive's team access token. Each
+  managed organization is its own project, so a project's figures are the organization's, any dev deployment in it
+  included. Only complete UTC days are read (the last seven up to yesterday). Convex sends no row for a kind a project
+  holds none of, so an empty file or search answer is 0 on the database's latest day, and unknown when the database
+  answer is empty too. Each query's answer is decoded exactly,
+  and any other shape, a row of another project or day, or no answer within 10 seconds gives no figure. The first
+  `organizationSnapshots:refresh` of each UTC hour starts `organizationStorage:refresh` for the organizations it read.
+  That read rewrites an organization's `organizationStorage` row only when a figure changed, and records in the one
+  `convexDashboardUsageAccess` row how the endpoint answered: `accepted`, `refused` with Convex's HTTP status (the first
+  refusal ends the hour's read), or `failed` with Jive's reason. Neither row holds the token or Convex's reply.
 - **Organization usage-limit tiers and Convex Deployment Usage Limits sync** (`convex/model/billingTiers.ts`,
   `convex/model/convexUsageLimits.ts`, `convex/billing.ts`): `@jive-sh/server` is the single source of truth for
   monthly per-deployment Convex usage-limit tiers (exported through `@jive-sh/server-client` as `BILLING_TIERS`),

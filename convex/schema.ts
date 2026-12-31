@@ -1,6 +1,7 @@
 import { signInCaller } from "./model/signInCallers";
 import { connectorOAuthRequests } from "./model/connectorOAuth";
 import { organizationSnapshot } from "./model/organizationSnapshot";
+import { dashboardUsageAccess, organizationStorage } from "./model/organizationStorage";
 import { activeFeedbackVote, feedbackKind, feedbackSection, feedbackTarget } from "./model/feedbackValues";
 import { accountPreferences } from "./model/accountPreferences";
 import { defineSchema, defineTable } from "convex/server";
@@ -91,6 +92,8 @@ export const pipelineJob = v.object({
  */
 export default defineSchema({
   organizationSnapshots: defineTable(organizationSnapshot).index("by_organization", ["organizationId"]),
+  organizationStorage: defineTable(organizationStorage).index("by_organization", ["organizationId"]),
+  convexDashboardUsageAccess: defineTable(dashboardUsageAccess),
   publicPackageNames: defineTable({
     name: v.string(),
     kind: packageKind,
