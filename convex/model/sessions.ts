@@ -1,6 +1,6 @@
 import type { Scheduler } from "convex/server";
 import { ConvexError } from "convex/values";
-import { Array as Arr, Effect, Option, Result, Schema, pipe } from "effect";
+import { Array as Arr, Effect, Option, Result, Schema } from "effect";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
 import { documentOf, everyDocument } from "./documents";
@@ -24,6 +24,13 @@ import { sha256Hex } from "./tokens";
  * at least once a day never ends.
  */
 export const SESSION_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The least a use moves a session row's `expiresAt` before the row is written (`extendLiveSession`). A use that moves it
+ * less writes only the exact end, to `sessionEnds`, so each query that read the row stays cached while the session still
+ * lasts a day after its last use. The exact end is always less than a step past the row's.
+ */
+export const RENEWAL_STEP_MS = 15 * 60 * 1000;
 
 /** What a call made with a token that opens no live session refuses with. */
 export const NOT_SIGNED_IN = "The session token opens no live session. Sign in again.";
@@ -84,14 +91,26 @@ export const isRevoked = (session: Pick<Doc<"sessions">, "revokedAt">): boolean 
 /** The index range of the sessions nobody revoked. */
 const encodeNotRevoked = Schema.encodeSync(Schema.Tuple([Schema.Literal("revokedAt"), Schema.OptionFromUndefinedOr(Schema.Never)]));
 
-/** The live sessions of the account, the first to expire first. A session leaves the range as soon as it is revoked. */
-const liveSessionRangeOfAccount = (db: DatabaseReader, accountId: Id<"accounts">) =>
+/** The earliest a session row's `expiresAt` can be while the session is live, since its exact end is less than a step past it. */
+const earliestLiveRowEnd = (): number => Date.now() - RENEWAL_STEP_MS;
+
+/** The account's unrevoked sessions whose row ends after `after`, the first to expire first. A session leaves it once revoked. */
+const accountSessionsEndingAfter = (db: DatabaseReader, accountId: Id<"accounts">, after: number) =>
   db.query("sessions").withIndex("by_account_revocation_and_expiry", (q) =>
     q
       .eq("accountId", accountId)
       .eq(...encodeNotRevoked(["revokedAt", Option.none()]))
-      .gt("expiresAt", Date.now()),
+      .gt("expiresAt", after),
   );
+
+/**
+ * Every session of the account that may be live, the first to expire first: besides the live ones, those whose exact end
+ * passed within the last step. `liveAmong` keeps the live ones.
+ */
+const liveSessionRangeOfAccount = (db: DatabaseReader, accountId: Id<"accounts">) => accountSessionsEndingAfter(db, accountId, earliestLiveRowEnd());
+
+/** The most sessions of one account or device whose row ended within the last step that a presence check reads. */
+const MOST_ENDED_IN_LAST_STEP = 256;
 
 /** A session's place in `liveSessionRangeOfAccount`: its expiry, then its creation time for sessions that expire together. */
 export interface LiveSessionPosition {
@@ -111,9 +130,9 @@ export async function liveSessionsOfAccountAfter(
   const { accountId, maybeAfter, limit } = input;
   if (Option.isNone(maybeAfter)) return await liveSessionRangeOfAccount(db, accountId).take(limit);
   const { expiresAt, creationTime } = maybeAfter.value;
-  const now = Date.now();
+  const earliest = earliestLiveRowEnd();
   const expiringTogether =
-    expiresAt > now
+    expiresAt > earliest
       ? await db
           .query("sessions")
           .withIndex("by_account_revocation_and_expiry", (q) =>
@@ -132,35 +151,44 @@ export async function liveSessionsOfAccountAfter(
       q
         .eq("accountId", accountId)
         .eq(...encodeNotRevoked(["revokedAt", Option.none()]))
-        .gt("expiresAt", Math.max(expiresAt, now)),
+        .gt("expiresAt", Math.max(expiresAt, earliest)),
     )
     .take(limit - expiringTogether.length);
   return [...expiringTogether, ...expiringLater];
 }
 
 /** Every live session of the account, the first to expire first. */
-export const liveSessionsOfAccount = (db: DatabaseReader, accountId: Id<"accounts">): Promise<ReadonlyArray<Doc<"sessions">>> =>
-  everyDocument(liveSessionRangeOfAccount(db, accountId), "live sessions on this account");
+export const liveSessionsOfAccount = async (db: DatabaseReader, accountId: Id<"accounts">): Promise<ReadonlyArray<Doc<"sessions">>> =>
+  await liveAmong(db, await everyDocument(liveSessionRangeOfAccount(db, accountId), "live sessions on this account"));
 
-/** Whether the account has a live session, from one read. */
+/** Whether the account has a live session: one whose row ends after now, or one ended within the last step whose exact end is ahead. */
 export const hasLiveSession = async (db: DatabaseReader, accountId: Id<"accounts">): Promise<boolean> =>
-  Option.isSome(Option.fromNullOr(await liveSessionRangeOfAccount(db, accountId).first()));
+  Option.isSome(Option.fromNullOr(await accountSessionsEndingAfter(db, accountId, Date.now()).first())) ||
+  (await liveAmong(db, await liveSessionRangeOfAccount(db, accountId).take(MOST_ENDED_IN_LAST_STEP))).length > 0;
 
 const DeviceId = Schema.declare((value: unknown): value is Id<"linkedDevices"> => typeof value === "string");
 const encodeDevice = Schema.encodeSync(Schema.Tuple([Schema.Literal("deviceId"), Schema.OptionFromUndefinedOr(DeviceId)]));
 
-/** The live sessions on a device, or for none, those on no device. A session leaves the range as soon as it is revoked. */
-export const liveSessionsOnDevice = (db: DatabaseReader, maybeDeviceId: Option.Option<Id<"linkedDevices">>) =>
+/** The unrevoked sessions on a device, or for none, those on no device, whose row ends after `after`. A session leaves it once revoked. */
+const deviceSessionsEndingAfter = (db: DatabaseReader, maybeDeviceId: Option.Option<Id<"linkedDevices">>, after: number) =>
   db.query("sessions").withIndex("by_device_revocation_and_expiry", (q) =>
     q
       .eq(...encodeDevice(["deviceId", maybeDeviceId]))
       .eq(...encodeNotRevoked(["revokedAt", Option.none()]))
-      .gt("expiresAt", Date.now()),
+      .gt("expiresAt", after),
   );
+
+/**
+ * Every session on a device that may be live, or for none, on no device: besides the live ones, those whose exact end
+ * passed within the last step. Revoking them all ends every live one.
+ */
+export const liveSessionsOnDevice = (db: DatabaseReader, maybeDeviceId: Option.Option<Id<"linkedDevices">>) =>
+  deviceSessionsEndingAfter(db, maybeDeviceId, earliestLiveRowEnd());
 
 /** Whether the device has a live session. */
 export const isSignedIn = async (db: DatabaseReader, deviceId: Id<"linkedDevices">): Promise<boolean> =>
-  Option.isSome(Option.fromNullOr(await liveSessionsOnDevice(db, Option.some(deviceId)).first()));
+  Option.isSome(Option.fromNullOr(await deviceSessionsEndingAfter(db, Option.some(deviceId), Date.now()).first())) ||
+  (await liveAmong(db, await liveSessionsOnDevice(db, Option.some(deviceId)).take(MOST_ENDED_IN_LAST_STEP))).length > 0;
 
 /** These sessions under the device each is on; one on no device is left out. */
 export function sessionsByDevice(sessions: ReadonlyArray<Doc<"sessions">>): ReadonlyMap<Id<"linkedDevices">, ReadonlyArray<Doc<"sessions">>> {
@@ -182,8 +210,36 @@ export const devicesOf = (sessions: ReadonlyArray<Doc<"sessions">>): ReadonlyArr
 export const isOnDevice = (session: Pick<Doc<"sessions">, "deviceId">, deviceId: Id<"linkedDevices">): boolean =>
   Option.contains(Option.fromUndefinedOr(session.deviceId), deviceId);
 
-/** Whether the session can still be used: neither revoked nor expired. */
-export const isLive = (session: Pick<Doc<"sessions">, "revokedAt" | "expiresAt">): boolean => !isRevoked(session) && session.expiresAt > Date.now();
+const exactEndRowOf = (db: DatabaseReader, sessionId: Id<"sessions">) =>
+  db
+    .query("sessionEnds")
+    .withIndex("by_session", (q) => q.eq("sessionId", sessionId))
+    .unique();
+
+/** The session's end, a day after its last use: its row's `expiresAt`, or its `sessionEnds` row's when that is later. */
+export async function exactEndOf(db: DatabaseReader, session: Pick<Doc<"sessions">, "_id" | "expiresAt">): Promise<number> {
+  return Option.match(Option.fromNullOr(await exactEndRowOf(db, session._id)), {
+    onNone: () => session.expiresAt,
+    onSome: ({ expiresAt }) => Math.max(session.expiresAt, expiresAt),
+  });
+}
+
+/**
+ * Whether the session can still be used: neither revoked nor past its exact end. While its row's own end is ahead that
+ * decides, with no read of the exact end, so a query of an active session doesn't depend on the row each use rewrites.
+ */
+export async function isLiveIn(db: DatabaseReader, session: Pick<Doc<"sessions">, "_id" | "revokedAt" | "expiresAt">): Promise<boolean> {
+  if (isRevoked(session)) return false;
+  if (session.expiresAt > Date.now()) return true;
+  if (session.expiresAt <= earliestLiveRowEnd()) return false;
+  return (await exactEndOf(db, session)) > Date.now();
+}
+
+/** The live sessions among these, in their order. */
+async function liveAmong(db: DatabaseReader, sessions: ReadonlyArray<Doc<"sessions">>): Promise<ReadonlyArray<Doc<"sessions">>> {
+  const live = await Promise.all(sessions.map((session) => isLiveIn(db, session)));
+  return sessions.filter((_, index) => Option.contains(Arr.get(live, index), true));
+}
 
 /**
  * The live session a presented token opens; none when it is unknown, expired or revoked, and the three are
@@ -192,15 +248,13 @@ export const isLive = (session: Pick<Doc<"sessions">, "revokedAt" | "expiresAt">
  */
 export async function liveSession(db: DatabaseReader, sessionToken: string): Promise<Option.Option<Doc<"sessions">>> {
   const tokenHash = await sha256Hex(sessionToken);
-  return pipe(
-    Option.fromNullOr(
-      await db
-        .query("sessions")
-        .withIndex("by_token_hash", (q) => q.eq("tokenHash", tokenHash))
-        .unique(),
-    ),
-    Option.filter(isLive),
+  const maybeSession = Option.fromNullOr(
+    await db
+      .query("sessions")
+      .withIndex("by_token_hash", (q) => q.eq("tokenHash", tokenHash))
+      .unique(),
   );
+  return Option.isSome(maybeSession) && (await isLiveIn(db, maybeSession.value)) ? maybeSession : Option.none();
 }
 
 /**
@@ -266,6 +320,14 @@ export async function extendLiveSession(
     }
   }
   const shouldSync = hasSealedMaster && needsCoarseRenewalSync(session, expiresAt);
+  // A use that moves the end less than a step, with no sync due, writes only the exact end, so the row, and each cached
+  // query that read it, stays as it was. A sync writes the row too, so organizations are sent the exact end.
+  if (!shouldSync && expiresAt - session.expiresAt < RENEWAL_STEP_MS) {
+    const maybeEnd = Option.fromNullOr(await exactEndRowOf(db, session._id));
+    if (Option.isSome(maybeEnd)) await db.patch(maybeEnd.value._id, { expiresAt });
+    else await db.insert("sessionEnds", { sessionId: session._id, expiresAt });
+    return { ...session, expiresAt };
+  }
   await db.patch(session._id, { expiresAt, ...(shouldSync ? { lastSyncedExpiresAt: expiresAt } : {}) });
   if (shouldSync) {
     await enqueueAccountSessionUpsert(syncCtx, { accountId: session.accountId, sessionId: session._id });

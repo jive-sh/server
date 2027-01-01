@@ -17,7 +17,7 @@ import {
 import { membershipIn } from "./model/organizationMembership";
 import { syncedPasskeysOf, type SyncedPasskey } from "./model/passkeys";
 import { openWithDeploymentKey, sealWithDeploymentKey } from "./model/sealing";
-import { isLive } from "./model/sessions";
+import { isLiveIn } from "./model/sessions";
 import {
   DELIVERY_IS_LOST_AFTER_MS,
   enqueueHeartbeat,
@@ -253,7 +253,7 @@ export const readSessionForUpsert = internalQuery({
     const maybeSession = Option.fromNullOr(await ctx.db.get(sessionId));
     if (Option.isNone(maybeSession)) return { status: "revoked" as const, revokedAt: Date.now() };
     const session = maybeSession.value;
-    if (!isLive(session)) {
+    if (!(await isLiveIn(ctx.db, session))) {
       return { status: "revoked" as const, revokedAt: Option.getOrElse(Option.fromUndefinedOr(session.revokedAt), () => Date.now()) };
     }
     const maybeMembership = await membershipIn(ctx.db, organizationId, session.accountId);

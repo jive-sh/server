@@ -6,7 +6,7 @@ import { accountPreferenceFields, accountPreferences } from "./model/accountPref
 import { signedInAccount } from "./model/organizationOwner";
 import { optionalField } from "./model/optionalField";
 import { passkeysOf } from "./model/passkeys";
-import { accountOf, extendedSession, liveSession, notSignedIn } from "./model/sessions";
+import { accountOf, exactEndOf, extendedSession, liveSession, notSignedIn } from "./model/sessions";
 import { setUsername as storeUsername, usernameOf } from "./model/usernames";
 
 /** The account of the live session a token opens. Reading it leaves the session's end alone. */
@@ -42,7 +42,7 @@ export const me = query({
     return {
       username: usernameOf(account),
       createdAt: account.createdAt,
-      sessionExpiresAt: maybeSession.value.expiresAt,
+      sessionExpiresAt: await exactEndOf(ctx.db, maybeSession.value),
       passkeys: passkeys.map((passkey) => ({ credentialId: passkey.credentialId, createdAt: passkey.createdAt })),
     };
   },

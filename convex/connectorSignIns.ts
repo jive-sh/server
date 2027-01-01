@@ -19,7 +19,7 @@ import {
 import { installedDriver, showDevice, type ConnectorDriver, type OAuthDriver } from "./model/connectorSignInDrivers";
 import { optionalField } from "./model/optionalField";
 import { isOwnerOf, organizationNamed } from "./model/organizationMembership";
-import { accountOf, isLive, liveSession, NOT_SIGNED_IN } from "./model/sessions";
+import { accountOf, isLiveIn, liveSession, NOT_SIGNED_IN } from "./model/sessions";
 import { githubUsesOfAccount } from "./model/systemConnections";
 import { mintSecret, sha256Hex } from "./model/tokens";
 
@@ -105,8 +105,8 @@ async function mayStillConnect(
   db: DatabaseReader,
   row: { readonly session: Id<"sessions">; readonly owner: Id<"accounts">; readonly organization: Id<"organizations"> },
 ): Promise<boolean> {
-  const maybeSession = Option.fromNullOr(await db.get(row.session));
-  return Option.exists(maybeSession, (session) => session.accountId === row.owner && isLive(session)) && (await isOwnerOf(db, row.organization, row.owner));
+  const maybeSession = Option.filter(Option.fromNullOr(await db.get(row.session)), (session) => session.accountId === row.owner);
+  return Option.isSome(maybeSession) && (await isLiveIn(db, maybeSession.value)) && (await isOwnerOf(db, row.organization, row.owner));
 }
 
 export const access = internalQuery({

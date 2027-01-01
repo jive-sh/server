@@ -31,6 +31,8 @@ token.
 
 **A person's session lasts a day after its last use** (Alex, 2026-11-06: "Let's do session length of a day and then
 the each use you talked about extends the expiry to a day after that moment of use"). A new session lasts 24 hours.
+A use that moves the end less than 15 minutes writes that exact end to the session's `sessionEnds` row instead of the
+session row, so queries that read the session row stay cached; the session still ends a day after its last use.
 Adding or renaming a passkey resets the expiry to 24 hours after the call. The server checks that the session is
 still active before extending it.
 Each successful signed-in check-in renews the account session for 24 hours. Online computers use

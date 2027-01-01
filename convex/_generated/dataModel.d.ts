@@ -1258,6 +1258,22 @@ export type DataModel = {
     searchIndexes: {};
     vectorIndexes: {};
   };
+  sessionEnds: {
+    document: {
+      expiresAt: number;
+      sessionId: Id<"sessions">;
+      _id: Id<"sessionEnds">;
+      _creationTime: number;
+    };
+    fieldPaths: "_creationTime" | "_id" | "expiresAt" | "sessionId";
+    indexes: {
+      by_id: ["_id"];
+      by_creation_time: ["_creationTime"];
+      by_session: ["sessionId", "_creationTime"];
+    };
+    searchIndexes: {};
+    vectorIndexes: {};
+  };
   sessions: {
     document: {
       accountId: Id<"accounts">;

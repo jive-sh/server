@@ -239,6 +239,16 @@ export default defineSchema({
     .index("by_request", ["requestId"]),
 
   /**
+   * A session's exact end, a day after its last use, when that is later than the session row's `expiresAt`: a use that
+   * moves the end less than `RENEWAL_STEP_MS` writes only here, so queries that read the session row stay cached
+   * (`model/sessions.ts`). At most one row per session; the row's end is always less than a step past the session's.
+   */
+  sessionEnds: defineTable({
+    sessionId: v.id("sessions"),
+    expiresAt: v.number(),
+  }).index("by_session", ["sessionId"]),
+
+  /**
    * A session: what every call is made with (Alex, 2026-10-28: "There's a session token. That's it"). Only the
    * token's SHA-256 is stored. `origin` says how it was opened: a passkey ceremony in a browser, or a program (a
    * CLI or daemon) claiming a sign-in request a person approved with a passkey.

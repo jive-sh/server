@@ -19,7 +19,7 @@ import { usernameOf } from "./model/usernames";
 import { signBillingAccessToken } from "./model/billingAccessToken";
 import { BILLING_ORGANIZATION, publishedKeysOf, readBillingStatusToken, siteUrlOf, verifyBillingStatusToken } from "./model/billingStatusToken";
 import { deploymentKey } from "./model/sealing";
-import { liveSession, notSignedIn } from "./model/sessions";
+import { exactEndOf, liveSession, notSignedIn } from "./model/sessions";
 import { snapshotOf } from "./organizationSnapshots";
 import { storageOf } from "./organizationStorage";
 import { withStorage } from "./model/organizationBilling";
@@ -395,7 +395,7 @@ export const accessTokenAuthority = internalQuery({
   returns: accessTokenAuthorityAnswer,
   handler: async (ctx, { sessionToken }) => {
     const session = Option.getOrThrowWith(await liveSession(ctx.db, sessionToken), notSignedIn);
-    return { account: session.accountId, sessionExpiresAt: session.expiresAt, required: await managedOrganizationsNeedBilling(ctx.db) };
+    return { account: session.accountId, sessionExpiresAt: await exactEndOf(ctx.db, session), required: await managedOrganizationsNeedBilling(ctx.db) };
   },
 });
 

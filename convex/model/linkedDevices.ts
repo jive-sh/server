@@ -5,7 +5,7 @@ import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
 import { trimEveryOutcome } from "./deviceEvents";
 import { documentOf, everyDocument } from "./documents";
 import { optionalField } from "./optionalField";
-import { SESSION_MS, devicesOf, isRevoked, liveSessionsOnDevice } from "./sessions";
+import { SESSION_MS, devicesOf, exactEndOf, isRevoked, liveSessionsOnDevice } from "./sessions";
 import { enqueueAccountSessionsRevoke, type SessionSyncMutationCtx } from "./sessionSync";
 
 /**
@@ -116,7 +116,7 @@ function latestOf(times: ReadonlyArray<Option.Option<number>>): Option.Option<nu
 
 /**
  * When the device was last used: its last check-in, or the last use of any of its sessions, whichever is later. A use
- * moves a session's end to `SESSION_MS` after it (`extendedSession`), so the end says when it was.
+ * moves a session's end to `SESSION_MS` after it (`extendedSession`), so its exact end (`exactEndOf`) says when it was.
  */
 export async function lastUseOf(db: DatabaseReader, device: Device): Promise<Option.Option<number>> {
   const maybeLatest = Option.fromNullOr(
@@ -126,7 +126,8 @@ export async function lastUseOf(db: DatabaseReader, device: Device): Promise<Opt
       .order("desc")
       .first(),
   );
-  return latestOf([Option.fromUndefinedOr(device.lastCheckInAt), Option.map(maybeLatest, ({ expiresAt }) => expiresAt - SESSION_MS)]);
+  const maybeLastUse = Option.isSome(maybeLatest) ? Option.some((await exactEndOf(db, maybeLatest.value)) - SESSION_MS) : Option.none<number>();
+  return latestOf([Option.fromUndefinedOr(device.lastCheckInAt), maybeLastUse]);
 }
 
 /**

@@ -24,7 +24,7 @@ import { EVENTS_KEPT_MS, changeEvent, expireRequestEvents, entryOfRequest, recor
 import { documentOf } from "./model/documents";
 import { computerWithKey, insertDevice, isUnnamedComputer, joinDevices, signedOutSince } from "./model/linkedDevices";
 import { optionalField } from "./model/optionalField";
-import { extendLiveSession, insertAccountSession, isLive, isRevoked, liveSession, sealOrgMasterForSession } from "./model/sessions";
+import { extendLiveSession, insertAccountSession, isLiveIn, isRevoked, liveSession, sealOrgMasterForSession } from "./model/sessions";
 import { enqueueAccountSessionUpsert, syncCtxOf } from "./model/sessionSync";
 import {
   approveSignInRequest,
@@ -479,8 +479,11 @@ export const claimWithToken = internalMutation({
     const maybePasskeyId = Option.orElse(Option.fromUndefinedOr(request.approvedPasskeyId), () => maybeLinkPasskeyId);
     if (Option.isSome(maybePasskeyId) && !Option.exists(await documentOf(ctx.db, maybePasskeyId), (passkey) => passkey.accountId === accountId)) return gone;
     if (Option.isSome(maybeLinkPasskeyId)) {
-      const maybeOpener = await documentOf(ctx.db, Option.fromUndefinedOr(request.openedBySessionId));
-      if (!Option.exists(maybeOpener, (opener) => opener.accountId === accountId && isLive(opener))) return gone;
+      const maybeOpener = Option.filter(
+        await documentOf(ctx.db, Option.fromUndefinedOr(request.openedBySessionId)),
+        (opener) => opener.accountId === accountId,
+      );
+      if (Option.isNone(maybeOpener) || !(await isLiveIn(ctx.db, maybeOpener.value))) return gone;
     }
     if (await isApprovalUndone(ctx.db, request, accountId)) return gone;
     await ctx.db.patch(request._id, { claimedAt: now });
