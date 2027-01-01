@@ -17,7 +17,7 @@ import {
 import { membershipIn } from "./model/organizationMembership";
 import { syncedPasskeysOf, type SyncedPasskey } from "./model/passkeys";
 import { openWithDeploymentKey, sealWithDeploymentKey } from "./model/sealing";
-import { isLiveIn } from "./model/sessions";
+import { exactEndOf, isLiveIn } from "./model/sessions";
 import {
   DELIVERY_IS_LOST_AFTER_MS,
   enqueueHeartbeat,
@@ -273,7 +273,7 @@ export const readSessionForUpsert = internalQuery({
       accountId: session.accountId,
       ...optionalField("deviceId", maybeDeviceId),
       ...optionalField("deviceName", syncedDeviceName(maybeDevice, session.accountId)),
-      expiresAt: session.expiresAt,
+      expiresAt: await exactEndOf(ctx.db, session),
       sealedOrgMaster: maybeSealed.value.sealedOrgMaster,
       orgMasterKeyVersion: maybeSealed.value.orgMasterKeyVersion,
       passkeys,
@@ -369,8 +369,8 @@ export const readSnapshotSessions = internalQuery({
     };
     const sessions: Array<SnapshotSessionRow> = [];
     for (const sessionId of maybeContents.value.sessionIds) {
-      const maybeSession = Option.filter(Option.fromNullOr(await ctx.db.get(sessionId)), isLive);
-      if (Option.isNone(maybeSession)) continue;
+      const maybeSession = Option.fromNullOr(await ctx.db.get(sessionId));
+      if (Option.isNone(maybeSession) || !(await isLiveIn(ctx.db, maybeSession.value))) continue;
       const session = maybeSession.value;
       const maybeSealed = Option.all({
         sealedOrgMaster: Option.fromUndefinedOr(session.sealedOrgMaster),
@@ -384,7 +384,7 @@ export const readSnapshotSessions = internalQuery({
         accountId: session.accountId,
         ...optionalField("deviceId", maybeDeviceId),
         ...optionalField("deviceName", syncedDeviceName(maybeDevice, session.accountId)),
-        expiresAt: session.expiresAt,
+        expiresAt: await exactEndOf(ctx.db, session),
         sealedOrgMaster: maybeSealed.value.sealedOrgMaster,
         orgMasterKeyVersion: maybeSealed.value.orgMasterKeyVersion,
         passkeys: await passkeysFor(session.accountId),
