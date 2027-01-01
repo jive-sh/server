@@ -1,7 +1,7 @@
 import { expect, setSystemTime, test } from "bun:test";
 import { convexTest } from "convex-test";
 import { api, internal } from "../convex/_generated/api";
-import { SESSION_MS } from "../convex/model/sessions";
+import { hasLiveSession, liveSessionsOfAccount, SESSION_MS } from "../convex/model/sessions";
 import { sha256Hex } from "../convex/model/tokens";
 import schema from "../convex/schema";
 import { Option } from "effect";
@@ -42,6 +42,66 @@ test("a person who only reads and opens daily stays signed in", async () => {
       expect(renewed.sessionExpiresAt).toBeGreaterThanOrEqual(T0 + elapsed + SESSION_MS);
       expect(renewed.sessionExpiresAt).toBeLessThan(T0 + elapsed + SESSION_MS + 1000);
     }
+  } finally {
+    setSystemTime();
+  }
+});
+
+const minute = 60 * 1000;
+
+test("a use within 15 minutes of the session's last write leaves its row as it was, and the session still lasts a day after that use", async () => {
+  setSystemTime(T0);
+  try {
+    const { t, session } = await fixture();
+    setSystemTime(T0 + 14 * minute);
+    const unmoved = await present(session());
+    expect((await present(t.mutation(api.sessions.renew, args))).sessionExpiresAt).toBe(T0 + 14 * minute + SESSION_MS);
+    // The row every cached query of this session read stays as it was.
+    expect(await present(session())).toEqual(unmoved);
+    expect((await present(t.query(api.accounts.me, args))).sessionExpiresAt).toBe(T0 + 14 * minute + SESSION_MS);
+    // Past the row's end, the session is live until a day after its last use, and then never again.
+    setSystemTime(T0 + 13 * minute + SESSION_MS);
+    expect((await present(t.query(api.accounts.me, args))).sessionExpiresAt).toBe(T0 + 14 * minute + SESSION_MS);
+    setSystemTime(T0 + 14 * minute + SESSION_MS);
+    expect(await maybe(t.query(api.accounts.me, args))).toEqual(Option.none());
+    expect(await maybe(t.mutation(api.sessions.renew, args))).toEqual(Option.none());
+    setSystemTime(T0 + 20 * minute + SESSION_MS);
+    expect(await maybe(t.query(api.accounts.me, args))).toEqual(Option.none());
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a session live only by its exact end is one of the account's live sessions, and signing out ends it at once", async () => {
+  setSystemTime(T0);
+  try {
+    const { t, session } = await fixture();
+    const { accountId } = await present(session());
+    setSystemTime(T0 + 14 * minute);
+    await t.mutation(api.sessions.renew, args);
+    setSystemTime(T0 + 5 * minute + SESSION_MS);
+    expect((await t.run(({ db }) => liveSessionsOfAccount(db, accountId))).map(({ _id }) => _id)).toEqual([(await present(session()))._id]);
+    expect(await t.run(({ db }) => hasLiveSession(db, accountId))).toBe(true);
+    await t.mutation(api.sessions.signOut, args);
+    expect(await maybe(t.query(api.accounts.me, args))).toEqual(Option.none());
+    expect(await maybe(t.mutation(api.sessions.renew, args))).toEqual(Option.none());
+    expect(await t.run(({ db }) => liveSessionsOfAccount(db, accountId))).toEqual([]);
+    expect(await t.run(({ db }) => hasLiveSession(db, accountId))).toBe(false);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a session whose exact end has passed is none of the account's live sessions", async () => {
+  setSystemTime(T0);
+  try {
+    const { t, session } = await fixture();
+    const { accountId } = await present(session());
+    setSystemTime(T0 + 14 * minute);
+    await t.mutation(api.sessions.renew, args);
+    setSystemTime(T0 + 14 * minute + SESSION_MS);
+    expect(await t.run(({ db }) => liveSessionsOfAccount(db, accountId))).toEqual([]);
+    expect(await t.run(({ db }) => hasLiveSession(db, accountId))).toBe(false);
   } finally {
     setSystemTime();
   }
