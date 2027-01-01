@@ -5,7 +5,7 @@ import type { DatabaseReader, DatabaseWriter } from "../_generated/server";
 import { trimEveryOutcome } from "./deviceEvents";
 import { documentOf, everyDocument } from "./documents";
 import { optionalField } from "./optionalField";
-import { SESSION_MS, devicesOf, exactEndOf, isRevoked, liveSessionsOnDevice } from "./sessions";
+import { SESSION_MS, deleteExactEndOf, devicesOf, exactEndOf, isRevoked, liveSessionsOnDevice } from "./sessions";
 import { enqueueAccountSessionsRevoke, type SessionSyncMutationCtx } from "./sessionSync";
 
 /**
@@ -280,6 +280,7 @@ export async function forgetDevice(db: DatabaseWriter, device: Device, maybeSche
         if (events.length === 0) break;
         for (const event of events) await db.replace(event._id, Struct.omit(event, ["decidedBySessionId"]));
       }
+      await deleteExactEndOf(db, session._id);
       await db.delete(session._id);
     }
   }

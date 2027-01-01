@@ -235,6 +235,12 @@ export async function isLiveIn(db: DatabaseReader, session: Pick<Doc<"sessions">
   return (await exactEndOf(db, session)) > Date.now();
 }
 
+/** Deletes the session's exact end, for a session that is being deleted. */
+export async function deleteExactEndOf(db: DatabaseWriter, sessionId: Id<"sessions">): Promise<void> {
+  const maybeEnd = Option.fromNullOr(await exactEndRowOf(db, sessionId));
+  if (Option.isSome(maybeEnd)) await db.delete(maybeEnd.value._id);
+}
+
 /** The live sessions among these, in their order. */
 async function liveAmong(db: DatabaseReader, sessions: ReadonlyArray<Doc<"sessions">>): Promise<ReadonlyArray<Doc<"sessions">>> {
   const live = await Promise.all(sessions.map((session) => isLiveIn(db, session)));

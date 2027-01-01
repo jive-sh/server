@@ -96,6 +96,18 @@ test("forgetting a computer deletes its own account's requests, and keeps each o
   }
 });
 
+test("forgetting a device deletes each of its sessions' exact ends with the session, and keeps another device's", async () => {
+  const { t, owner, deviceOf, sessionOn } = await twoAccounts();
+  const forgotten = await sessionOn(await deviceOf(owner, { kind: "computer", publicKey: "key" }), {});
+  const kept = await sessionOn(await deviceOf(owner, {}), {});
+  const keptEnd = await t.run(async ({ db }) => {
+    await db.insert("sessionEnds", { sessionId: forgotten._id, expiresAt: LATER + 1 });
+    return await db.insert("sessionEnds", { sessionId: kept._id, expiresAt: LATER + 1 });
+  });
+  await t.run(async ({ db }) => forgetDevice(db, await present(db.get(Option.getOrThrow(Option.fromUndefinedOr(forgotten.deviceId))))));
+  expect((await t.run(({ db }) => db.query("sessionEnds").withIndex("by_creation_time").take(256))).map(({ _id }) => _id)).toEqual([keptEnd]);
+});
+
 test("only a phone registers a push token, and a device it moves away from is no session admin any more", async () => {
   const { t, owner, deviceOf, sessionOn } = await twoAccounts();
   const registerOn = (session: Doc<"sessions">) => t.run(({ db }) => registerApproval(db, { session, expoPushToken: TOKEN, label: "Phone" }));
