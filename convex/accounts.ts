@@ -48,7 +48,7 @@ export const me = query({
   },
 });
 
-/** Sets what the account is shown as. Nobody else can have the name, then or after the account changes it again. */
+/** Sets what the account is shown as, releasing any previous display username immediately for reuse. */
 export const setUsername = mutation({
   args: { sessionToken: v.string(), username: v.string() },
   returns: v.object({ username: v.string() }),

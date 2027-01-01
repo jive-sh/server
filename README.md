@@ -67,7 +67,7 @@ its account and passkey.
 | `sessions:renew` | mutation | Extend a live account session to 24 hours from foreground use. Returns `{ username, sessionExpiresAt }` or null for a signed-out session |
 | `sessions:reportPasskeyProvider` | mutation | Record whether the native app holding this session has Jive enabled as an OS passkey provider on its device, extending the live session's expiry |
 | `sessions:passkeyProviders` | query | Live sessions of the caller's account that currently report `passkeyProviderEnabled === true`, with device labels when linked |
-| `accounts:setUsername` | mutation | Set what the account is shown as: 3 to 32 letters, digits and inner hyphens, unique ignoring case. A name an account had stays its own |
+| `accounts:setUsername` | mutation | Set what the account is shown as: 3 to 32 letters, digits and inner hyphens, unique across currently active usernames ignoring case; switching releases the previous name immediately for reuse |
 | `accounts:gitIdentity` | query | Read the signed-in account's Git commit identity, returning gitUsername and gitEmail as strings or null |
 | `accounts:setGitIdentity` | mutation | Update either Git commit identity field. Omit a field to keep it, or set it to null or a blank string to clear it. Returns both fields |
 | `accounts:preferences` | query | Read the signed-in account's chosen appearance, theme, and tab style. Fields are absent until chosen |

@@ -57,7 +57,8 @@ test(
       response: await account.passkey.signIn(asked),
     });
     expect(creation).toMatchObject({ user: { name: chosen } });
-    // The server's own rules name an account by its sign-up name (who may create an organization), so it stays.
+    expect(await client.mutation(api.sessions.renew, { sessionToken: account.sessionToken })).toMatchObject({ username: chosen });
+    // `accounts.username` keeps the original sign-up handle while `chosenUsername` holds the active display name.
     const row = await convex([
       "run",
       "--inline-query",
@@ -69,24 +70,43 @@ test(
 );
 
 test(
-  "is unique ignoring case, and neither another's given-up name nor the name it was given at sign-up can be taken",
+  "is unique across currently active usernames ignoring case, and switching releases old names immediately for reuse",
   async () => {
     const owner = await newAccount();
     const other = await newAccount();
     const first = fresh();
     const second = fresh();
+    // Active sign-up username cannot be claimed by another account (case-insensitive).
+    expect(await set(other.sessionToken, owner.username)).toBe(TAKEN);
+    expect(await set(other.sessionToken, owner.username.toUpperCase())).toBe(TAKEN);
+    expect(await present(shown(other.sessionToken))).toBe(other.username);
+
+    // Active chosen username cannot be claimed by another account (case-insensitive).
     expect(await set(owner.sessionToken, first.toUpperCase())).toBe(first);
     expect(await set(other.sessionToken, first)).toBe(TAKEN);
     expect(await set(other.sessionToken, first.toUpperCase())).toBe(TAKEN);
+
+    // Switching immediately releases the previous chosen username and original sign-up username.
     expect(await set(owner.sessionToken, second)).toBe(second);
-    expect(await set(other.sessionToken, first)).toBe(TAKEN);
-    expect(await set(other.sessionToken, owner.username)).toBe(TAKEN);
-    expect(await present(shown(other.sessionToken))).toBe(other.username);
-    // What it gave up stays its own, its sign-up name included.
-    expect(await set(owner.sessionToken, first)).toBe(first);
-    expect(await set(owner.sessionToken, owner.username)).toBe(owner.username);
-    // And no sign-up draws a name anyone has or had.
-    for (const username of [first, second, owner.username])
+    expect(JSON.parse(await convex(["run", "auth:usernameTaken", JSON.stringify({ username: first })]))).toBe(false);
+    expect(JSON.parse(await convex(["run", "auth:usernameTaken", JSON.stringify({ username: first.toUpperCase() })]))).toBe(false);
+    expect(JSON.parse(await convex(["run", "auth:usernameTaken", JSON.stringify({ username: owner.username })]))).toBe(false);
+
+    // Another account can immediately claim the released chosen username, blocking the original owner while active.
+    expect(await set(other.sessionToken, first)).toBe(first);
+    expect(await present(shown(other.sessionToken))).toBe(first);
+    expect(await set(owner.sessionToken, first)).toBe(TAKEN);
+    expect(await set(owner.sessionToken, first.toUpperCase())).toBe(TAKEN);
+    expect(await present(shown(owner.sessionToken))).toBe(second);
+
+    // Another account can also claim the released sign-up username, releasing `first` immediately in turn.
+    expect(await set(other.sessionToken, owner.username)).toBe(owner.username);
+    expect(await present(shown(other.sessionToken))).toBe(owner.username);
+    expect(JSON.parse(await convex(["run", "auth:usernameTaken", JSON.stringify({ username: first })]))).toBe(false);
+    expect(await set(owner.sessionToken, owner.username)).toBe(TAKEN);
+
+    // Only currently active usernames are reported as taken (case-insensitive).
+    for (const username of [second, second.toUpperCase(), owner.username, owner.username.toUpperCase()])
       expect(JSON.parse(await convex(["run", "auth:usernameTaken", JSON.stringify({ username })]))).toBe(true);
     expect(JSON.parse(await convex(["run", "auth:usernameTaken", JSON.stringify({ username: fresh() })]))).toBe(false);
   },
@@ -119,13 +139,16 @@ test(
 );
 
 test(
-  "an account holds at most ten names, so nobody collects them",
+  "an account can switch more than ten times without permanent reservation",
   async () => {
     const account = await newAccount();
-    const names = Array.from({ length: 10 }, fresh);
+    const other = await newAccount();
+    const names = Array.from({ length: 12 }, fresh);
     for (const name of names) expect(await set(account.sessionToken, name)).toBe(name);
-    expect(await set(account.sessionToken, fresh())).toBe("An account keeps every username it had, and holds ten at most. Choose one it had before.");
-    expect(await set(account.sessionToken, firstOf(names))).toBe(firstOf(names));
+    const oldest = firstOf(names);
+    expect(JSON.parse(await convex(["run", "auth:usernameTaken", JSON.stringify({ username: oldest })]))).toBe(false);
+    expect(await set(other.sessionToken, oldest)).toBe(oldest);
+    expect(await present(shown(other.sessionToken))).toBe(oldest);
   },
   TIMEOUT,
 );

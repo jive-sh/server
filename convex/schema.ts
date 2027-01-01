@@ -184,7 +184,11 @@ export default defineSchema({
     managedOrganizationsNeedBilling: v.optional(v.boolean()),
   }),
 
-  /** Every username an account set, lower case. A row is never deleted, so a given-up name is nobody else's. */
+  /**
+   * Each account's active chosen display username, lower case (`model/usernames.ts`). Switching deletes prior rows
+   * immediately; any pre-existing historical rows are ignored once inactive and cleaned up on reuse or the account's
+   * next switch.
+   */
   usernames: defineTable({
     name: v.string(),
     accountId: v.id("accounts"),
