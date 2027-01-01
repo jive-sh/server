@@ -142,7 +142,12 @@ export declare const api: {
         signInRequestId?: string;
         trustedMachineName?: string;
       },
-      { expiresAt: number; sessionToken: string; username: string }
+      {
+        expiresAt: number;
+        returnUrl?: string;
+        sessionToken: string;
+        username: string;
+      }
     >;
     registrationOptions: FunctionReference<
       "action",
@@ -160,7 +165,12 @@ export declare const api: {
         signInRequestId?: string;
         trustedMachineName?: string;
       },
-      { expiresAt: number; sessionToken: string; username: string }
+      {
+        expiresAt: number;
+        returnUrl?: string;
+        sessionToken: string;
+        username: string;
+      }
     >;
     signInOptions: FunctionReference<"action", "public", {}, { options: any }>;
   };
@@ -1522,6 +1532,14 @@ export declare const api: {
       | { expiresAt: number; sessionToken: string; status: "approved" }
       | { status: "gone" }
     >;
+    claimForService: FunctionReference<
+      "action",
+      "public",
+      { claimSecret: string; requestId: string },
+      | { status: "pending" }
+      | { expiresAt: number; status: "approved"; token: string }
+      | { status: "gone" }
+    >;
     describe: FunctionReference<
       "query",
       "public",
@@ -1545,6 +1563,7 @@ export declare const api: {
           trusted: boolean;
         };
         requestedAt: number;
+        service?: { name: string; origin: string; returnUrl: string };
         status: "pending" | "approved";
         unidentifiedMachine?: { previousSignInAt?: number };
       }
@@ -1575,6 +1594,17 @@ export declare const api: {
       { previousSessionToken?: string },
       {
         approvalDevices: number;
+        claimSecret: string;
+        expiresAt: number;
+        loginUrl: string;
+        requestId: string;
+      }
+    >;
+    openForService: FunctionReference<
+      "action",
+      "public",
+      { origin: string; returnUrl: string },
+      {
         claimSecret: string;
         expiresAt: number;
         loginUrl: string;
@@ -1715,7 +1745,7 @@ export declare const internal: {
         username: string;
         webAuthnUserId: string;
       },
-      { accountId: Id<"accounts">; expiresAt: number }
+      { accountId: Id<"accounts">; expiresAt: number; returnUrl?: string }
     >;
     deleteChallenge: FunctionReference<
       "mutation",
@@ -1736,7 +1766,7 @@ export declare const internal: {
         tokenHash: string;
         trustedMachineName?: string;
       },
-      { expiresAt: number; username: string }
+      { expiresAt: number; returnUrl?: string; username: string }
     >;
     passkeyByCredentialId: FunctionReference<
       "query",
@@ -3362,6 +3392,17 @@ export declare const internal: {
       },
       null
     >;
+    claimServiceRequest: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        claimSecretHash: string;
+        expectedAccountId: Id<"accounts">;
+        expectedServiceOrigin: string;
+        requestId: string;
+      },
+      { status: "claimed" } | { status: "gone" }
+    >;
     claimWithToken: FunctionReference<
       "mutation",
       "internal",
@@ -3415,6 +3456,14 @@ export declare const internal: {
         }
       | { reason: string; status: "refused" }
     >;
+    serviceClaimState: FunctionReference<
+      "query",
+      "internal",
+      { claimSecretHash: string; requestId: string },
+      | { status: "pending" }
+      | { accountId: Id<"accounts">; serviceOrigin: string; status: "ready" }
+      | { status: "gone" }
+    >;
     store: FunctionReference<
       "mutation",
       "internal",
@@ -3441,6 +3490,7 @@ export declare const internal: {
           publicKey: string;
         };
         previousSessionTokenHash?: string;
+        service?: { origin: string; returnUrl: string };
       },
       { approvalDevices: number; expiresAt: number; requestId: string }
     >;

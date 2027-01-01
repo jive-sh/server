@@ -9,6 +9,7 @@ import { documentOf } from "./documents";
 import { computerWithKey, insertDevice, shownNameOf } from "./linkedDevices";
 import { nicknameOf } from "./machines";
 import { optionalField } from "./optionalField";
+import { resolveRegisteredServiceRequest } from "./serviceSignIn";
 
 /** How long a program's sign-in request can be approved and claimed. */
 export const SIGN_IN_REQUEST_MS = 10 * 60 * 1000;
@@ -44,7 +45,7 @@ export async function approveSignInRequest(
     /** The name the person gave the machine when ticking "Trust this machine"; none when they left it unticked. */
     readonly maybeTrustedMachineName: Option.Option<string>;
   },
-): Promise<void> {
+): Promise<{ readonly maybeReturnUrl: Option.Option<string> }> {
   const request = pipe(
     await signInRequestNamed(ctx.db, input.requestId),
     Option.filter(awaitsApproval),
@@ -54,6 +55,9 @@ export async function approveSignInRequest(
     ),
     Option.getOrThrowWith(() => new ConvexError(UNUSABLE_SIGN_IN_REQUEST)),
   );
+  const maybeStoredService = Option.fromUndefinedOr(request.service);
+  const maybeService = Option.flatMap(maybeStoredService, (service) => resolveRegisteredServiceRequest(service));
+  if (Option.isSome(maybeStoredService) && Option.isNone(maybeService)) throw new ConvexError(UNUSABLE_SIGN_IN_REQUEST);
   await ctx.db.replace(request._id, {
     ...Struct.omit(request, ["approvalLinkHash"]),
     approvedAccountId: input.accountId,
@@ -89,6 +93,7 @@ export async function approveSignInRequest(
       ...decision,
     });
   }
+  return { maybeReturnUrl: Option.map(maybeService, ({ returnUrl }) => returnUrl) };
 }
 
 /**

@@ -231,7 +231,7 @@ http.route({
   }),
 });
 
-/** The public key for verifying billing access tokens, once the first token has been issued. */
+/** The public key for verifying signed billing access and service sign-in tokens, once the first token has been issued. */
 http.route({
   path: "/.well-known/jwks.json",
   method: "GET",

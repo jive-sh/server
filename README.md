@@ -78,6 +78,7 @@ its account and passkey.
 | `workflows:list` | query | Compatibility read for older apps, returning workflow names and npm links |
 | `sessions:signOut` | mutation | Signs out the device that presents it: every session it holds |
 | `signInRequests:open`, `:describe`, `:claim`, `:addCaller` | action, query, action, action | Sign a program in (below) |
+| `signInRequests:openForService`, `:claimForService` | action, action | Sign a person in for a registered `*.jive.sh` service, yielding a short-lived ES256 proof JWT and no user session (below) |
 | `signInRequests:describeExpired` | query | What the approval page showed of a request that expired, for a live session of the account it asked (below) |
 | `signInRequests:refuse` | mutation | A session admin refuses a request opened for the caller's account |
 | `POST <site>/sign-in-requests` | HTTP action | Open a sign-in request for a machine, signed with the machine's key (below) |
@@ -129,6 +130,26 @@ answers `approved` with a session token of its own. There is no confirmation cod
 signs in with the passkey. none of this code bullshit"). A request lasts 10 minutes and
 is claimed once. All of it is plain Convex, so a program calls it with `ConvexHttpClient` or
 `POST <deployment>/api/action`.
+
+**A registered `*.jive.sh` service signs a person in without receiving a user session** (`convex/model/serviceSignIn.ts`,
+`convex/model/serviceSignInToken.ts`). Services on other `*.jive.sh` origins (starting with `https://skill-sync.jive.sh`,
+named `"Skill Sync"`) are listed on `@jive-sh/server`:
+1. The service calls `signInRequests:openForService({ origin, returnUrl })`, which refuses any unlisted origin and any
+   `returnUrl` that is not a canonical `https:` URL on that service's exact registered origin. It returns
+   `{ requestId, claimSecret, loginUrl, expiresAt }`. `returnUrl` is stored server-side and never placed in `loginUrl`.
+2. The browser opens `loginUrl` on `https://jive.sh`. `signInRequests:describe({ requestId })` returns
+   `service: { name, origin, returnUrl }` with `name` resolved from the server's registered list (never caller text) and
+   no machine fields.
+3. The person approves with a `jive.sh` passkey ceremony (`auth:signIn` or `auth:register`, requiring user verification
+   on `https://jive.sh`). Both calls also return the validated `returnUrl` so the `jive.sh` page redirects the browser
+   back to the service's registered origin.
+4. The service calls `signInRequests:claimForService({ requestId, claimSecret })` once. It creates no user session and
+   answers `{ status: "approved", token, expiresAt }` (or `"pending"` / `"gone"`). Calling the CLI `signInRequests:claim`
+   on a service request answers `{ status: "gone" }` and creates no session.
+5. `token` is a 10-minute ES256 JWT signed by `accessTokenSigningKey` and verifiable with `GET <site>/.well-known/jwks.json`:
+   - Header: `{ alg: "ES256", typ: "jive-service-sign-in+jwt", kid }` (constants exported by `@jive-sh/server-client`).
+   - Claims: `{ iss: "https://api.jive.sh", aud: <registered service origin>, sub: <immutable account id>, iat, exp, jti }`.
+   - `sub` is the account's immutable `Id<"accounts">`, which stays the same across username changes.
 
 **A machine's sign-in request names the machine and the programs asking.** `jive-daemon` is the only program on a
 machine that signs in (jive 0.13 and later). It holds the machine's key, an ECDSA P-256 pair whose private half never
@@ -904,6 +925,12 @@ skill-sync-service holds in its `credentials` table, copied, not moved, so skill
   local backend through `ConvexHttpClient`, with a software passkey (`test/support/softwareAuthenticator.ts`) whose
   real WebAuthn responses `@simplewebauthn/server` verifies; a wrong origin, a reused challenge and an unknown
   passkey are refused.
+- `test/service-sign-in.test.ts`: cross-origin sign-in for registered `*.jive.sh` services: unlisted origins and
+  off-origin return URLs (including prefix, subdomain, protocol, port, userinfo, backslash and control-character bypasses)
+  are refused; the approval page gets the server-verified service name and return URL; passkey approval still requires
+  `https://jive.sh` with user verification; `claimForService` returns a 10-minute ES256 JWT verifiable via
+  `/.well-known/jwks.json` and creates no user session (while CLI `claim` refuses service requests); tokens do not verify
+  for another service's audience or mix with billing access tokens; and `sub` stays identical across username changes.
 - `test/machine-sign-in.test.ts`: a machine's signed request through `POST /sign-in-requests`: the phone's title and
   text name the programs, ✓ or ⚠, the nickname, the key's name, the place and the address, the location lookup gets
   only the address and private addresses are never looked up, a joining program shares the request, a claim without the machine's

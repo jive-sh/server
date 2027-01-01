@@ -174,3 +174,13 @@ export async function deriveOrgSessionToken(sessionToken: string, organization: 
   const orgMaster = await deriveOrgMaster(sessionToken);
   return await deriveOrgSessionTokenFromMaster(orgMaster, organization);
 }
+
+/**
+ * Signed ES256 proof token constants for cross-origin `*.jive.sh` service sign-in (`signInRequests:openForService` /
+ * `signInRequests:claimForService`). Services verify tokens against `@jive-sh/server`'s `GET /.well-known/jwks.json`
+ * and check `alg: "ES256"`, `typ`, `iss`, and their own registered origin as `aud`.
+ */
+export const SERVICE_SIGN_IN_TOKEN_ISSUER = "https://api.jive.sh";
+export const SERVICE_SIGN_IN_TOKEN_TYPE = "jive-service-sign-in+jwt";
+export const SERVICE_SIGN_IN_TOKEN_SECONDS = 600;
+export const SERVICE_SIGN_IN_JWKS_PATH = "/.well-known/jwks.json";

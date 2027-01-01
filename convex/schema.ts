@@ -420,6 +420,18 @@ export default defineSchema({
     previousSignInAt: v.optional(v.number()),
     /** The account whose phones the request was pushed to, named by the program's last session; it decides which machine name and trust label the request shows. */
     forAccountId: v.optional(v.id("accounts")),
+    /**
+     * A registered `*.jive.sh` service that opened this request (`signInRequests:openForService`,
+     * `model/serviceSignIn.ts`). `origin` is checked against the server's registered list on open, describe, approval,
+     * and claim; `returnUrl` is validated to be an `https:` URL on that exact origin. Claiming yields a short-lived
+     * ES256 proof token and never creates a user session.
+     */
+    service: v.optional(
+      v.object({
+        origin: v.string(),
+        returnUrl: v.string(),
+      }),
+    ),
   })
     .index("by_previous_device", ["previousDeviceId"])
     .index("by_opening_session", ["openedBySessionId"])

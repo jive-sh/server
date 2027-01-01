@@ -1,6 +1,6 @@
 import { fromBase64Url, toBase64Url } from "./tokens";
 
-/** Issuer of billing access tokens. */
+/** Issuer of signed access and service sign-in tokens. */
 export const JIVE_TOKEN_ISSUER = "https://api.jive.sh";
 
 const encode = (value: unknown) => toBase64Url(new TextEncoder().encode(JSON.stringify(value)));

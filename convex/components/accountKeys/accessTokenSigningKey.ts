@@ -5,7 +5,7 @@ import { action, internalMutation, query, type DatabaseReader } from "./_generat
 import { sealWithDeploymentKey } from "../../model/sealing";
 import { toBase64Url } from "../../model/tokens";
 
-/** The signing key for `billing:accessToken`. */
+/** The signing key for `billing:accessToken` and `signInRequests:claimForService`. */
 
 const publicKey = v.object({
   kty: v.literal("EC"),

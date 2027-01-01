@@ -3,8 +3,8 @@ import { approvalRegistrations } from "./model/approvalDevices";
 import { adminSession } from "./model/sessionAdmins";
 import { challengeFor, authorize } from "./keychain";
 import { ConvexError, v, type Infer } from "convex/values";
-import { Option, Struct } from "effect";
-import { internal } from "./_generated/api";
+import { Effect, Option, Result, Struct } from "effect";
+import { components, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
   action,
@@ -24,6 +24,15 @@ import { EVENTS_KEPT_MS, changeEvent, expireRequestEvents, entryOfRequest, recor
 import { documentOf } from "./model/documents";
 import { computerWithKey, insertDevice, isUnnamedComputer, joinDevices, signedOutSince } from "./model/linkedDevices";
 import { optionalField } from "./model/optionalField";
+import { deploymentKey } from "./model/sealing";
+import {
+  INVALID_SERVICE_RETURN_URL,
+  UNLISTED_SERVICE_ORIGIN,
+  registeredServiceByOrigin,
+  resolveRegisteredServiceRequest,
+  validateServiceReturnUrl,
+} from "./model/serviceSignIn";
+import { signServiceSignInToken } from "./model/serviceSignInToken";
 import { extendLiveSession, insertAccountSession, isLive, isRevoked, liveSession, sealOrgMasterForSession } from "./model/sessions";
 import { enqueueAccountSessionUpsert, syncCtxOf } from "./model/sessionSync";
 import {
@@ -80,13 +89,23 @@ const location = v.object({
   latitude: v.number(),
   longitude: v.number(),
 });
-/** What a request keeps of the machine and programs that opened it, each absent from one that doesn't say. */
+const storedService = v.object({ origin: v.string(), returnUrl: v.string() });
+const describedService = v.object({ name: v.string(), origin: v.string(), returnUrl: v.string() });
+const openedForService = v.object({
+  requestId: v.string(),
+  claimSecret: v.string(),
+  loginUrl: v.string(),
+  expiresAt: v.number(),
+});
+
+/** What a request keeps of the machine, programs or registered service that opened it, each absent from one that doesn't say. */
 const openedBy = v.object({
   machine: v.optional(storedMachine),
   callers: v.optional(v.array(caller)),
   jiveVersion: v.optional(v.string()),
   ipAddress: v.optional(v.string()),
   location: v.optional(location),
+  service: v.optional(storedService),
 });
 
 /** Opens a request, and answers the secrets only its opener gets. */
@@ -121,6 +140,31 @@ export const open = action({
   returns: opened,
   handler: async (ctx, args): Promise<Infer<typeof opened>> =>
     await openRequest(ctx, { maybePreviousSessionToken: Option.fromUndefinedOr(args.previousSessionToken), openedBy: {} }),
+});
+
+/**
+ * Opens a sign-in request for a registered `*.jive.sh` service (`model/serviceSignIn.ts`). Refuses any unlisted origin
+ * or return address off that service's registered origin. Claiming with `claimForService` yields a short-lived signed
+ * ES256 JWT and never opens a user session.
+ */
+export const openForService = action({
+  args: {
+    origin: v.string(),
+    returnUrl: v.string(),
+  },
+  returns: openedForService,
+  handler: async (ctx, args): Promise<Infer<typeof openedForService>> => {
+    const registered = Option.getOrThrowWith(registeredServiceByOrigin(args.origin), () => new ConvexError(UNLISTED_SERVICE_ORIGIN));
+    const validatedReturnUrl = Option.getOrThrowWith(
+      validateServiceReturnUrl(args.returnUrl, registered.origin),
+      () => new ConvexError(INVALID_SERVICE_RETURN_URL),
+    );
+    const { requestId, claimSecret, loginUrl, expiresAt } = await openRequest(ctx, {
+      maybePreviousSessionToken: Option.none(),
+      openedBy: { service: { origin: registered.origin, returnUrl: validatedReturnUrl } },
+    });
+    return { requestId, claimSecret, loginUrl, expiresAt };
+  },
 });
 
 export const store = internalMutation({
@@ -295,7 +339,7 @@ export const appendCaller = internalMutation({
   returns: v.union(v.literal("added"), v.literal("gone")),
   handler: async (ctx, { requestId, claimSecretHash, caller: joining }) => {
     const maybeRequest = await claimableRequest(ctx.db, { requestId, claimSecretHash });
-    if (Option.isNone(maybeRequest)) return "gone";
+    if (Option.isNone(maybeRequest) || Option.isSome(Option.fromUndefinedOr(maybeRequest.value.service))) return "gone";
     const request = maybeRequest.value;
     const callers = callersOf(request).map(storedCaller);
     if (callers.length < MAX_CALLERS) {
@@ -332,12 +376,20 @@ export const describe = query({
        * as a warning. `previousSignInAt` is when that machine last signed in. Absent for the Jive app's own requests.
        */
       unidentifiedMachine: v.optional(v.object({ previousSignInAt: v.optional(v.number()) })),
+      /**
+       * Present for a request opened by a registered `*.jive.sh` service (`openForService`): the server-verified
+       * service name, its registered origin, and the validated return address on that origin.
+       */
+      service: v.optional(describedService),
     }),
   ),
   handler: async (ctx, { requestId }) => {
     const maybeRequest = Option.filter(await signInRequestNamed(ctx.db, requestId), isPending);
     if (Option.isNone(maybeRequest)) return;
     const request = maybeRequest.value;
+    const maybeStoredService = Option.fromUndefinedOr(request.service);
+    const maybeService = Option.flatMap(maybeStoredService, (service) => resolveRegisteredServiceRequest(service));
+    if (Option.isSome(maybeStoredService) && Option.isNone(maybeService)) return;
     const maybeOpener = Option.fromUndefinedOr(request.machine);
     const maybeMachine = Option.isNone(maybeOpener)
       ? Option.none()
@@ -350,6 +402,7 @@ export const describe = query({
       ...optionalField("jiveVersion", shownJiveVersionOf(request)),
       ...Struct.pick(request, ["ipAddress", "location"]),
       ...(isUnidentifiedMachine(request) ? { unidentifiedMachine: Struct.pick(request, ["previousSignInAt"]) } : {}),
+      ...optionalField("service", maybeService),
     } as const;
   },
 });
@@ -469,6 +522,8 @@ export const claimWithToken = internalMutation({
     const now = Date.now();
     if (Option.isNone(maybeRequest)) return gone;
     const request = maybeRequest.value;
+    // A registered service's sign-in request never yields a user session; services claim a signed proof via `claimForService`.
+    if (Option.isSome(Option.fromUndefinedOr(request.service))) return gone;
     const maybeApprovedAccountId = Option.fromUndefinedOr(request.approvedAccountId);
     if (Option.isNone(maybeApprovedAccountId)) return { status: "pending" } as const;
     const accountId = maybeApprovedAccountId.value;
@@ -653,5 +708,118 @@ export const machineKeyOf = internalQuery({
   handler: async (ctx, { requestId }) => {
     const maybeOpener = Option.flatMapNullishOr(await signInRequestNamed(ctx.db, requestId), (request) => request.machine);
     return Option.match(maybeOpener, { onNone: () => {}, onSome: ({ publicKey }) => publicKey });
+  },
+});
+
+const serviceClaimStateAnswer = v.union(
+  v.object({ status: v.literal("pending") }),
+  v.object({ status: v.literal("ready"), accountId: v.id("accounts"), serviceOrigin: v.string() }),
+  v.object({ status: v.literal("gone") }),
+);
+
+/** Checks whether a service sign-in request is ready to mint a signed proof token without creating a signing key first. */
+export const serviceClaimState = internalQuery({
+  args: { requestId: v.string(), claimSecretHash: v.string() },
+  returns: serviceClaimStateAnswer,
+  handler: async (ctx, { requestId, claimSecretHash }) => {
+    const gone = { status: "gone" } as const;
+    const maybeRequest = await claimableRequest(ctx.db, { requestId, claimSecretHash });
+    if (Option.isNone(maybeRequest)) return gone;
+    const request = maybeRequest.value;
+    const maybeService = Option.flatMap(Option.fromUndefinedOr(request.service), (service) => resolveRegisteredServiceRequest(service));
+    if (Option.isNone(maybeService)) return gone;
+    const maybeApprovedAccountId = Option.fromUndefinedOr(request.approvedAccountId);
+    if (Option.isNone(maybeApprovedAccountId)) return { status: "pending" } as const;
+    const accountId = maybeApprovedAccountId.value;
+    if (Option.isNone(Option.fromNullOr(await ctx.db.get(accountId)))) return gone;
+    if (!Option.exists(await documentOf(ctx.db, Option.fromUndefinedOr(request.approvedPasskeyId)), (passkey) => passkey.accountId === accountId)) return gone;
+    return { status: "ready", accountId, serviceOrigin: maybeService.value.origin } as const;
+  },
+});
+
+const serviceClaimCommitAnswer = v.union(v.object({ status: v.literal("claimed") }), v.object({ status: v.literal("gone") }));
+
+/**
+ * Atomically marks an approved service sign-in request claimed once. Creates no user session and no linked device;
+ * `claimForService` returns the signed ES256 proof token only when this commit answers `claimed`.
+ */
+export const claimServiceRequest = internalMutation({
+  args: {
+    requestId: v.string(),
+    claimSecretHash: v.string(),
+    expectedAccountId: v.id("accounts"),
+    expectedServiceOrigin: v.string(),
+  },
+  returns: serviceClaimCommitAnswer,
+  handler: async (ctx, { requestId, claimSecretHash, expectedAccountId, expectedServiceOrigin }) => {
+    const gone = { status: "gone" } as const;
+    const maybeRequest = await claimableRequest(ctx.db, { requestId, claimSecretHash });
+    if (Option.isNone(maybeRequest)) return gone;
+    const request = maybeRequest.value;
+    const maybeService = Option.flatMap(Option.fromUndefinedOr(request.service), (service) => resolveRegisteredServiceRequest(service));
+    if (Option.isNone(maybeService) || maybeService.value.origin !== expectedServiceOrigin) return gone;
+    if (!Option.contains(Option.fromUndefinedOr(request.approvedAccountId), expectedAccountId)) return gone;
+    if (Option.isNone(Option.fromNullOr(await ctx.db.get(expectedAccountId)))) return gone;
+    if (!Option.exists(await documentOf(ctx.db, Option.fromUndefinedOr(request.approvedPasskeyId)), (passkey) => passkey.accountId === expectedAccountId)) {
+      return gone;
+    }
+    await ctx.db.patch(request._id, { claimedAt: Date.now() });
+    return { status: "claimed" } as const;
+  },
+});
+
+const serviceClaimAnswer = v.union(
+  v.object({ status: v.literal("pending") }),
+  v.object({ status: v.literal("approved"), token: v.string(), expiresAt: v.number() }),
+  v.object({ status: v.literal("gone") }),
+);
+
+/**
+ * Claims an approved service sign-in request once, answering with a short-lived ES256 JWT naming the registered
+ * service as `aud` and the stable immutable account id as `sub`, verifiable with `GET /.well-known/jwks.json`.
+ * Never opens or returns a user session.
+ */
+export const claimForService = action({
+  args: {
+    requestId: v.string(),
+    claimSecret: v.string(),
+  },
+  returns: serviceClaimAnswer,
+  handler: async (ctx, { requestId, claimSecret }): Promise<Infer<typeof serviceClaimAnswer>> => {
+    const claimSecretHash = await sha256Hex(claimSecret);
+    const state: Infer<typeof serviceClaimStateAnswer> = await ctx.runQuery(internal.signInRequests.serviceClaimState, {
+      requestId,
+      claimSecretHash,
+    });
+    if (state.status !== "ready") return state;
+    const signed = await Effect.runPromise(
+      Effect.result(
+        Effect.gen(function* () {
+          const signingKey = yield* Effect.tryPromise(() => ctx.runAction(components.accountKeys.accessTokenSigningKey.ensure, {}));
+          const sealingKey = yield* deploymentKey();
+          const token = yield* signServiceSignInToken({
+            signingKey,
+            sealingKey,
+            audience: state.serviceOrigin,
+            account: state.accountId,
+            now: Date.now(),
+          });
+          return { token, signingKey };
+        }),
+      ),
+    );
+    if (Result.isFailure(signed)) throw new ConvexError("Sign-in proof token could not be issued.");
+    const { token, signingKey } = signed.success;
+    const maybeLatestKey = Option.fromNullOr(await ctx.runQuery(components.accountKeys.accessTokenSigningKey.active, {}));
+    const isSameKey = Option.exists(maybeLatestKey, ({ keyId, sealed }) => keyId === signingKey.keyId && sealed === signingKey.sealed);
+    if (!isSameKey) throw new ConvexError("Sign-in proof token could not be issued.");
+    const committed: Infer<typeof serviceClaimCommitAnswer> = await ctx.runMutation(internal.signInRequests.claimServiceRequest, {
+      requestId,
+      claimSecretHash,
+      expectedAccountId: state.accountId,
+      expectedServiceOrigin: state.serviceOrigin,
+    });
+    if (committed.status !== "claimed") return { status: "gone" } as const;
+    return { status: "approved", token: token.token, expiresAt: token.expiresAt } as const;
   },
 });

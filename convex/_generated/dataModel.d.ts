@@ -1353,6 +1353,7 @@ export type DataModel = {
       previousDeviceId?: Id<"linkedDevices">;
       previousSignInAt?: number;
       refusedAt?: number;
+      service?: { origin: string; returnUrl: string };
       _id: Id<"signInRequests">;
       _creationTime: number;
     };
@@ -1385,7 +1386,10 @@ export type DataModel = {
       | "openedBySessionId"
       | "previousDeviceId"
       | "previousSignInAt"
-      | "refusedAt";
+      | "refusedAt"
+      | "service"
+      | "service.origin"
+      | "service.returnUrl";
     indexes: {
       by_id: ["_id"];
       by_creation_time: ["_creationTime"];

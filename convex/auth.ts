@@ -37,7 +37,13 @@ const CHALLENGE_MS = 5 * 60 * 1000;
 /** How long a sign-up that was sent is remembered: far longer than a client waits for its answer before sending it again. */
 const SENT_SIGN_UP_MS = 60 * 60 * 1000;
 
-const sessionOpened = v.object({ sessionToken: v.string(), expiresAt: v.number(), username: v.string() });
+const sessionOpened = v.object({
+  sessionToken: v.string(),
+  expiresAt: v.number(),
+  username: v.string(),
+  /** Validated return address on a registered service's origin when this ceremony approved a service sign-in request. */
+  returnUrl: v.optional(v.string()),
+});
 const promptExpired = () => new ConvexError("This passkey prompt expired. Try again.");
 const signUpAlreadySent = () =>
   new ConvexError("This sign-up was already sent. Sign in with the passkey you just made. If that opens no account, create one again.");
@@ -112,7 +118,7 @@ export const register = action({
     const passkey = await run(verifyRegistration({ relyingParty: party, expectedOrigins, challenge, response }));
     const sessionToken = mintSecret(SESSION_TOKEN_PREFIX);
     const maybeSealedOrgMaster = await sealOrgMasterForSession(sessionToken);
-    const { expiresAt } = await ctx.runMutation(internal.auth.createAccount, {
+    const { expiresAt, returnUrl } = await ctx.runMutation(internal.auth.createAccount, {
       ...registration,
       ...passkey,
       tokenHash: await sha256Hex(sessionToken),
@@ -122,7 +128,7 @@ export const register = action({
       }),
       ...request,
     });
-    return { sessionToken, expiresAt, username: registration.username };
+    return { sessionToken, expiresAt, username: registration.username, ...optionalField("returnUrl", Option.fromUndefinedOr(returnUrl)) };
   },
 });
 
@@ -408,7 +414,7 @@ async function insertSession(
     readonly maybeSealedOrgMaster: Option.Option<SealedValue>;
     readonly request: RequestToApprove;
   },
-): Promise<{ readonly expiresAt: number }> {
+): Promise<{ readonly expiresAt: number; readonly maybeReturnUrl: Option.Option<string> }> {
   const { accountId, passkeyId, tokenHash, maybeSealedOrgMaster, request } = input;
   const now = Date.now();
   await ctx.db.patch(passkeyId, { lastUsedAt: now });
@@ -424,19 +430,20 @@ async function insertSession(
   });
   await recordEvent(ctx.db, { accountId, deviceId, at: now, event: "signIn", outcome: "signedIn", sessionId });
   await enqueueAccountSessionUpsert(syncCtxOf(ctx), { accountId, sessionId });
+  let maybeReturnUrl: Option.Option<string> = Option.none();
   if (Option.isSome(request.maybeRequestId)) {
     // A page from before approval links names a request with no proof that its link was opened.
     const secret = Option.getOrThrowWith(request.maybeApprovalLinkSecret, () => new ConvexError(UPDATE_FOR_SESSIONS));
-    await approveSignInRequest(ctx, {
+    ({ maybeReturnUrl } = await approveSignInRequest(ctx, {
       requestId: request.maybeRequestId.value,
       maybeApprovalLinkHash: Option.some(await sha256Hex(secret)),
       accountId,
       passkeyId,
       sessionId,
       maybeTrustedMachineName: request.maybeTrustedMachineName,
-    });
+    }));
   }
-  return { expiresAt };
+  return { expiresAt, maybeReturnUrl };
 }
 
 const requestToApprove = (args: Infer<typeof approvedRequest>): RequestToApprove => ({
@@ -456,7 +463,7 @@ export const createAccount = internalMutation({
     ...sealedOrgMasterFields,
     ...approvedRequest.fields,
   },
-  returns: v.object({ expiresAt: v.number(), accountId: v.id("accounts") }),
+  returns: v.object({ expiresAt: v.number(), accountId: v.id("accounts"), returnUrl: v.optional(v.string()) }),
   handler: async (ctx, { webAuthnUserId, username, credentialId, publicKey, tokenHash, ...request }) => {
     if (await isUsernameTaken(ctx.db, username)) {
       throw new ConvexError(`The handle ${username} was taken meanwhile. Try again.`);
@@ -465,7 +472,7 @@ export const createAccount = internalMutation({
     const now = Date.now();
     const accountId = await ctx.db.insert("accounts", { username, webAuthnUserId, createdAt: now });
     const passkeyId = await ctx.db.insert("passkeys", { accountId, credentialId, publicKey, createdAt: now });
-    const { expiresAt } = await insertSession(ctx, {
+    const { expiresAt, maybeReturnUrl } = await insertSession(ctx, {
       accountId,
       passkeyId,
       tokenHash,
@@ -475,19 +482,19 @@ export const createAccount = internalMutation({
       }),
       request: requestToApprove(request),
     });
-    return { expiresAt, accountId };
+    return { expiresAt, accountId, ...optionalField("returnUrl", maybeReturnUrl) };
   },
 });
 
 export const openSession = internalMutation({
   args: { accountId: v.id("accounts"), passkeyId: v.id("passkeys"), tokenHash: v.string(), ...sealedOrgMasterFields, ...approvedRequest.fields },
-  returns: v.object({ expiresAt: v.number(), username: v.string() }),
+  returns: v.object({ expiresAt: v.number(), username: v.string(), returnUrl: v.optional(v.string()) }),
   handler: async (ctx, { accountId, passkeyId, tokenHash, ...request }) => {
     const account = Option.getOrThrowWith(Option.fromNullOr(await ctx.db.get(accountId)), notRegistered);
     // The passkey was verified in the action; one removed since opens nothing.
     const maybePasskey = Option.fromNullOr(await ctx.db.get(passkeyId));
     if (!Option.exists(maybePasskey, (passkey) => passkey.accountId === accountId)) throw notRegistered();
-    const { expiresAt } = await insertSession(ctx, {
+    const { expiresAt, maybeReturnUrl } = await insertSession(ctx, {
       accountId,
       passkeyId,
       tokenHash,
@@ -497,6 +504,6 @@ export const openSession = internalMutation({
       }),
       request: requestToApprove(request),
     });
-    return { expiresAt, username: usernameOf(account) };
+    return { expiresAt, username: usernameOf(account), ...optionalField("returnUrl", maybeReturnUrl) };
   },
 });
